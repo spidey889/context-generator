@@ -2123,7 +2123,8 @@ async function verifyRecoveryPalette(session, contextId, { nativeCopy = false } 
         const computed = getComputedStyle(copy);
         // Solid/gradient shorthands reset the other component to its CSS initial value.
         const image = copy.style.backgroundImage === "initial" ? "none" : copy.style.backgroundImage;
-        const color = copy.style.backgroundColor === "initial" ? "rgba(0, 0, 0, 0)" : copy.style.backgroundColor;
+        // Brave may serialize a gradient's reset color as transparent or initial.
+        const color = ["initial", "transparent"].includes(copy.style.backgroundColor) ? "rgba(0, 0, 0, 0)" : copy.style.backgroundColor;
         return computed.backgroundImage === image && computed.backgroundColor === color && computed.color === copy.style.color;
       };
       copy.click();
