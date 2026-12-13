@@ -610,11 +610,11 @@ test("the NVIDIA beta exception does not change ordinary OpenRouter routing or i
   const model = "nvidia/nemotron-3.5-super-vl:free";
   const ordinary = shared.getProviderRequestBody({ id: "openrouter" }, messages, profile, model);
   assert.equal(ordinary.provider.data_collection, "deny", "The model ID alone cannot opt into collection.");
-  assert.equal(ordinary.temperature, 0.1);
-  assert.equal(ordinary.top_p, undefined);
+  assert.equal(ordinary.temperature, 1);
+  assert.equal(ordinary.top_p, 0.95);
   const unrelated = shared.getProviderRequestBody({ id: "openrouter", allowLargeChatDataCollection: true }, messages, profile,
     "dots-studio/dots-3-note-preview:free");
   assert.equal(unrelated.provider.data_collection, "deny");
   assert.equal(unrelated.temperature, 0.1);
-  assert.ok(shared.getConfiguredSummaryRoutes({ openrouterApiKey: "test", largeInput: true }).every(route => route.model !== model));
+  assert.equal(shared.getConfiguredSummaryRoutes({ openrouterApiKey: "test", largeInput: true })[0].model, model);
 });

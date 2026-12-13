@@ -127,7 +127,7 @@ clockTest("silent OpenRouter advances at 30s, then DeepSeek gets its own 45s bef
     tokenharborApiKey: "test-main", tokenharborBackupApiKey: "test-backup", openrouterApiKey: "test-openrouter", geminiApiKey: "test-gemini",
     requestContext: { onDelta() {} } });
   assert.deepEqual(requests.map(({ model, at }) => ({ model, at })), [
-    { model: "dots-studio/dots-3-note-preview:free", at: 0 },
+    { model: "nvidia/nemotron-3.5-super-vl:free", at: 0 },
     { model: "deepseek-v4.1-flash:free", at: 30000 },
     { model: undefined, at: 75000 }
   ]);

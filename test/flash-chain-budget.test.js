@@ -42,7 +42,7 @@ test(`active fallback order stays within 270 seconds with OpenRouter ${mode}`, a
       geminiApiKey: "test-google", mistralApiKey: "test-mistral",
       openrouterApiKey: mode !== "absent" ? "test-openrouter" : undefined
     });
-    assert.deepEqual(requests, [...(mode !== "absent" ? ["dots-studio/dots-3-note-preview:free"] : []), ...(mode === "all" ? otherModels : []), "gemini-3.6-flash", "gemini-3.5-flash-lite", "ministral-14b-2512"]);
+    assert.deepEqual(requests, [...(mode !== "absent" ? ["nvidia/nemotron-3.5-super-vl:free"] : []), ...(mode === "all" ? otherModels : []), "gemini-3.6-flash", "gemini-3.5-flash-lite", "ministral-14b-2512"]);
     assert.deepEqual(budgets, mode === "all" ? [90000, ...Array(5).fill(36000)] : mode === "default" ? [90000, 60000, 60000, 60000] : [90000, 90000, 90000]);
     assert.ok(budgets.reduce((sum, budget) => sum + budget, 0) <= 270000);
     assert.equal(result.model, "ministral-14b-2512");

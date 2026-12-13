@@ -21,9 +21,9 @@ function catalogs(config) {
     if (model.firstAnswerTimeoutMs !== undefined) assert.ok(Number.isInteger(model.firstAnswerTimeoutMs) && model.firstAnswerTimeoutMs > 0 && model.firstAnswerTimeoutMs <= 90000);
     if (model.thinkingLevel !== undefined) assert.ok(["MINIMAL", "LOW", "MEDIUM", "HIGH"].includes(model.thinkingLevel));
     if (model.allowLargeChatDataCollection !== undefined) assert.equal(model.allowLargeChatDataCollection, true);
-    if (model.largeChatSampling !== undefined) {
-      assert.ok(Object.keys(model.largeChatSampling).every(key => ["temperature", "top_p"].includes(key)));
-      for (const [key, value] of Object.entries(model.largeChatSampling)) assert.ok(Number.isFinite(value) && value >= 0 && value <= (key === "top_p" ? 1 : 2));
+    if (model.sampling !== undefined) {
+      assert.ok(Object.keys(model.sampling).every(key => ["temperature", "top_p"].includes(key)));
+      for (const [key, value] of Object.entries(model.sampling)) assert.ok(Number.isFinite(value) && value >= 0 && value <= (key === "top_p" ? 1 : 2));
     }
   }
   const route = (id, provider) => assert.ok(config.models.some(model => model.id === id && model.provider === provider && !model.legacyOnly), `Unknown ${provider} route: ${id}`);

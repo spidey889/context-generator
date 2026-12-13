@@ -64,7 +64,7 @@ for (const provider of ["Gemini", "OpenRouter"]) {
       } }));
     };
     const result = await createSummaryWithFallback({ conversation, profile: getSummaryProfile(conversation), ...keys });
-    const model = provider === "Gemini" ? "gemini-3.6-flash" : "dots-studio/dots-3-note-preview:free";
+    const model = provider === "Gemini" ? "gemini-3.6-flash" : "nvidia/nemotron-3.5-super-vl:free";
     assert.equal(result.model, model);
     assert.equal(requests, 1);
     assert.ok(result.summary.startsWith(text));

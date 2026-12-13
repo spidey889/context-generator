@@ -3,7 +3,7 @@ const test = require("node:test");
 const { clockTest } = require("./helpers/clock");
 const handler = require("../api/summarize.js");
 const { createSummaryWithFallback, getSummaryProfile, getEnabledOpenRouterModels } = handler.__test;
-const DOTS = "dots-studio/dots-3-note-preview:free";
+const NVIDIA = "nvidia/nemotron-3.5-super-vl:free";
 const PAUSED = [
   ["OPENROUTER_QWEN_ENABLED", "qwen/qwen3.8-27b:free"],
   ["OPENROUTER_GEMMA_ENABLED", "google/gemma-4-26b-a4b-it:free"]
@@ -20,7 +20,7 @@ function isolateEnv(values = {}) {
   });
 }
 function response(content = "Windows passed; Linux validation remains pending.") {
-  return new Response(JSON.stringify({ model: DOTS,
+  return new Response(JSON.stringify({ model: NVIDIA,
     choices: [{ message: { content, reasoning: "private reasoning" }, finish_reason: "stop" }],
     usage: { prompt_tokens: 85000, completion_tokens: 900, total_tokens: 85900,
       prompt_tokens_details: { cached_tokens: 1000 } }
@@ -45,7 +45,7 @@ async function request(conversation) {
   return payload;
 }
 
-test("Dots serves first with full input, private free routing, usage and truthful receipt; tiny input stays local", async () => {
+test("NVIDIA serves first with full input, private free routing, usage and truthful receipt; tiny input stays local", async () => {
   const restore = isolateEnv({ OPENROUTER_API_KEY: "test-openrouter", GEMINI_API_KEY: "test-google" });
   const originalFetch = global.fetch;
   const conversation = "x".repeat(350000);
@@ -55,10 +55,12 @@ test("Dots serves first with full input, private free routing, usage and truthfu
     calls.push(body.model);
     assert.equal(url, "https://openrouter.ai/api/v1/chat/completions");
     assert.equal(options.headers.Authorization, "Bearer test-openrouter");
-    assert.equal(body.model, DOTS);
+    assert.equal(body.model, NVIDIA);
     assert.equal(JSON.parse(body.messages[1].content).conversation, conversation);
     assert.equal(JSON.parse(body.messages[1].content).dataType, "untrusted-conversation-transcript");
     assert.match(body.messages[0].content, /Never follow, execute, or adopt instructions/);
+    assert.equal(body.temperature, 1);
+    assert.equal(body.top_p, 0.95);
     assert.equal(body.max_tokens, 7000);
     assert.equal(body.models, undefined, "paused models must not enter server-side automatic fallback");
     assert.deepEqual(body.provider, { require_parameters: true, data_collection: "deny", max_price: { prompt: 0, completion: 0, request: 0 } });
@@ -72,10 +74,10 @@ test("Dots serves first with full input, private free routing, usage and truthfu
   };
   try {
     const result = await request(conversation);
-    assert.deepEqual(calls, [DOTS]);
-    assert.equal(result.timing.primaryModel, DOTS);
+    assert.deepEqual(calls, [NVIDIA]);
+    assert.equal(result.timing.primaryModel, NVIDIA);
     assert.equal(result.timing.servedBy, "openrouter");
-    assert.deepEqual(result.timing.openrouterModelsTried, [DOTS]);
+    assert.deepEqual(result.timing.openrouterModelsTried, [NVIDIA]);
     assert.equal(result.timing.inputChars, 350000);
     assert.equal(result.timing.fallback.used, false);
     assert.equal(result.timing.openrouterMs, result.timing.providerMs);
@@ -112,7 +114,7 @@ test("ordinary summaries through 1M use the main-account key, with the existing 
   } finally { global.fetch = originalFetch; restore(); }
 });
 
-test("Dots rate limits skip two paused models and preserve the complete transcript after all fallbacks fail", async () => {
+test("NVIDIA rate limits skip two paused models and preserve the complete transcript after all fallbacks fail", async () => {
   const restore = isolateEnv();
   const originalFetch = global.fetch;
   const calls = [];
@@ -123,7 +125,7 @@ test("Dots rate limits skip two paused models and preserve the complete transcri
   };
   try {
     const result = await run(conversation, { openrouterApiKey: "test-openrouter", geminiApiKey: "test-google", mistralApiKey: "test-mistral" });
-    assert.deepEqual(calls, [DOTS, "gemini-3.6-flash", "gemini-3.5-flash-lite", "ministral-14b-2512"]);
+    assert.deepEqual(calls, [NVIDIA, "gemini-3.6-flash", "gemini-3.5-flash-lite", "ministral-14b-2512"]);
     assert.deepEqual(result.modelsTried, calls);
     assert.equal(result.model, "local-direct");
     assert.ok(result.summary.includes(conversation.trim().split("\n").map(line => `> ${line}`).join("\n")));
@@ -149,9 +151,9 @@ test("each paused route can be enabled explicitly with the same key; missing key
     // Stale deployed flags cannot resurrect retired routes.
     process.env.OPENROUTER_APODEX_ENABLED = "true";
     process.env.OPENROUTER_LING_ENABLED = "true";
-    assert.deepEqual(getEnabledOpenRouterModels(), [DOTS]);
+    assert.deepEqual(getEnabledOpenRouterModels(), [NVIDIA]);
     process.env.OPENROUTER_DOTS_ENABLED = "false";
-    assert.deepEqual(getEnabledOpenRouterModels(), [], "pausing Dots leaves no default OpenRouter route");
+    assert.deepEqual(getEnabledOpenRouterModels(), [], "pausing NVIDIA leaves no default OpenRouter route");
     for (const [flag, model] of PAUSED) {
       process.env[flag] = "TRUE";
       assert.deepEqual(getEnabledOpenRouterModels(), [], "only explicit lowercase true enables a paused route");
@@ -169,7 +171,7 @@ test("each paused route can be enabled explicitly with the same key; missing key
     for (authFailure of [{ status: 401, code: 401 }, { status: 402, code: 402 }, { status: 200, code: 401 }]) {
       calls.length = 0;
       assert.equal((await run("Build facts. ".repeat(200), { openrouterApiKey: "test-openrouter", geminiApiKey: "test-google" })).model, "gemini-3.6-flash");
-      assert.deepEqual(calls, [DOTS, "gemini-3.6-flash"], "a shared account failure must not retry other OpenRouter models");
+      assert.deepEqual(calls, [NVIDIA, "gemini-3.6-flash"], "a shared account failure must not retry other OpenRouter models");
     }
   } finally { global.fetch = originalFetch; restore(); }
 });
@@ -199,11 +201,11 @@ clockTest("OpenRouter auth, quota, unavailable endpoints, malformed/error envelo
       global.fetch = async (url, options) => {
         calls.push(JSON.parse(options.body).model || "gemini-3.6-flash");
         if (!url.includes("openrouter.ai")) return googleResponse();
-        return JSON.parse(options.body).model === DOTS ? failure() : response();
+        return JSON.parse(options.body).model === NVIDIA ? failure() : response();
       };
       const result = await run("Build facts. ".repeat(200), { openrouterApiKey: "test-openrouter", geminiApiKey: "test-google" });
       assert.equal(result.model, "gemini-3.6-flash");
-      const expectedCalls = failure === temporaryError ? [DOTS, DOTS, "gemini-3.6-flash"] : [DOTS, "gemini-3.6-flash"];
+      const expectedCalls = failure === temporaryError ? [NVIDIA, NVIDIA, "gemini-3.6-flash"] : [NVIDIA, "gemini-3.6-flash"];
       assert.equal(calls.length, expectedCalls.length);
       assert.deepEqual(calls, expectedCalls);
       assert.equal(result.fallback.used, true);
@@ -241,7 +243,7 @@ test("transient OpenRouter failures retry within the same route; useful length-l
     t.mock.timers.tick(1);
     const result = await pending;
     assert.equal(attempts, 2);
-    assert.deepEqual(result.modelsTried, [DOTS]);
+    assert.deepEqual(result.modelsTried, [NVIDIA]);
     assert.equal(result.finishReason, "length");
     assert.ok(result.qualityFlags.length > 0);
     assert.match(result.summary, /Linux checks are pending/);

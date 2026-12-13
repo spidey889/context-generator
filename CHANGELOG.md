@@ -4,6 +4,12 @@ Decisions, important regressions and replaced approaches worth remembering. [LOG
 
 Condensed on 2026-10-28. The [complete earlier changelog](https://github.com/spidey889/context-generator/blob/9b663fdfbe98204803ec5526f91be2c01c61d62e/CHANGELOG.md) remains in Git with detailed experiments, rollout evidence and superseded iterations.
 
+## 2026-12-14
+
+- Replace the ordinary OpenRouter Dots model after repeated 404s and an empty endpoint list. Use NVIDIA Nemotron 3.5 Super VL (free) through 1M characters, preserving the existing deployment switch, fallback order and historical receipts.
+- Apply NVIDIA sampling independently of the large-chat privacy exception to avoid the whitespace loop observed at low temperature. Ordinary requests still deny collection. A provider rejection must advance to fallback.
+- Exercise a missing private endpoint in regression tests. Both dedicated test keys returned HTTP 404 for the free-model training policy with ordinary settings. Verify the served model separately from fallback success.
+
 ## 2026-11-04
 
 - **Make summary-model swaps a shared configuration change.** Move ordinary/large-chat selections, switches, display names and model-specific thinking/sampling settings to `config/summary-models.json`; keep the current model order, keys, deadlines and privacy defaults.

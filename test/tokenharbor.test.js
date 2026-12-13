@@ -6,7 +6,7 @@ const { loadTokenHarborRoute } = require("./helpers/tokenharbor-route");
 const { createSummaryWithFallback, getConfiguredSummaryRoutes, getSummaryProfile } = handler.__test;
 const MODEL = "deepseek-v4.1-flash:free";
 const DEEPSEEK = "deepseek-v4.1-flash:free";
-const DOTS = "dots-studio/dots-3-note-preview:free";
+const NVIDIA = "nvidia/nemotron-3.5-super-vl:free";
 const conversation = "User: Windows passed. Linux is pending. Do not deploy.\n".repeat(220);
 const keys = { tokenharborApiKey: "TEST_ONLY_TOKENHARBOR", openrouterApiKey: "TEST_ONLY_OPENROUTER",
   geminiApiKey: "TEST_ONLY_GOOGLE", mistralApiKey: "TEST_ONLY_MISTRAL" };
@@ -40,7 +40,7 @@ function watchBudgets(t) {
 }
 
 for (const provider of ["openrouter", "tokenharbor"]) test(`${provider} serves through the handler with exact history and a model-bound receipt`, async t => {
-  const expectedModel = provider === "openrouter" ? DOTS : MODEL;
+  const expectedModel = provider === "openrouter" ? NVIDIA : MODEL;
   configure(t, { TOKENHARBOR_API_KEY: keys.tokenharborApiKey, OPENROUTER_API_KEY: provider === "openrouter" ? keys.openrouterApiKey : undefined,
     TELEMETRY_SIGNING_KEY: "TEST_ONLY_SIGNING_SECRET_0123456789abcdef" });
   const messages = [{ role: "user", text: conversation }, { role: "assistant", text: "Inspection only. Résumé 🧠\r\nKeep the exact text." }];
@@ -76,7 +76,7 @@ for (const provider of ["openrouter", "tokenharbor"]) test(`${provider} serves t
   assert.equal(payload.timing.model, expectedModel);
   assert.equal(payload.timing[`${provider}Ms`], payload.timing.providerMs);
   assert.deepEqual(payload.timing.tokenharborModelsTried, provider === "tokenharbor" ? [MODEL] : []);
-  assert.deepEqual(payload.timing.openrouterModelsTried, provider === "openrouter" ? [DOTS] : []);
+  assert.deepEqual(payload.timing.openrouterModelsTried, provider === "openrouter" ? [NVIDIA] : []);
   assert.equal(payload.timing.fallback.used, false);
   assert.deepEqual(payload.timing.usage, { promptTokens: 5000, completionTokens: 120, totalTokens: 5120, cachedTokens: null });
   assert.doesNotMatch(JSON.stringify(payload), /TEST_ONLY_TOKENHARBOR|PRIVATE_REASONING/);
@@ -84,7 +84,7 @@ for (const provider of ["openrouter", "tokenharbor"]) test(`${provider} serves t
   assert.equal(payload.summaryProofV3, await createSummaryProof({ ...telemetry, model: expectedModel, summary_confirmed_at: payload.summaryConfirmedAt }, process.env.TELEMETRY_SIGNING_KEY));
   const receipt = { ...telemetry, model: expectedModel, summary_confirmed_at: payload.summaryConfirmedAt, summary_proof: payload.summaryProofV3 };
   assert.equal(await verifySummaryProof(receipt, process.env.TELEMETRY_SIGNING_KEY), true);
-  assert.equal(await verifySummaryProof({ ...receipt, model: provider === "openrouter" ? MODEL : DOTS }, process.env.TELEMETRY_SIGNING_KEY), false);
+  assert.equal(await verifySummaryProof({ ...receipt, model: provider === "openrouter" ? MODEL : NVIDIA }, process.env.TELEMETRY_SIGNING_KEY), false);
   const { model, ...legacyReceipt } = receipt;
   assert.deepEqual(await verifySummaryReceipt(legacyReceipt, process.env.TELEMETRY_SIGNING_KEY), { model: expectedModel });
 });
@@ -126,15 +126,15 @@ for (const streaming of [false, true]) {
 
 test("the code switch off and a missing key omit TokenHarbor from routing", t => {
   configure(t);
-  const legacy = [DOTS, "gemini-3.6-flash", "gemini-3.5-flash-lite", "ministral-14b-2512"];
-  assert.deepEqual(getConfiguredSummaryRoutes(keys).map(route => route.model), [DOTS, MODEL, ...legacy.slice(1)], "OpenRouter precedes the pinned DeepSeek route");
+  const legacy = [NVIDIA, "gemini-3.6-flash", "gemini-3.5-flash-lite", "ministral-14b-2512"];
+  assert.deepEqual(getConfiguredSummaryRoutes(keys).map(route => route.model), [NVIDIA, MODEL, ...legacy.slice(1)], "OpenRouter precedes the pinned DeepSeek route");
   assert.deepEqual(getConfiguredSummaryRoutes({ ...keys, tokenharborEnabled: false }).map(route => route.model), legacy);
   assert.deepEqual(getConfiguredSummaryRoutes({ ...keys, tokenharborApiKey: undefined }).map(route => route.model), legacy);
   const backupOnly = getConfiguredSummaryRoutes({ ...keys, tokenharborApiKey: undefined, tokenharborBackupApiKey: "TEST_ONLY_BACKUP" });
   assert.equal(backupOnly[1].model, DEEPSEEK);
   assert.equal(backupOnly[1].apiKey, "TEST_ONLY_BACKUP");
-  assert.deepEqual(getConfiguredSummaryRoutes({ ...keys, tokenharborBackupApiKey: "TEST_ONLY_BACKUP" }).map(route => route.model), [DOTS, MODEL, DEEPSEEK, ...legacy.slice(1)]);
-  assert.deepEqual(getConfiguredSummaryRoutes({ ...keys, tokenharborBackupApiKey: ` ${keys.tokenharborApiKey} ` }).map(route => route.model), [DOTS, MODEL, ...legacy.slice(1)]);
+  assert.deepEqual(getConfiguredSummaryRoutes({ ...keys, tokenharborBackupApiKey: "TEST_ONLY_BACKUP" }).map(route => route.model), [NVIDIA, MODEL, DEEPSEEK, ...legacy.slice(1)]);
+  assert.deepEqual(getConfiguredSummaryRoutes({ ...keys, tokenharborBackupApiKey: ` ${keys.tokenharborApiKey} ` }).map(route => route.model), [NVIDIA, MODEL, ...legacy.slice(1)]);
   assert.deepEqual(getConfiguredSummaryRoutes({ ...keys, tokenharborBackupApiKey: "TEST_ONLY_BACKUP", tokenharborEnabled: false }).map(route => route.model), legacy);
 });
 
@@ -184,7 +184,7 @@ clockTest("after OpenRouter rejection both TokenHarbor keys and retries share on
   assert.deepEqual(budgets, [45000, 45000, 34550, 24550, 60000]);
   assert.equal(result.tokenharborMs, 45000);
   assert.equal(result.provider, "gemini");
-  assert.deepEqual(result.modelsTried, [DOTS, MODEL, DEEPSEEK, "gemini-3.6-flash"]);
+  assert.deepEqual(result.modelsTried, [NVIDIA, MODEL, DEEPSEEK, "gemini-3.6-flash"]);
   assert.doesNotMatch(result.summary, /EXPIRED_BACKUP/);
 });
 
@@ -248,7 +248,7 @@ test("a successful DeepSeek backup gets its own model-bound signed receipt", asy
   const { verifySummaryProof } = await import("../supabase/functions/_shared/summary-proof.mjs");
   const receipt = { ...telemetry, model: DEEPSEEK, summary_confirmed_at: payload.summaryConfirmedAt, summary_proof: payload.summaryProofV3 };
   assert.equal(await verifySummaryProof(receipt, process.env.TELEMETRY_SIGNING_KEY), true);
-  assert.equal(await verifySummaryProof({ ...receipt, model: DOTS }, process.env.TELEMETRY_SIGNING_KEY), false);
+  assert.equal(await verifySummaryProof({ ...receipt, model: NVIDIA }, process.env.TELEMETRY_SIGNING_KEY), false);
 });
 
 clockTest("without OpenRouter both DeepSeek keys share 90s before funded fallbacks", async t => {
@@ -281,7 +281,7 @@ clockTest("TokenHarbor and enabled OpenRouter candidates share exactly 90s; fund
     return answer("EXPIRED_ANSWER");
   };
   const result = await run();
-  assert.deepEqual(calls, [DOTS, "qwen/qwen3.8-27b:free", MODEL, "gemini-3.6-flash", "gemini-3.5-flash-lite", "ministral-14b-2512"]);
+  assert.deepEqual(calls, [NVIDIA, "qwen/qwen3.8-27b:free", MODEL, "gemini-3.6-flash", "gemini-3.5-flash-lite", "ministral-14b-2512"]);
   assert.deepEqual(budgets, [22500, 22500, 45000, 60000, 60000, 60000]);
   assert.equal(result.tokenharborMs, 45000);
   assert.equal(result.openrouterMs, 45000);
@@ -310,7 +310,7 @@ clockTest("OpenRouter retries cannot renew 45s or consume TokenHarbor's own stag
   assert.equal(requests[1].signal.aborted, true);
   assert.equal(requests.length, 3);
   assert.equal(result.provider, "tokenharbor");
-  assert.deepEqual(result.modelsTried, [DOTS, MODEL]);
+  assert.deepEqual(result.modelsTried, [NVIDIA, MODEL]);
   assert.doesNotMatch(result.summary, /EXPIRED_PRIMARY/);
 });
 
@@ -324,7 +324,7 @@ clockTest("early OpenRouter rejection advances immediately without enlarging the
   const result = await run();
   assert.deepEqual(budgets, [45000, 45000]);
   assert.equal(result.provider, "tokenharbor");
-  assert.deepEqual(result.modelsTried, [DOTS, MODEL]);
+  assert.deepEqual(result.modelsTried, [NVIDIA, MODEL]);
   assert.equal(result.failureDiagnostics.summary_failed_provider, "openrouter");
   assert.equal(result.failureDiagnostics.summary_provider_status, 429);
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE_BODY/);
@@ -352,7 +352,7 @@ clockTest("a temporary TokenHarbor failure gets one 450ms retry in the same 45s 
   const result = await run();
   assert.equal(attempts, 2);
   assert.deepEqual(budgets, [45000, 45000, 34550]);
-  assert.deepEqual(result.modelsTried, [DOTS, MODEL]);
+  assert.deepEqual(result.modelsTried, [NVIDIA, MODEL]);
   assert.equal(result.provider, "tokenharbor");
 });
 
@@ -363,7 +363,7 @@ test("OpenRouter errors, malformed responses, refusals and unfinished thinking a
     const calls = [];
     global.fetch = async (url, options) => { calls.push(JSON.parse(options.body).model); return url.includes("openrouter") ? failure() : answer(); };
     const result = await run();
-    assert.deepEqual(calls, [DOTS, MODEL]);
+    assert.deepEqual(calls, [NVIDIA, MODEL]);
     assert.equal(result.provider, "tokenharbor");
     assert.doesNotMatch(JSON.stringify(result), /PRIVATE_BODY|INVALID_PRIVATE_JSON|PRIVATE_UNFINISHED/);
   }

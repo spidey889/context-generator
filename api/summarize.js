@@ -905,10 +905,10 @@ function getProviderRequestBody(provider, messages, profile, model) {
     // beta. Only its explicit server route can opt in; ordinary routing denies.
     const settings = getModelSettings(provider.id, model);
     const largeChatCollection = provider.allowLargeChatDataCollection === true && settings.allowLargeChatDataCollection === true;
-    if (provider.allowLargeChatDataCollection === true && settings.largeChatSampling) {
+    if (settings.sampling) {
       // NVIDIA recommends these text sampling values. The inherited 0.1
       // produced a whitespace-only loop in the synthetic large-chat trial.
-      Object.assign(body, settings.largeChatSampling);
+      Object.assign(body, settings.sampling);
     }
     body.provider = { require_parameters: true, data_collection: largeChatCollection ? "allow" : "deny",
       max_price: { prompt: 0, completion: 0, request: 0 } };

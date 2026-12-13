@@ -1,6 +1,6 @@
 param(
   [ValidateSet('test-a','test-b')][string]$TestKey = 'test-a',
-  [ValidateSet('dots','qwen')][string]$Model = 'dots',
+  [ValidateSet('nvidia','qwen')][string]$Model = 'nvidia',
   [string]$BaselineRef = 'master',
   [string]$Cases = 'evaluation/handoff-quality-cases.json',
   [ValidateRange(1,3)][int]$Repeats = 1,
@@ -18,7 +18,7 @@ try {
   exit 1
 }
 $testModels = @{
-  dots = 'dots-studio/dots-3-note-preview:free'
+  nvidia = 'nvidia/nemotron-3.5-super-vl:free'
   qwen = 'qwen/qwen3.8-27b:free'
 }
 $testArguments = @('--baseline-ref',$BaselineRef,'--cases',$Cases,'--model',$testModels[$Model],'--repeats',"$Repeats")

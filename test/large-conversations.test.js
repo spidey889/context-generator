@@ -4,7 +4,7 @@ const handler = require("../api/summarize");
 const { resetRequestSecurityForTests } = require("../api/request-security");
 const { clockTest } = require("./helpers/clock");
 const { createSummaryWithFallback, getSummaryProfile, getConfiguredSummaryRoutes, getSummarySystemPrompt } = handler.__test;
-const DOTS = "dots-studio/dots-3-note-preview:free";
+const NVIDIA = "nvidia/nemotron-3.5-super-vl:free";
 const DEEPSEEK = "deepseek-v4.1-flash:free";
 const keys = { openrouterApiKey: "TEST_ONLY_ROUTER", tokenharborApiKey: "TEST_ONLY_HARBOR",
   tokenharborBackupApiKey: "TEST_ONLY_BACKUP", geminiApiKey: "TEST_ONLY_GOOGLE", mistralApiKey: "TEST_ONLY_MISTRAL" };
@@ -54,10 +54,10 @@ test("350k keeps its profile and prompt; only larger input gains output headroom
   assert.equal(old.maxTokens, 7000);
 });
 
-test("large chats select only Dots and one TokenHarbor key, respecting disabled/missing gateways", t => {
+test("large chats select only NVIDIA and one TokenHarbor key, respecting disabled/missing gateways", t => {
   configure(t);
   const routes = options => getConfiguredSummaryRoutes({ ...keys, largeInput: true, ...options });
-  assert.deepEqual(routes().map(route => [route.model, route.apiKey]), [[DOTS, keys.openrouterApiKey], [DEEPSEEK, keys.tokenharborApiKey]]);
+  assert.deepEqual(routes().map(route => [route.model, route.apiKey]), [[NVIDIA, keys.openrouterApiKey], [DEEPSEEK, keys.tokenharborApiKey]]);
   assert.deepEqual(routes({ tokenharborApiKey: undefined }).map(route => route.apiKey), [keys.openrouterApiKey, keys.tokenharborBackupApiKey]);
   process.env.OPENROUTER_DOTS_ENABLED = "false";
   assert.deepEqual(routes().map(route => route.model), [DEEPSEEK]);
@@ -65,19 +65,21 @@ test("large chats select only Dots and one TokenHarbor key, respecting disabled/
   assert.ok(getConfiguredSummaryRoutes(keys).some(route => route.provider.id === "gemini"));
 });
 
-for (const failure of ["http", "network", "empty"]) test(`large chats try each gateway once after ${failure} failure`, async t => {
+for (const failure of ["http", "no private endpoint", "network", "empty"]) test(`large chats try each gateway once after ${failure} failure`, async t => {
   configure(t);
   const calls = [];
   global.fetch = async (url, options) => {
     calls.push({ url, body: JSON.parse(options.body), key: options.headers.Authorization });
     if (calls.length === 1) {
       if (failure === "network") throw new TypeError("fetch failed");
+      if (failure === "no private endpoint") return new Response(null, { status: 404 });
       return failure === "http" ? new Response(null, { status: 503 }) : Response.json({ choices: [{ message: { content: "" } }] });
     }
     return jsonAnswer();
   };
   const result = await run();
-  assert.deepEqual(calls.map(call => call.body.model), [DOTS, DEEPSEEK]);
+  assert.deepEqual(calls.map(call => call.body.model), [NVIDIA, DEEPSEEK]);
+  assert.equal(calls[0].body.provider.data_collection, "deny");
   assert.equal(calls[0].body.max_tokens, 10000);
   assert.equal(calls[1].body.max_tokens, 18192, "Retain the existing separate DeepSeek reasoning allowance");
   assert.equal(calls[1].key, `Bearer ${keys.tokenharborApiKey}`);
@@ -93,7 +95,7 @@ test("exhausted large-chat gateways preserve the full transcript through existin
   const result = await run(conversation);
   assert.equal(calls, 2);
   assert.equal(result.provider, "local-direct");
-  assert.deepEqual(result.modelsTried, [DOTS, DEEPSEEK]);
+  assert.deepEqual(result.modelsTried, [NVIDIA, DEEPSEEK]);
   assert.ok(result.summary.includes(conversation.split("\n").map(line => `> ${line}`).join("\n")));
 });
 
@@ -111,7 +113,7 @@ for (const provider of ["openrouter", "tokenharbor"]) clockTest(`${provider} can
     assert.equal(calls, provider === "openrouter" ? 1 : 2);
   });
 
-clockTest("a stalled 90-second Dots completion leaves TokenHarbor its own full 90-second window",
+clockTest("a stalled 90-second NVIDIA completion leaves TokenHarbor its own full 90-second window",
   { tickMs: 100, maxElapsedMs: 185000 }, async t => {
     configure(t);
     const failures = [];
@@ -137,7 +139,7 @@ test("the endpoint accepts a million-character structured Unicode conversation w
   global.fetch = async (_url, options) => {
     calls++;
     const body = JSON.parse(options.body);
-    assert.equal(body.model, DOTS);
+    assert.equal(body.model, NVIDIA);
     assert.equal(body.max_tokens, 10000);
     assert.deepEqual(JSON.parse(body.messages[1].content).messages, messages);
     return jsonAnswer();
@@ -147,6 +149,6 @@ test("the endpoint accepts a million-character structured Unicode conversation w
     body: JSON.stringify({ platform: "ChatGPT", messages }) }, response);
   assert.equal(response.statusCode, 200);
   assert.equal(response.payload.timing.inputChars, 1000000);
-  assert.equal(response.payload.timing.model, DOTS);
+  assert.equal(response.payload.timing.model, NVIDIA);
   assert.equal(calls, 1);
 });

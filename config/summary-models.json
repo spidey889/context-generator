@@ -1,7 +1,7 @@
 {
   "summary": {
     "openrouter": [
-      { "model": "dots-studio/dots-3-note-preview:free", "enabledEnv": "OPENROUTER_DOTS_ENABLED", "defaultEnabled": true },
+      { "model": "nvidia/nemotron-3.5-super-vl:free", "enabledEnv": "OPENROUTER_DOTS_ENABLED", "defaultEnabled": true },
       { "model": "qwen/qwen3.8-27b:free", "enabledEnv": "OPENROUTER_QWEN_ENABLED", "defaultEnabled": false },
       { "model": "google/gemma-4-26b-a4b-it:free", "enabledEnv": "OPENROUTER_GEMMA_ENABLED", "defaultEnabled": false }
     ],
@@ -26,6 +26,6 @@
     { "id": "google/gemma-4-26b-a4b-it:free", "provider": "openrouter", "label": "Gemma 4 26B A4B" },
     { "id": "claude-haiku-5.5:free", "provider": "apodex", "label": "Haiku 5.5 (free)", "legacyOnly": true },
     { "id": "deepseek-v4.1-flash:free", "provider": "tokenharbor", "label": "DeepSeek V4.1 Flash (Free)", "reasoningTokens": 8192, "firstAnswerTimeoutMs": 45000 },
-    { "id": "nvidia/nemotron-3.5-super-vl:free", "provider": "openrouter", "label": "NVIDIA Nemotron 3.5 Super VL (Free)", "largeChatSampling": { "temperature": 1, "top_p": 0.95 }, "allowLargeChatDataCollection": true }
+    { "id": "nvidia/nemotron-3.5-super-vl:free", "provider": "openrouter", "label": "NVIDIA Nemotron 3.5 Super VL (Free)", "sampling": { "temperature": 1, "top_p": 0.95 }, "allowLargeChatDataCollection": true }
   ]
 }

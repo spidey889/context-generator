@@ -590,7 +590,7 @@ test("self-reasoning replies are rejected while attributed reasoning and real ha
   ]) assert.equal(reject(text, profile), null, text);
 });
 
-test("a self-reasoning Dots reply advances once to TokenHarbor with the complete large transcript", async () => {
+test("a self-reasoning NVIDIA reply advances once to TokenHarbor with the complete large transcript", async () => {
   const originalFetch = global.fetch;
   const restores = [setTemporaryEnv("OPENROUTER_ENABLED", "true"),
     setTemporaryEnv("OPENROUTER_DOTS_ENABLED", "true")];
@@ -612,7 +612,7 @@ test("a self-reasoning Dots reply advances once to TokenHarbor with the complete
       profile: getSummaryProfile(conversation), openrouterApiKey: "test-openrouter",
       tokenharborApiKey: "test-tokenharbor", tokenharborEnabled: true,
       requestContext: { onProviderFailure: failure => failures.push(failure) } });
-    assert.deepEqual(calls, ["dots-studio/dots-3-note-preview:free", "deepseek-v4.1-flash:free"]);
+    assert.deepEqual(calls, ["nvidia/nemotron-3.5-super-vl:free", "deepseek-v4.1-flash:free"]);
     assert.equal(result.provider, "tokenharbor");
     assert.equal(result.fallback.used, true);
     assert.ok(result.summary.includes(good));

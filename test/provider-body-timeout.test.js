@@ -62,7 +62,7 @@ for (const { provider, phase, elapsedMs } of [
     const conversation = "Build passed; Linux checks remain pending. ".repeat(100);
     const result = await createSummaryWithFallback({ conversation, profile: getSummaryProfile(conversation), ...keys });
     const expired = scenario.elapsedMs >= 90000;
-    const firstModel = { Gemini: "gemini-3.6-flash", OpenRouter: "dots-studio/dots-3-note-preview:free", Mistral: "ministral-14b-2512" }[provider];
+    const firstModel = { Gemini: "gemini-3.6-flash", OpenRouter: "nvidia/nemotron-3.5-super-vl:free", Mistral: "ministral-14b-2512" }[provider];
     const fallbackModel = { Gemini: "gemini-3.5-flash-lite", OpenRouter: "gemini-3.6-flash", Mistral: "local-direct" }[provider];
     assert.equal(result.model, expired ? fallbackModel : firstModel);
     assert.equal(requests[0].signal.aborted, expired);
@@ -226,7 +226,7 @@ for (const scenario of [
     }
     if (scenario.provider === "OpenRouter") {
       assert.deepEqual(result.openrouterModelsTried, scenario.status === 429
-        ? ["dots-studio/dots-3-note-preview:free", "qwen/qwen3.8-27b:free"] : ["dots-studio/dots-3-note-preview:free"]);
+        ? ["nvidia/nemotron-3.5-super-vl:free", "qwen/qwen3.8-27b:free"] : ["nvidia/nemotron-3.5-super-vl:free"]);
     }
     assert.equal(await Promise.race([allClosed, new Promise(resolve => {
       closeTimer = originalSetTimeout(() => resolve(false), 1000);
@@ -346,7 +346,7 @@ const status = 200;
       assert.deepEqual(budgets, openrouterEnabled ? [90000, 60000, 60000] : [90000, 90000]);
       assert.deepEqual(bodyDeadlineChecks, openrouterEnabled ? [[false, true], [false, true]] : [[false, true]], "real bodies must abort exactly at their deadlines");
       if (openrouterEnabled) {
-        assert.deepEqual(result.openrouterModelsTried, ["dots-studio/dots-3-note-preview:free"]);
+        assert.deepEqual(result.openrouterModelsTried, ["nvidia/nemotron-3.5-super-vl:free"]);
       }
       assert.equal(result.model, "gemini-3.5-flash-lite");
       assert.match(result.summary, /Linux checks remain pending/);

@@ -118,14 +118,14 @@ async function main() {
     "case-id": { type: "string" },
     "long-history": { type: "boolean", default: false },
     repeats: { type: "string", default: "1" },
-    model: { type: "string", default: "dots-studio/dots-3-note-preview:free" }
+    model: { type: "string", default: "nvidia/nemotron-3.5-super-vl:free" }
   } });
   const repeats = Number(values.repeats);
   if (!Number.isInteger(repeats) || repeats < 1 || repeats > 3) throw new Error("repeats must be between 1 and 3");
   if (!process.env.OPENROUTER_API_KEY) throw new Error("OPENROUTER_API_KEY is required");
   const flags = {
     "qwen/qwen3.8-27b:free": "OPENROUTER_QWEN_ENABLED",
-    "dots-studio/dots-3-note-preview:free": "OPENROUTER_DOTS_ENABLED",
+    "nvidia/nemotron-3.5-super-vl:free": "OPENROUTER_DOTS_ENABLED",
     "google/gemma-4-26b-a4b-it:free": "OPENROUTER_GEMMA_ENABLED"
   };
   if (!flags[values.model]) throw new Error("Only configured free experiment routes are supported");
