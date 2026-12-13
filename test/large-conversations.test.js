@@ -65,21 +65,21 @@ test("large chats select only NVIDIA and one TokenHarbor key, respecting disable
   assert.ok(getConfiguredSummaryRoutes(keys).some(route => route.provider.id === "gemini"));
 });
 
-for (const failure of ["http", "no private endpoint", "network", "empty"]) test(`large chats try each gateway once after ${failure} failure`, async t => {
+for (const failure of ["http", "no matching endpoint", "network", "empty"]) test(`large chats try each gateway once after ${failure} failure`, async t => {
   configure(t);
   const calls = [];
   global.fetch = async (url, options) => {
     calls.push({ url, body: JSON.parse(options.body), key: options.headers.Authorization });
     if (calls.length === 1) {
       if (failure === "network") throw new TypeError("fetch failed");
-      if (failure === "no private endpoint") return new Response(null, { status: 404 });
+      if (failure === "no matching endpoint") return new Response(null, { status: 404 });
       return failure === "http" ? new Response(null, { status: 503 }) : Response.json({ choices: [{ message: { content: "" } }] });
     }
     return jsonAnswer();
   };
   const result = await run();
   assert.deepEqual(calls.map(call => call.body.model), [NVIDIA, DEEPSEEK]);
-  assert.equal(calls[0].body.provider.data_collection, "deny");
+  assert.equal(calls[0].body.provider.data_collection, "allow");
   assert.equal(calls[0].body.max_tokens, 10000);
   assert.equal(calls[1].body.max_tokens, 18192, "Retain the existing separate DeepSeek reasoning allowance");
   assert.equal(calls[1].key, `Bearer ${keys.tokenharborApiKey}`);

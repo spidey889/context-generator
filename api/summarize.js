@@ -901,16 +901,14 @@ function getProviderRequestBody(provider, messages, profile, model) {
     // Preserve the full transcript even if account defaults later change.
     body.plugins = [{ id: "context-compression", enabled: false }];
     body.reasoning = { enabled: false, exclude: true };
-    // The owner approved NVIDIA's free-endpoint policy for the isolated >1M
-    // beta. Only its explicit server route can opt in; ordinary routing denies.
+    // Collection follows the exact catalog model, never the route or input size.
     const settings = getModelSettings(provider.id, model);
-    const largeChatCollection = provider.allowLargeChatDataCollection === true && settings.allowLargeChatDataCollection === true;
     if (settings.sampling) {
       // NVIDIA recommends these text sampling values. The inherited 0.1
       // produced a whitespace-only loop in the synthetic large-chat trial.
       Object.assign(body, settings.sampling);
     }
-    body.provider = { require_parameters: true, data_collection: largeChatCollection ? "allow" : "deny",
+    body.provider = { require_parameters: true, data_collection: settings.allowDataCollection === true ? "allow" : "deny",
       max_price: { prompt: 0, completion: 0, request: 0 } };
   }
   return body;

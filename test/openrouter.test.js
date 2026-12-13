@@ -45,7 +45,7 @@ async function request(conversation) {
   return payload;
 }
 
-test("NVIDIA serves first with full input, private free routing, usage and truthful receipt; tiny input stays local", async () => {
+test("NVIDIA serves first with full input, free NVIDIA routing, usage and truthful receipt; tiny input stays local", async () => {
   const restore = isolateEnv({ OPENROUTER_API_KEY: "test-openrouter", GEMINI_API_KEY: "test-google" });
   const originalFetch = global.fetch;
   const conversation = "x".repeat(350000);
@@ -63,7 +63,7 @@ test("NVIDIA serves first with full input, private free routing, usage and truth
     assert.equal(body.top_p, 0.95);
     assert.equal(body.max_tokens, 7000);
     assert.equal(body.models, undefined, "paused models must not enter server-side automatic fallback");
-    assert.deepEqual(body.provider, { require_parameters: true, data_collection: "deny", max_price: { prompt: 0, completion: 0, request: 0 } });
+    assert.deepEqual(body.provider, { require_parameters: true, data_collection: "allow", max_price: { prompt: 0, completion: 0, request: 0 } });
     assert.deepEqual(body.plugins, [{ id: "context-compression", enabled: false }]);
     assert.match(body.messages[0].content, /allowance .* is guidance, not a minimum/);
     assert.doesNotMatch(body.messages[0].content, /output is below .* words, expand/);

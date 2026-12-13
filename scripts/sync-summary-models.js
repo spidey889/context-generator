@@ -20,7 +20,11 @@ function catalogs(config) {
     if (model.reasoningTokens !== undefined) assert.ok(Number.isInteger(model.reasoningTokens) && model.reasoningTokens >= 0 && model.reasoningTokens <= 100000);
     if (model.firstAnswerTimeoutMs !== undefined) assert.ok(Number.isInteger(model.firstAnswerTimeoutMs) && model.firstAnswerTimeoutMs > 0 && model.firstAnswerTimeoutMs <= 90000);
     if (model.thinkingLevel !== undefined) assert.ok(["MINIMAL", "LOW", "MEDIUM", "HIGH"].includes(model.thinkingLevel));
-    if (model.allowLargeChatDataCollection !== undefined) assert.equal(model.allowLargeChatDataCollection, true);
+    if (model.allowDataCollection !== undefined) {
+      assert.equal(model.allowDataCollection, true);
+      assert.equal(model.provider, "openrouter");
+      assert.equal(model.id, "nvidia/nemotron-3.5-super-vl:free", "Collection is approved only for NVIDIA Nemotron 3.5 Super VL free");
+    }
     if (model.sampling !== undefined) {
       assert.ok(Object.keys(model.sampling).every(key => ["temperature", "top_p"].includes(key)));
       for (const [key, value] of Object.entries(model.sampling)) assert.ok(Number.isFinite(value) && value >= 0 && value <= (key === "top_p" ? 1 : 2));

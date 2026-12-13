@@ -3,7 +3,8 @@ const fs = require("node:fs");
 const LIMIT = 50;
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const SPACING_MS = 3100;
-const MODELS = new Set(["nvidia/nemotron-3.5-super-vl:free", "qwen/qwen3.8-27b:free"]);
+const NVIDIA = "nvidia/nemotron-3.5-super-vl:free";
+const MODELS = new Set([NVIDIA, "qwen/qwen3.8-27b:free"]);
 
 function reserveRequest(ledgerPath, now = Date.now()) {
   // Count before sending, including failures. A rolling window is conservative
@@ -36,9 +37,9 @@ function createGuardedFetch(fetch, { key, ledgerPath, slot, clock = Date.now }) 
     const headers = new Headers(options.headers);
     if (url.href !== "https://openrouter.ai/api/v1/chat/completions" || !MODELS.has(body?.model)
         || headers.get("authorization") !== `Bearer ${key}`
-        || body?.provider?.data_collection !== "deny"
+        || !(body?.provider?.data_collection === "deny" || (body.model === NVIDIA && body.provider?.data_collection === "allow"))
         || !["prompt", "completion", "request"].every(field => body?.provider?.max_price?.[field] === 0)) {
-      throw new Error("Test runner permits only the selected test key and configured free/private routes");
+      throw new Error("Test runner permits only the selected test key and configured free model policies");
     }
     const budget = reserveRequest(ledgerPath, clock());
     globalThis.__capContextTestBudget = { slot, used: budget.used, limit: LIMIT, windowHours: 24, blockedLocally: !budget.allowed };
