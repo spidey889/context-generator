@@ -2,6 +2,7 @@
 // live telemetry, user profile or automatic upload is used. The unreadable-file
 // scenarios serve invalid UTF-8 or exhaust the retry with synthetic HTTP 429s.
 process.env.CAP_CONTEXT_JSON_SMOKE = "deepseek";
+const { hasLocalSweep } = require("./local-handoff-sweep");
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -99,6 +100,25 @@ async function run() {
     }).observe(document.documentElement, {subtree:true,childList:true,attributes:true,attributeFilter:['style','aria-hidden']});`);
     if (localTransfer) await source.evaluate(`(() => {
       window.__localHandoffFrames = [];
+      // A busy renderer can miss an entire sweep. Record the actual browser
+      // transition before the bounded paint wait can settle it between frames.
+      window.__localSweeps = [];
+      const observer = new MutationObserver(records => {
+        for (const stage of new Set(records.map(record => record.target))) {
+          if (!stage.matches('.context-generator-handoff-stage[data-state="active"]')
+              || stage.style.getPropertyValue('--context-generator-stage-progress-ratio') !== '1.0000') continue;
+          const fill = stage.querySelector('.context-generator-handoff-stage-connector-fill');
+          if (!fill?.getBoundingClientRect().width || stage.nextElementSibling?.dataset.state !== 'upcoming') continue;
+          const index = stage.dataset.contextGeneratorStage === 'capture' ? 0 : 1;
+          for (const animation of fill.getAnimations()) {
+            if (animation.transitionProperty !== 'transform') continue;
+            const keys = animation.effect.getKeyframes();
+            window.__localSweeps.push({ index, at: performance.now(), duration: animation.effect.getTiming().duration,
+              from: keys[0].transform, to: keys.at(-1).transform });
+          }
+        }
+      });
+      observer.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['style'] });
       const sample = () => {
         const card = document.getElementById('context-generator-overlay');
         let pasting = false;
@@ -108,10 +128,12 @@ async function run() {
             progress: stage.querySelector('.context-generator-handoff-stage-connector-fill')?.getBoundingClientRect().width
               / stage.querySelector('.context-generator-handoff-stage-connector')?.getBoundingClientRect().width
           }));
+          stages[0].at = performance.now();
           window.__localHandoffFrames.push(stages);
           pasting = stages[2]?.state === 'active';
         }
         if (!pasting) requestAnimationFrame(sample);
+        else observer.disconnect();
       };
       requestAnimationFrame(sample);
     })()`);
@@ -145,12 +167,12 @@ async function run() {
       // Check rendered widths, not just completed state/100% CSS targets:
       // the old local path marked both stages ready while their lines overlapped.
       const frames = await source.evaluate("window.__localHandoffFrames");
-      assert.ok(frames.some(([capture, summary]) => capture.progress > 0.05 && capture.progress < 0.999
-        && summary.state === 'upcoming'), `Capture must have its own visible completion sweep: ${JSON.stringify(frames.slice(0, 12))}`);
+      const sweeps = await source.evaluate("window.__localSweeps");
+      console.log('Local sweep evidence:', JSON.stringify(sweeps));
+      assert.ok(hasLocalSweep(frames, sweeps, 0, 100), `Capture must have its own visible completion sweep: ${JSON.stringify(frames.slice(0, 12))}`);
       assert.ok(frames.every(([capture, summary]) => summary.state === 'upcoming' || capture.progress >= 0.999),
         `Summary must wait until capture has visibly finished: ${JSON.stringify(frames.filter(([capture, summary]) => summary.state !== 'upcoming' && capture.progress < 0.999).slice(0, 6))}`);
-      assert.ok(frames.some(([capture, summary]) => capture.progress >= 0.999
-        && summary.progress > 0.05 && summary.progress < 0.999), "Summary must have its own visible completion sweep.");
+      assert.ok(hasLocalSweep(frames, sweeps, 1, 160), "Summary must have its own visible completion sweep.");
       assert.ok(frames.some(([, , paste]) => paste.state === 'active'), "Paint the paste stage after both lines finish.");
       assert.ok(frames.every(([, summary, paste]) => paste.state !== 'active' || summary.progress >= 0.999),
         "Paste must wait until summary has visibly finished.");

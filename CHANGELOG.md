@@ -4,6 +4,11 @@ Decisions, important regressions and replaced approaches worth remembering. [LOG
 
 Condensed on 2026-10-28. The [complete earlier changelog](https://github.com/spidey889/context-generator/blob/9b663fdfbe98204803ec5526f91be2c01c61d62e/CHANGELOG.md) remains in Git with detailed experiments, rollout evidence and superseded iterations.
 
+## 2026-12-15
+
+- Require PRs for master, including administrators. Keep strict Offline checks, use squash auto-merge and verify the separate master run. This replaces the temporary verification branch and direct push process.
+- PR #12 passed both pre-merge runs. The master Brave fixture sampled capture at 4.04% then 99.99%, missing the intermediate width. Local Brave reproduced gaps over 350 ms during a 100 ms sweep. During a measured stall, check the browser transition keyframes, duration and final width. Keep stage order, delivery and no-network checks. Product timing is unchanged.
+
 ## 2026-12-14
 
 - **Keep ChatGPT messages that mention welcome prompts.** The page filter counted “How do I start a new chat?” as zero messages. Match standalone prompts only on ChatGPT. A regression test checks the count, captured text and welcome prompts. The December 13–14 logs do not establish that this caused either failure.
