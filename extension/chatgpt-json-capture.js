@@ -39,6 +39,12 @@
       if (typeof scope !== "object" || Array.isArray(scope)) throw blocked(`${label} metadata is invalid.`, undefined, "completeness_metadata_invalid");
       for (const key of ["has_previous_page", "has_next_page", "has_previous", "has_next", "has_more", "has_more_messages", "has_missing_messages", "has_missing_nodes", "is_partial", "is_incomplete", "is_truncated", "partial", "incomplete", "truncated", "missing_message_count", "missing_node_count", "missing_messages", "missing_nodes", "missing_message_ids", "missing_node_ids", "previous_cursor", "next_cursor", "previous_page", "next_page", "context_truncation_continuation"]) {
         const value = scope[key];
+        // An empty continuation carries no pointer. Still check every other flag,
+        // advertised total and parent link before accepting the selected branch.
+        if (key === "context_truncation_continuation" && (
+          (typeof value === "string" && !value.trim()) ||
+          (value && typeof value === "object" && !Array.isArray(value) && !Object.keys(value).length)
+        )) continue;
         if (value != null && value !== false && value !== 0 && value !== "" && !(Array.isArray(value) && value.length === 0)) throw blocked(`${label}.${key} indicates incomplete history.`, undefined, `metadata_${key}`);
       }
       for (const key of ["is_complete", "complete"]) {

@@ -1667,6 +1667,17 @@ test("ChatGPT rejects malformed or truncated acknowledged canvas text instead of
   }
 });
 
+test("ChatGPT empty continuation markers preserve the complete selected branch", async () => {
+  for (const marker of [{}, "   ", null, false, []]) {
+    const data = fixture();
+    data.context_truncation_continuation = marker;
+    const harness = setup(data);
+    await discover(harness);
+    const capture = await harness.window.__capCaptureChatGptJson();
+    assert.equal(capture.text, "ChatGPT conversation:\n\nUser: Question\n\nAssistant: Selected answer");
+  }
+});
+
 test("ChatGPT JSON capture rejects previous/missing indicators, recent pages and broken branches", async () => {
   for (const mutate of [
     data => { data.page_info.has_previous_page = true; },
@@ -1675,7 +1686,10 @@ test("ChatGPT JSON capture rejects previous/missing indicators, recent pages and
     data => { data.missing_message_ids = ["missing"]; },
     data => { data.metadata = { is_partial: true }; },
     data => { data.pagination = { is_complete: false }; },
-    data => { data.context_truncation_continuation = {}; },
+    data => { data.context_truncation_continuation = true; },
+    data => { data.context_truncation_continuation = { cursor: "next" }; },
+    data => { data.context_truncation_continuation = {}; data.has_missing_nodes = true; },
+    data => { data.context_truncation_continuation = {}; data.mapping.question.parent = "missing"; },
     data => { delete data.mapping; data.messages = []; },
     data => { data.mapping.question.parent = "missing"; },
     data => { data.mapping.question.parent = "answer"; },

@@ -710,7 +710,7 @@ function chatGptTreeFixture() {
   // Unused branches alone exceed the former 6 MB raw guard. The installed
   // extension must still deliver the exact selected history, including files.
   mapping.alternate = { parent: "root", message: { author: { role: "assistant" }, content: { content_type: "text", parts: [`INACTIVE_BRANCH_SENTINEL ${"x".repeat(7000000)}`] } } };
-  const data = { conversation_id: "smoke", current_node: "code", mapping, context_truncation_continuation: null };
+  const data = { conversation_id: "smoke", current_node: "code", mapping, context_truncation_continuation: {} };
   if (CHATGPT_FAILURE_SMOKE === "partial") data.has_previous_page = true;
   return data;
 }

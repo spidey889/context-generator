@@ -6,6 +6,8 @@ Condensed on 2026-10-28. The [complete earlier changelog](https://github.com/spi
 
 ## 2026-12-14
 
+- **Relax the ChatGPT continuation check for empty markers.** An empty object or whitespace-only string previously blocked an otherwise complete conversation. Keep rejecting populated markers and independent signs of missing history. The five November 19 attempts recorded the field name without its value, so their outcome under this change is unknown.
+
 - **Process up to eight large-chat parts at once.** With three workers, sixteen slow parts needed six rounds inside the 210-second part deadline. Eight workers can finish them in two rounds before retries.
   - Live synthetic tests completed eight simultaneous 260k-character requests through the provider race and separately through TokenHarbor. Provider capacity can still vary.
   - Separate eight-slot limits for ordinary and large summaries prevent one large transfer from filling ordinary capacity. Per-client rate limits and timeouts are unchanged.
