@@ -558,6 +558,10 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
     hooks.dispatchDocumentEvent = (type, event) => {
       documentListeners.get(type)?.forEach(listener => listener({ type, ...event }));
     };
+    hooks.dispatchReload = () => {
+      navigationListeners.forEach(listener => listener({ isTrusted: true, navigationType: "reload", destination: { url: window.location.href } }));
+      windowListeners.get("pagehide")?.forEach(listener => listener({ isTrusted: true, persisted: false }));
+    };
     hooks.dispatchWindowEvent = (type) => {
       windowListeners.get(type)?.forEach(listener => listener({ type }));
     };
@@ -3523,6 +3527,21 @@ test("a late status message cannot recreate a cancelled or finished waiting cue"
     assert.equal(hooks.document.getElementById("context-generator-destination-status"), null);
     assert.equal(input.value, "");
   }
+});
+
+clockTest("ChatGPT cannot release a paste for reload once a write has begun", async () => {
+  const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+  const hooks = loadPlatformContent([input], "chatgpt.com");
+  let writes = 0;
+  hooks.document.createElement = () => new FakeElement();
+  input.onValueSet = () => { writes++; hooks.dispatchReload(); };
+  const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+    type: "PASTE_CONTEXT", destination: "chatgpt", text: "one carry", transferId: "reload-after-write",
+    deadlineAt: Date.now() + 10000
+  }, {}, resolve));
+  assert.equal(reply.ok, true, "Only the original writer may acknowledge this paste");
+  assert.equal(writes, 1);
+  assert.equal(input.value, "one carry");
 });
 
 clockTest("destination status follows verified insertion and cleans up without submitting", async () => {

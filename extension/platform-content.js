@@ -1004,6 +1004,25 @@
         sendResponse({ ok: false, code: "user_cancelled", error: "Transfer cancelled." });
         return false;
       }
+      // A reload destroys the message port. Explicitly revoke the old writer
+      // before releasing a still-empty ChatGPT search to the same tab.
+      let reloading = false, released = false;
+      const trackReload = event => {
+        reloading = event.isTrusted && event.navigationType === "reload" && event.destination.url === window.location.href;
+      };
+      const releaseSearch = event => {
+        if (!reloading || !event.isTrusted || event.persisted || released) return;
+        const guard = activePasteGuards.get(message.transferId);
+        if (!guard?.waitingForFirstEditor) return;
+        try { guard.check(); } catch { return; }
+        guard.cancel();
+        released = true;
+        sendResponse({ ok: false, code: "chatgpt_reload_before_editor" });
+      };
+      if (message.transferId && message.destination === "chatgpt" && currentPlatform.id === "chatgpt") {
+        addOwnedEventListener(window.navigation, "navigate", trackReload);
+        addOwnedEventListener(window, "pagehide", releaseSearch);
+      }
       const pasteStartedAt = getNow();
       endDestinationWaitingStatus(message.transferId);
       finishDestinationWaitingStatus(destinationWaitingStatus?.transferId);
@@ -1029,9 +1048,14 @@
           sendResponse({ ok: true, timing: { pasteMs, ...timing }, diagnostics: timing?.diagnostics || null });
         })
         .catch((error) => {
+          if (released) return;
           const draftPresent = error?.diagnostics?.error_code === "editor_has_draft";
           finishStatus(error.code === "user_cancelled" || draftPresent || isSignInRecovery(error) ? null : false);
           sendResponse({ ok: false, error: error.message, code: error.code || null, diagnostics: error.diagnostics || null });
+        })
+        .finally(() => {
+          removeOwnedEventListener(window.navigation, "navigate", trackReload);
+          removeOwnedEventListener(window, "pagehide", releaseSearch);
         });
 
       return true;
@@ -3517,6 +3541,8 @@
     const guard = {
       ...routeGuard,
       recovery: { transferId, destination: destination.id },
+      // observe() pins the first editor before any write, even if it later detaches.
+      get waitingForFirstEditor() { return !editor && !verified && !writing && this.diagnostics?.editor_seen === false; },
       get userHandled() { return userHandled; },
       get pageRemounted() { return pageRemounted || Boolean(verified && editor && !editor.isConnected); },
       reportRetention(event, reason = null, cause = null) {

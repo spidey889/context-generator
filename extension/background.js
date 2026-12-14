@@ -2914,7 +2914,8 @@ async function pasteIntoDestinationTab(
     tabId, destinationId, trace, textChars: text.length, startedAt: Date.now(), seen: new Set(), lastIndex: -1, events: []
   };
   try {
-    return await sendMessageWhenReady(
+    const deadline = Math.min(trace?.deadlineAt || Infinity, Date.now() + (destination.messageTimeoutMs || DESTINATION_MESSAGE_TIMEOUT_MS));
+    const dispatch = () => sendMessageWhenReady(
       tabId,
       {
         type: "PASTE_CONTEXT",
@@ -2924,10 +2925,25 @@ async function pasteIntoDestinationTab(
         sourceTabId: trace?.operation?.sourceTabId ?? null,
         deadlineAt: trace?.deadlineAt
       },
-      destination.messageTimeoutMs || DESTINATION_MESSAGE_TIMEOUT_MS,
+      deadline - Date.now(),
       destination.name,
       trace
     );
+    const result = await dispatch();
+    if (destinationId !== "chatgpt" || !transferId || result?.ok !== false || result.code !== "chatgpt_reload_before_editor") return result;
+
+    // Only the departing page can confirm it never reached an editor. A
+    // missing acknowledgement must never be treated as permission to retry.
+    await waitForTransferWork(delay(MESSAGE_RETRY_INTERVAL_MS), trace?.operation);
+    await checkTransferSource(trace?.operation);
+    const next = await chrome.tabs.get(tabId);
+    const url = currentTab.pendingUrl || currentTab.url;
+    if (!url || next.url !== url || (next.pendingUrl && next.pendingUrl !== url)
+        || !await isPreparedDestinationTabUsable(tabId, destinationId, trace?.operation)
+        || Date.now() >= deadline) throw createUnconfirmedPasteError();
+    const retried = await dispatch();
+    if (retried?.code === "chatgpt_reload_before_editor") throw createUnconfirmedPasteError();
+    return retried;
   } catch (error) {
     error.code = error.code || "paste_failed";
     throw error;

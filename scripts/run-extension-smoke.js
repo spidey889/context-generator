@@ -329,6 +329,7 @@ async function createSmokeExtension(tempRoot, origin) {
   window.__capSmokeRebuildHandoff = () => { cleanupContextGeneratorNodes(); ensureFloatingOverlay(); };
   window.__capSmokeShowDraftRecovery = (destinationCopy = false) => showFallbackModal(createLocalContextCarry("Conversation from your previous chat\\n\\nUser: Let’s pick up where we left off.\\nAssistant: Here’s the context we prepared for your next chat.").summary, "ChatGPT", false, false, true, { destinationCopy });
   window.__capSmokePaste = (text, deadlineAt, sourceTabId = null) => pasteIntoPlatform(text, currentPlatform.id, "smoke-paste-recovery", deadlineAt, sourceTabId);
+  window.__capSmokeSearchingForEditor = () => activePasteGuards.get("chatgpt-composer-reload")?.diagnostics?.editor_seen === false;
   window.__capSmokePasteState = () => ({ pending: Boolean(pendingPasteRecheck), userHandled: pendingPasteRecheck?.guard?.userHandled,
     active: instanceActive, visibility: document.visibilityState, turns: getDetectedConversationMessageCount(), ready: Boolean(findReadyPlatformInput()) });
   window.__capSmokeSourceRouteReady = () => {
@@ -2193,6 +2194,37 @@ async function verifyRecoveryPalette(session, contextId, { nativeCopy = false } 
   process.stdout.write(`✓ Recovery dialog: ${result.checked} palette checks resist Dark Reader; focus, copy success/reset/failure colors preserved.\n`);
 }
 
+async function verifyChatGptComposerReload({ sourceSession, devToolsPort, origin }) {
+  const send = message => sourceSession.evaluate(`chrome.runtime.sendMessage(${JSON.stringify(message)})`, sourceSession.getExtensionContextId());
+  const transferId = "chatgpt-composer-reload", deadlineAt = Date.now() + 30000;
+  const prepared = await send({ type: "PREPARE_DESTINATION", destination: "chatgpt", transferId, deadlineAt });
+  assert.equal(prepared.ok, true);
+  const target = await waitFor(async () => (await getTargets(devToolsPort)).find(t => t.type === "page"
+    && t.url.startsWith(`${origin}/destination?${SMOKE_PLATFORM_QUERY}=chatgpt`)), "prepared ChatGPT destination");
+  const session = await CdpSession.connect(target.webSocketDebuggerUrl);
+  try {
+    await session.call("Runtime.enable");
+    await waitFor(() => session.getExtensionContextId(), "ChatGPT receiver");
+    await session.evaluate("document.querySelector('textarea').remove(); true");
+    const text = "Synthetic context for the new chat";
+    const pending = send({ type: "TRANSFER_TO_DESTINATION", destination: "chatgpt", transferId, deadlineAt,
+      preparedTabId: prepared.tabId, text, deferFinalActivation: true });
+    // Reload only after the real receiver has looked for a composer and found none.
+    await waitFor(() => session.evaluate("window.__capSmokeSearchingForEditor()", session.getExtensionContextId()),
+      "ChatGPT empty editor search", 10000);
+    // A page-initiated reload emits a trusted Navigation API reload event.
+    // A DevTools refresh can skip it and must remain unconfirmed.
+    await session.evaluate("setTimeout(() => location.reload(), 0); true");
+    const result = await pending;
+    await waitFor(() => session.evaluate("!!document.querySelector('textarea')").catch(() => false), "reloaded typing box", 5000);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.timing.tabId, prepared.tabId, "Reload must not open a second tab");
+    assert.equal(await session.evaluate("document.querySelector('textarea').value"), text);
+    assert.equal(await session.evaluate("window.__capContextSmokeSendClicks"), 0);
+    process.stdout.write("✓ ChatGPT recovered the same tab after a reload before the editor appeared.\n");
+  } finally { session.close(); }
+}
+
 async function verifyChatGptLongPaste(session) {
   const carry = "CONTEXT CARRY — READY TO PASTE\n\n" + "Keep this complete line: Résumé 🧠, code `const x = 1;`, and indentation.\n  Continue from here.\n".repeat(180) + "END_OF_CARRY";
   await session.evaluate(`(() => {
@@ -2888,6 +2920,7 @@ async function run() {
     }
     if (process.env.CAP_CONTEXT_CHATGPT_PASTE_SMOKE === "1") {
       await verifyChatGptLongPaste(sourceSession);
+      await verifyChatGptComposerReload({ sourceSession, devToolsPort, origin });
       return;
     }
     if (SOURCE_RELOAD_SMOKE) {

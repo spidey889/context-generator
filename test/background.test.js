@@ -542,6 +542,25 @@ for (const notify of [true, false]) test(`a closed prepared destination reopens 
   assert.ok(harness.operations.sent.every(({ message }) => message.type !== "CANCEL_TRANSFER"));
 });
 
+for (const scenario of ["changed", "second reload", "lost reply"]) test(`ChatGPT composer reload stops on ${scenario}`, async () => {
+  const sourceTab = { id: 9, windowId: 1, index: 0 };
+  const preparedTab = { id: 41, url: "https://chatgpt.com/" };
+  let attempts = 0;
+  const harness = loadBackgroundForTransferTest({ sourceTab, preparedTab,
+    tabGetImpl: id => id === 41 && attempts && scenario === "changed" ? { ...preparedTab, url: "https://chatgpt.com/c/other" } : undefined,
+    sendMessageImpl: (_tabId, message) => {
+      if (message.type !== "PASTE_CONTEXT") return { ok: true };
+      attempts++;
+      if (scenario === "lost reply") throw new Error("The message port closed before a response was received");
+      return { ok: false, code: "chatgpt_reload_before_editor" };
+    }
+  });
+  const response = await harness.sendTransfer("chatgpt", 41, false, null, sourceTab);
+  assert.equal(response.code, "paste_unconfirmed");
+  assert.equal(attempts, scenario === "second reload" ? 2 : 1);
+  assert.equal(harness.operations.created.length, 0);
+});
+
 test("closing the prepared destination during paste uses one fresh tab with the same carry", async () => {
   const sourceTab = { id: 9, windowId: 1, index: 0 };
   const harness = loadBackgroundForTransferTest({ sourceTab,

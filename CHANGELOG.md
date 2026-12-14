@@ -6,6 +6,12 @@ Condensed on 2026-10-28. The [complete earlier changelog](https://github.com/spi
 
 ## 2026-12-14
 
+- **Recover a ChatGPT reload while waiting for the typing box.** A page-initiated reload disconnected the paste request before a composer appeared, leaving the new page empty.
+  - The installed Brave fixture reproduced the transport error on the prior build with zero available editors. Production reports show the same symptoms but cannot identify the original navigation.
+  - Only an explicit acknowledgement from the departing document before the first editor allows the worker to resume in the same tab. Cancel the old writer first and retain the original deadline.
+  - Preserve the unconfirmed result on lost replies and repeated reloads. No extra tab, selector changes or broader timeout.
+  - Added regular Brave coverage for the replacement page and focused checks for navigation away, repeated reloads, lost replies and a write already in progress.
+
 - **Prevent very long multiline pastes from stalling in Gemini.** Two transfers of 404,988 characters stopped reporting progress at editor insertion and missed the 30-second reply deadline. Telemetry does not include the original line count.
   - In an isolated Brave fixture at that size, 146 rows passed and 9,000 short rows reproduced the timeout during native insertion.
   - For Gemini Quill editors with at least 4,096 LF breaks, use the existing guarded plain-text write directly. Keep the original timeout and verify delivery as before.
