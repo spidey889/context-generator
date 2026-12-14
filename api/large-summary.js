@@ -23,8 +23,12 @@ function tokenHarborCredentials() {
   const cooldowns = globalThis[KEY_COOLDOWN] ||= new Map();
   for (const [id, until] of cooldowns) if (Date.now() >= until) cooldowns.delete(id);
   const keys = [process.env.TOKENHARBOR_API_KEY?.trim(), process.env.TOKENHARBOR_BACKUP_API_KEY?.trim()];
-  return keys.flatMap((apiKey, index) => apiKey && (index === 0 || apiKey !== keys[0]) && !cooldowns.has(keyId(apiKey))
+  const credentials = keys.flatMap((apiKey, index) => apiKey && (index === 0 || apiKey !== keys[0]) && !cooldowns.has(keyId(apiKey))
     ? [{ apiKey, keySlot: index === 0 ? "primary" : "backup" }] : []);
+  const waits = keys.filter(Boolean).map(key => cooldowns.get(keyId(key))).filter(Boolean);
+  const retryAfterMs = !credentials.length && waits.length && process.env.TOKENHARBOR_ENABLED !== "false"
+    ? Math.max(0, Math.min(...waits) - Date.now()) : null;
+  return { credentials, retryAfterMs };
 }
 
 // Chunk requests must not consume the ordinary summary endpoint's 8/minute
@@ -99,7 +103,7 @@ async function handler(req, res) {
   if (!validation.ok) return res.status(validation.status).json({ code: validation.code, error: validation.error });
   const secret = process.env.TELEMETRY_SIGNING_KEY;
   const apiKey = process.env.OPENROUTER_API_KEY?.trim();
-  const credentials = tokenHarborCredentials();
+  const { credentials, retryAfterMs: cooldownMs } = tokenHarborCredentials();
   const routes = [
     ...(process.env.OPENROUTER_ENABLED !== "false" && apiKey ? [{ provider: PROVIDER, model: MODEL, apiKey }] : []),
     ...(process.env.TOKENHARBOR_ENABLED !== "false" && credentials.length ? [{ provider: BACKUP_PROVIDER, model: BACKUP_MODEL, credentials }] : [])
@@ -114,9 +118,15 @@ async function handler(req, res) {
       recordSkip("tokenharbor", BACKUP_MODEL, process.env.TOKENHARBOR_ENABLED === "false" ? "disabled"
         : process.env.TOKENHARBOR_API_KEY?.trim() || process.env.TOKENHARBOR_BACKUP_API_KEY?.trim() ? "credential_cooldown" : "missing_key", 2);
   };
+  const rateLimited = (target, retryAfterMs) => {
+    // Streaming clients already received HTTP 200. Carry the wait in the result too.
+    if (!res.headersSent) res.setHeader("Retry-After", String(Math.ceil(retryAfterMs / 1000)));
+    return target.send(429, { code: "rate_limited", error: "Summary provider is busy", retryAfterMs, providerFailures });
+  };
   if (!routes.length) {
     recordUnavailable();
     await failures.flush();
+    if (cooldownMs !== null) return rateLimited(createLongSummaryResponse(res), cooldownMs);
     return res.status(503).json({ code: "summary_unavailable", error: "Large summary service is unavailable", providerFailures });
   }
   if (!consumeRateLimit(req)) { res.setHeader("Retry-After", "60"); return res.status(429).json({ code: "rate_limited", error: "Please retry later" }); }
@@ -182,10 +192,12 @@ async function handler(req, res) {
             } catch (error) {
               if (route.provider.id !== "tokenharbor" || error.providerStatus !== 429) throw error;
               // Quota failure alone may advance to the owner's existing backup.
-              // Warm instances skip that key for a minute, without storing keys
+              // Warm instances skip that key for at least a minute, without storing keys
               // or adding a distributed database dependency. Cold peers may
               // already have submitted their first concurrent request.
-              globalThis[KEY_COOLDOWN].set(keyId(credential.apiKey), Date.now() + 60000);
+              const cooldowns = globalThis[KEY_COOLDOWN], id = keyId(credential.apiKey);
+              const until = Date.now() + Math.max(60000, error.retry_after_ms || 0);
+              cooldowns.set(id, Math.max(cooldowns.get(id) || 0, until));
               signal.throwIfAborted();
               if (keyIndex === keys.length - 1) throw error;
             }
@@ -199,14 +211,27 @@ async function handler(req, res) {
         providerTimes[`${route.provider.id}Ms`] = Date.now() - routeStarted;
       }
     });
-    let result;
+    let result, retryAfterMs;
     try { result = await Promise.any(work); }
-    catch { controller.signal.throwIfAborted(); }
+    catch (error) {
+      controller.signal.throwIfAborted();
+      // A forbidden peer cannot rescue a quota failure on a two-second retry.
+      // Keep fast recovery when any peer had a transient failure instead.
+      const errors = error.errors || [];
+      if (errors.length && errors.every(e => [401, 402, 403, 429].includes(e?.providerStatus))) {
+        const waits = routes.flatMap((route, i) => route.provider.id === "openrouter" && errors[i].providerStatus === 429
+          ? [errors[i].retry_after_ms ?? 60000] : []);
+        const keyWait = tokenHarborCredentials().retryAfterMs;
+        if (keyWait !== null) waits.push(keyWait);
+        if (waits.length) retryAfterMs = Math.max(...waits);
+      }
+    }
     finally {
       for (const peer of routeControllers) peer.abort();
       await Promise.allSettled(work); // Each task has its own abort race above.
     }
     controller.signal.throwIfAborted();
+    if (retryAfterMs !== undefined) return rateLimited(channel, retryAfterMs);
     if (Date.now() - startedAt >= REQUEST_TIMEOUT_MS || !result) {
       return channel.send(502, { code: "summary_failed", error: "Conversation part could not be summarized", providerFailures });
     }

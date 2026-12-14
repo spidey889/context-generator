@@ -1909,6 +1909,8 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
             parseMs += nowMs() - parsedAt;
             check();
             debug.phase = "summary_validation";
+            if (data?.status === 429 && Number.isSafeInteger(data.retryAfterMs) && data.retryAfterMs >= 0)
+              retryAfterMs = data.retryAfterMs;
             if (data?.ok === false || data?.code && !data?.summary?.trim())
               throw createSummaryBackendPayloadError(data, data.status || response.status);
             // Validate here as well as in the orchestrator so a malformed part
@@ -2250,7 +2252,9 @@ function createSummaryBackendPayloadError(payload, status) {
   const publicMessages = {
     conversation_too_large: safeBackendMessage || "This conversation is too large for Cap Context to transfer.",
     request_too_large: "This conversation is too large for Cap Context to transfer.",
-    rate_limited: "Too many transfers were started from this network. Wait a moment, then try again.",
+    rate_limited: Number.isSafeInteger(payload?.retryAfterMs)
+      ? "The summary provider is busy. Please try again later."
+      : "Too many transfers were started from this network. Wait a moment, then try again.",
     service_busy: "Cap Context is busy right now. Wait a moment, then try again.",
     client_not_allowed: "This Cap Context extension version could not access the summary service."
   };

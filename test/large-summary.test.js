@@ -302,6 +302,33 @@ test("a rate-limited TokenHarbor primary uses its distinct backup once with the 
   assert.doesNotMatch(JSON.stringify(res.body), /limited-primary|working-backup|PRIVATE_QUOTA/);
 });
 
+test("OpenRouter quota with a forbidden peer keeps Retry-After in the streamed result", async t => {
+  setup(t, async url => String(url).includes("openrouter")
+    ? new Response("", { status: 429, headers: { "Retry-After": "75" } })
+    : new Response("", { status: 403 }));
+  process.env.TOKENHARBOR_API_KEY = "forbidden";
+  const res = response(), chunks = [];
+  res.write = chunk => chunks.push(chunk);
+  res.flushHeaders = () => { res.headersSent = true; };
+  await handler(request({ conversation: "a".repeat(600000), large: metadata },
+    { accept: "application/x-ndjson" }), res);
+  const result = JSON.parse(chunks.at(-1)).data;
+  assert.equal(result.status, 429);
+  assert.equal(result.code, "rate_limited");
+  assert.equal(result.retryAfterMs, 75000);
+  assert.equal(result.receipt, undefined);
+  assert.deepEqual(result.providerFailures.map(row => row.http_status).sort(), [403, 429]);
+});
+
+test("a transient peer failure still permits fast recovery during OpenRouter quota limits", async t => {
+  setup(t, async url => new Response("", { status: String(url).includes("openrouter") ? 429 : 503 }));
+  process.env.TOKENHARBOR_API_KEY = "transient";
+  const res = response();
+  await handler(request({ conversation: "a".repeat(600000), large: metadata }), res);
+  assert.equal(res.statusCode, 502);
+  assert.equal(res.body.retryAfterMs, undefined);
+});
+
 test("two rate-limited TokenHarbor keys are bounded and skipped on subsequent warm requests", async t => {
   const calls = [];
   setup(t, async (_url, options) => { calls.push(options.headers.Authorization); return new Response("", { status: 429 }); });
@@ -310,7 +337,8 @@ test("two rate-limited TokenHarbor keys are bounded and skipped on subsequent wa
   process.env.TOKENHARBOR_BACKUP_API_KEY = "limited-backup";
   const body = { conversation: "a".repeat(600000), large: metadata };
   const first = response(); await handler(request(body), first);
-  assert.equal(first.statusCode, 502);
+  assert.equal(first.statusCode, 429);
+  assert.equal(first.headers["Retry-After"], "60");
   const failures = first.body.providerFailures.filter(entry => entry.failure_reason !== "provider_skipped");
   assert.equal(failures.length, 2);
   assert.deepEqual(failures.map(entry => entry.key_slot), ["primary", "backup"]);
@@ -318,7 +346,8 @@ test("two rate-limited TokenHarbor keys are bounded and skipped on subsequent wa
     ["provider", "key_slot", "failure_reason", "skip_reason", "phase", "elapsed_ms", "http_status", "summary_phase", "part_index", "part_total"].includes(key))));
   assert.deepEqual(calls, ["Bearer limited-primary", "Bearer limited-backup"]);
   const second = response(); await handler(request(body), second);
-  assert.equal(second.statusCode, 503);
+  assert.equal(second.statusCode, 429);
+  assert.ok(second.body.retryAfterMs > 0 && second.body.retryAfterMs <= 60000);
   assert.deepEqual(second.body.providerFailures.map(entry => [entry.provider, entry.skip_reason]),
     [["openrouter", "missing_key"], ["tokenharbor", "credential_cooldown"]]);
   assert.equal(calls.length, 2, "Do not repeatedly hit known rate-limited keys while they cool down.");

@@ -381,7 +381,7 @@ for (const phase of ["part", "final"]) clockTest(`large ${phase} retries transie
   assert.ok(state.checkpoints.at(-1).diagnostics.large_summary_requests.every(entry => entry.stage === "completed"));
 });
 
-for (const phase of ["part", "final"]) for (const header of ["60", "date", null, "invalid"])
+for (const phase of ["part", "final"]) for (const header of ["60", "date", "stream", null, "invalid"])
 clockTest(`large ${phase} honors 429 Retry-After (${header ?? "missing"})`, { tickMs: 100, maxElapsedMs: 90000 }, async () => {
   const calls = [], repeated = [];
   let expectedDelay;
@@ -390,6 +390,12 @@ clockTest(`large ${phase} honors 429 Retry-After (${header ?? "missing"})`, { ti
     if (payload.large.phase === phase && (phase === "final" || payload.large.index === 0)) {
       repeated.push({ payload, at: Date.now() });
       if (repeated.length === 1) {
+        if (header === "stream") {
+          expectedDelay = 75000;
+          return new Response(JSON.stringify({ type: "result", data: {
+            ok: false, code: "rate_limited", status: 429, retryAfterMs: expectedDelay
+          } }) + "\n", { headers: { "Content-Type": "application/x-ndjson" } });
+        }
         const retryAfter = header === "date" ? new Date(Date.now() + 75000).toUTCString() : header;
         expectedDelay = header === "date" ? Date.parse(retryAfter) - Date.now() : 60000;
         return new Response(JSON.stringify({ code: "rate_limited" }), {

@@ -6,6 +6,12 @@ Condensed on 2026-10-28. The [complete earlier changelog](https://github.com/spi
 
 ## 2026-12-14
 
+- **Preserve provider rate limits on large summaries.** A failed part saw OpenRouter 429 and TokenHarbor 403 twice, about two seconds apart.
+  - The server combined both failures into 502, spending the only retry before a typical quota window could reset.
+  - Return 429 with a wait in the stream result even when HTTP 200 headers have already gone out. Honor longer TokenHarbor cooldowns on warm instances.
+  - The worker respects the wait for parts and final merges within existing deadlines. A transient peer can still recover quickly.
+  - Regression tests cover the mixed provider response, cooling keys and a streamed 75-second wait. The original provider wait was not recorded.
+
 - **Recover an unavailable DeepSeek history before scrolling.** Two captures spent about 26 minutes in page recovery after a parsed HTTP 200 with no usable history. The initial read took under half a second in each case.
   - The unavailable response was grouped with malformed histories. That skipped the normal JSON retry and left the next native read for size estimation only.
   - In an isolated Brave test the second response contained valid history, yet the previous build reported an empty chat. The production logs cannot establish the provider's underlying error or whether its next response succeeded.
