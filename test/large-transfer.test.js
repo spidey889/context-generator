@@ -46,7 +46,7 @@ test("large summaries wait for every bounded part and finalize in source order",
     } });
   assert.equal(result.partCount, 16);
   assert.equal(result.summary, "Complete handoff");
-  assert.ok(peak <= 3 && peak > 1);
+  assert.equal(peak, 8);
   assert.equal(calls.filter(call => call.large.phase === "final").length, 1);
   assert.equal(calls.filter(call => call.large.phase === "part").map(call => call.conversation).join(""), input);
   assert.deepEqual(progress.at(-1), { completed: 16, total: 16, phase: "final" });
@@ -208,12 +208,13 @@ test("large Firefox transfers recheck consent for each part and the final reques
     }
     return { ok: true, json: async () => ({ summary: "Complete large summary." }) };
   }, () => granted);
-  const result = await state.run("x".repeat(2000000));
+  // Revoke after dispatch of the first eight, before the ninth part and merge.
+  const result = await state.run("x".repeat(2200000));
   assert.equal(result.summary, "Complete large summary.");
   assert.ok(requests.some(request => request.telemetry));
-  assert.ok(requests.some(request => request.large.phase === "part" && !Object.hasOwn(request, "telemetry")));
+  assert.equal(Object.hasOwn(requests.find(request => request.large.index === 8), "telemetry"), false);
   assert.equal(Object.hasOwn(requests.at(-1), "telemetry"), false);
-  assert.equal(requests.length, 9);
+  assert.equal(requests.length, 10);
 });
 
 test("large fetch failures retain safe dispatch evidence before local recovery and sibling cancellation", async () => {
@@ -233,7 +234,7 @@ test("large fetch failures retain safe dispatch evidence before local recovery a
   assert.doesNotMatch(JSON.stringify(state.checkpoints), /PRIVATE|https:|stack|headers|receipt/);
   const debug = state.localDebug["context-generator-summary-response-debug-v1"];
   assert.equal(debug.large_phase, "part");
-  assert.ok([0, 1, 2].includes(debug.part_index), "Only the first batch reached the retry limit.");
+  assert.ok([0, 1, 2, 3].includes(debug.part_index), "The failed request belongs to this four-part transfer.");
 });
 
 clockTest("over-limit sibling abort preserves the original transport failure", { tickMs: 100 }, async () => {
@@ -334,7 +335,7 @@ test("large cancellation during an interrupted body never starts a retry", async
     return response;
   });
   await assert.rejects(state.run());
-  assert.ok(calls <= 3, "Already concurrent requests may exist, but no retry is submitted.");
+  assert.ok(calls <= 4, "Already concurrent requests may exist, but no retry is submitted.");
 });
 
 clockTest("large body retries share the original absolute request budget", { tickMs: 1000, maxElapsedMs: 116000 }, async () => {
@@ -432,15 +433,16 @@ clockTest(`large ${phase} stops immediately when the 429 wait cannot fit its dea
     // Two 80s part batches leave 50s in the part phase; a 90s final
     // response leaves 40s overall. Neither can accommodate the 60s wait.
     await new Promise(resolve => setTimeout(resolve, payload.large.phase === "part" ? 80000 : 90000));
-    if (payload.large.phase === phase && (phase === "final" || payload.large.index === 3)) {
+    if (payload.large.phase === phase && (phase === "final" || payload.large.index === 8)) {
       rejectedAt = Date.now();
       return new Response(JSON.stringify({ code: "rate_limited" }), { status: 429, headers: { "Retry-After": "60" } });
     }
     return new Response(JSON.stringify({ summary: "Part", receipt: `proof-${payload.large.index}` }));
   });
-  if (phase === "part") assert.equal((await state.run()).timing.backend.largeChat.rawParts, 1);
-  else await assert.rejects(state.run(), error => error.code === "rate_limited");
-  assert.equal(calls.filter(call => call.phase === phase && (phase === "final" || call.index === 3)).length, 1);
+  const run = state.run("x".repeat(2200000)); // Nine parts require two rounds even with eight workers.
+  if (phase === "part") assert.equal((await run).timing.backend.largeChat.rawParts, 1);
+  else await assert.rejects(run, error => error.code === "rate_limited");
+  assert.equal(calls.filter(call => call.phase === phase && (phase === "final" || call.index === 8)).length, 1);
   assert.ok(Date.now() - rejectedAt < 1000, "Stop without waiting or submitting another request.");
   if (phase === "part") assert.equal(calls.some(call => call.phase === "final"), false);
   assert.equal(state.proofs.size, 0);
@@ -517,7 +519,7 @@ for (const status of [503, 429]) clockTest(`cancellation during large ${status} 
     return new Response(JSON.stringify({ code: status === 429 ? "rate_limited" : "service_busy" }), { status, headers: { "Retry-After": "60" } });
   });
   await assert.rejects(state.run());
-  assert.equal(calls, 3, "Only the already concurrent first requests were sent.");
+  assert.equal(calls, 4, "Only the already concurrent first requests were sent.");
 });
 
 clockTest("large request transit can finish after 85 seconds without aborting accepted work", { tickMs: 1000, maxElapsedMs: 105000 }, async () => {

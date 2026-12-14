@@ -32,7 +32,7 @@ function tokenHarborCredentials() {
 }
 
 // Chunk requests must not consume the ordinary summary endpoint's 8/minute
-// allowance. The shared concurrency slot still bounds both endpoints together.
+// allowance. Parts and final merges share the large endpoint’s eight slots.
 function consumeRateLimit(req, now = Date.now()) {
   const clients = globalThis[LIMIT_KEY] ||= new Map();
   const key = getHeader(req, "x-forwarded-for").split(",")[0]?.trim() || req.socket?.remoteAddress || "unknown-client";
@@ -142,7 +142,7 @@ async function handler(req, res) {
   if (conversation.length > 1000000 || Buffer.byteLength(conversation, "utf8") > protocol.MAX_WIRE_BYTES
     || routes.some(route => providerBodyBytes(conversation, profile, route.provider, route.model) > 3800000))
     return res.status(413).json({ code: "request_too_large", error: "Conversation part needs a smaller encoded size" });
-  const releaseSlot = acquireRequestSlot();
+  const releaseSlot = acquireRequestSlot({ large: true });
   if (!releaseSlot) return res.status(503).json({ code: "service_busy", error: "Summary service is busy" });
   const controller = new AbortController(), startedAt = Date.now();
   const onClose = () => { if (!res.writableEnded) controller.abort(); };

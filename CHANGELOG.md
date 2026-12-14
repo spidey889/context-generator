@@ -6,6 +6,11 @@ Condensed on 2026-10-28. The [complete earlier changelog](https://github.com/spi
 
 ## 2026-12-14
 
+- **Process up to eight large-chat parts at once.** With three workers, sixteen slow parts needed six rounds inside the 210-second part deadline. Eight workers can finish them in two rounds before retries.
+  - Live synthetic tests completed eight simultaneous 260k-character requests through the provider race and separately through TokenHarbor. Provider capacity can still vary.
+  - Separate eight-slot limits for ordinary and large summaries prevent one large transfer from filling ordinary capacity. Per-client rate limits and timeouts are unchanged.
+  - Coverage checks peak concurrency, source order, independent backend saturation and release, and Firefox consent changes before the ninth part.
+
 - **Keep large-chat summaries when up to a quarter of parts fail.** Previously one exhausted part forced manual copying of the full transcript.
   - After retries, use the exact source for up to one in four parts with a transient provider or transport failure. Keep all other summaries in order.
   - Missing receipts prevent a signed final merge, so mixed transfers assemble locally and receive no verified summary credit.

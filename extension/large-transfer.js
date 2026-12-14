@@ -5,7 +5,7 @@
   // Dense 500k inputs exhausted the real free endpoint's primary/backup budgets;
   // 250k trials completed. 260k also keeps exact 4M Unicode
   // input within sixteen parts after avoiding split surrogates/CRLF.
-  const MAX_CHARS = 4000000, MAX_BYTES = 16000000, PART_CHARS = 260000, MAX_PARTS = 16;
+  const MAX_CHARS = 4000000, MAX_BYTES = 16000000, PART_CHARS = 260000, MAX_PARTS = 16, MAX_PARALLEL_PARTS = 8;
   const failure = code => Object.assign(new Error("Large-chat summarization could not finish. The full conversation is available to copy."),
     { code, diagnosticCode: code });
   const wireBytes = value => encoder.encode(JSON.stringify(value)).length;
@@ -97,7 +97,7 @@
         check();
       }
       notify(0, "parts");
-      await Promise.all(Array.from({ length: Math.min(3, parts.length) }, worker));
+      await Promise.all(Array.from({ length: Math.min(MAX_PARALLEL_PARTS, parts.length) }, worker));
       if (firstFailure) throw firstFailure;
       check();
       if (rawParts) {

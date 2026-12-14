@@ -23,6 +23,7 @@ function getRateLimitState() {
     globalThis[RATE_LIMIT_STATE_KEY] = {
       clients: new Map(),
       activeRequests: 0,
+      activeLargeRequests: 0,
       lastPrunedAt: 0
     };
   }
@@ -198,16 +199,19 @@ function consumeRateLimit(req, now = Date.now()) {
   return { allowed: true, remainingMinute: RATE_LIMIT_MAX_PER_MINUTE - entry.minuteCount };
 }
 
-function acquireRequestSlot() {
+// Each endpoint has its own bounded capacity. A single eight-part transfer
+// must leave ordinary summaries available on the same warm instance.
+function acquireRequestSlot({ large = false } = {}) {
+  const counter = large ? "activeLargeRequests" : "activeRequests";
   const state = getRateLimitState();
-  if (state.activeRequests >= RATE_LIMIT_MAX_CONCURRENT) return null;
+  if (state[counter] >= RATE_LIMIT_MAX_CONCURRENT) return null;
 
-  state.activeRequests += 1;
+  state[counter] += 1;
   let released = false;
   return () => {
     if (released) return;
     released = true;
-    state.activeRequests = Math.max(0, state.activeRequests - 1);
+    state[counter] = Math.max(0, state[counter] - 1);
   };
 }
 
@@ -231,6 +235,7 @@ function resetRequestSecurityForTests() {
   globalThis[RATE_LIMIT_STATE_KEY] = {
     clients: new Map(),
     activeRequests: 0,
+    activeLargeRequests: 0,
     lastPrunedAt: 0
   };
 }

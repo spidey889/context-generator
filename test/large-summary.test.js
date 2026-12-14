@@ -4,7 +4,7 @@ const test = require("node:test");
 const { clockTest } = require("./helpers/clock");
 const handler = require("../api/large-summary");
 const protocol = require("../api/large-summary-protocol");
-const { resetRequestSecurityForTests } = require("../api/request-security");
+const { acquireRequestSlot, resetRequestSecurityForTests } = require("../api/request-security");
 
 const secret = "large-summary-test-secret-32-characters-minimum";
 const transferId = "11111111-1111-4111-8111-111111111111";
@@ -93,6 +93,38 @@ test("part receipts reject forgery, changed summaries, reordered, gapped, missin
   assert.equal(protocol.verifyParts(body, "other-test-secret-long-enough-for-signing", now), false);
   assert.equal(protocol.verifyParts({ ...body, telemetry: { ...telemetry, last_stage: "summary_response_started" } }, secret, now), true,
     "ordinary progress does not change original identity");
+});
+
+test("eight large jobs leave all ordinary slots free and release capacity after completion", async t => {
+  let finish;
+  const pending = new Promise(resolve => { finish = resolve; });
+  let calls = 0;
+  setup(t, async () => {
+    calls++;
+    if (calls <= 8) await pending;
+    return new Response(JSON.stringify({ choices: [{ message: { content: usefulSummary }, finish_reason: "stop" }] }));
+  });
+  const run = async index => {
+    const res = response();
+    await handler(request({ conversation: "a".repeat(150000), large: { ...metadata, total: 8, index, offset: index * 150000 } }), res);
+    return res.statusCode;
+  };
+  const jobs = Array.from({ length: 8 }, (_, i) => run(i));
+  const ordinary = Array.from({ length: 8 }, () => acquireRequestSlot());
+  try {
+    assert.ok(ordinary.every(Boolean));
+    assert.equal(acquireRequestSlot(), null);
+    assert.equal(await run(0), 503);
+    assert.equal(calls, 8);
+    finish();
+    assert.deepEqual(await Promise.all(jobs), Array(8).fill(200));
+    assert.equal(await run(0), 200);
+    assert.equal(acquireRequestSlot(), null, "Large completions cannot release ordinary slots.");
+  } finally {
+    finish();
+    ordinary.forEach(release => release?.());
+    await Promise.allSettled(jobs);
+  }
 });
 
 test("parts use only one NVIDIA OpenRouter request and return no completed-summary proof", async t => {

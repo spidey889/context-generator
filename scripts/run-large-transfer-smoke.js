@@ -69,7 +69,7 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
       // Finish the first batch, then let the real primary/backup deadlines
       // expire. No worker debugger or synthetic client-side timeout is used.
       const inputPart = lateTimeoutSmoke ? JSON.parse(JSON.parse(options.body).messages[1].content).conversation : null;
-      if (lateTimeoutSmoke && upstreamPartIndices.get(inputPart) >= 3) return new Promise((_resolve, reject) => {
+      if (lateTimeoutSmoke && upstreamPartIndices.get(inputPart) >= 8) return new Promise((_resolve, reject) => {
         const abort = () => reject(options.signal.reason);
         options.signal.addEventListener("abort", abort, { once: true });
         if (options.signal.aborted) abort();
@@ -171,8 +171,11 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
       assert.equal(failure.reason, failTransport ? "fetch_failed" : "service_rejected");
       assert.equal(terminal.diagnostics.summary_error_code, lateTimeoutSmoke ? "summary_timeout"
         : failTransport ? "summary_transport_failed" : "summary_failed");
-      if (lateTimeoutSmoke) assert.equal(requests.filter(r => r.large.phase === "part").length, 6,
-        "Complete the first three of twelve parts before the next batch expires.");
+      if (lateTimeoutSmoke) {
+        const indices = requests.filter(r => r.large.phase === "part").map(r => r.large.index);
+        assert.equal(new Set(indices).size, 12);
+        assert.equal(indices.filter(i => i < 8).length, 8, "Never repeat successful parts during late timeouts.");
+      }
       if (failTransport) {
         assert.equal(providerCalls, 0);
         assert.equal(failure.http_status, undefined);
@@ -207,7 +210,7 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
       let offset = 0; for (const part of parts) { assert.equal(part.large.offset, offset); offset += part.conversation.length; }
       if (backupKeySmoke) {
         assert.equal(backupKeyCalls, parts.length + 1);
-        assert.ok(primaryKeyCalls >= 1 && primaryKeyCalls <= 3, "Only the initial concurrent batch may encounter primary quota.");
+        assert.ok(primaryKeyCalls >= 1 && primaryKeyCalls <= 8, "Only the initial concurrent batch may encounter primary quota.");
         assert.equal(providerCalls, 2 * (parts.length + 1) + primaryKeyCalls);
       } else assert.equal(providerCalls, parts.length + 1);
       assert.ok(destination, "Successful summary opens the destination.");
@@ -225,7 +228,7 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
     }
     if (destination) assert.equal(await destination.evaluate("window.sendClicks"), 0);
     assert.doesNotMatch(JSON.stringify(reports), /SYNTHETIC_TOKEN|Decision: preserve source text|Verified final handoff|PRIVATE_INCOMPLETE_RESULT|receipt/);
-    console.log(`PASS ${transcriptChars} chars ${mixed ? "mixed original and summary paste" : backupKeySmoke ? "quota cooldown, backup key and final paste" : interruptedPhase ? `interrupted ${interruptedPhase} recovery and final paste` : lateTimeoutSmoke ? "3/12 then provider-timeout recovery" : failTransport ? "zero-provider connection failure diagnosis" : failPart ? "failed-part recovery" : "native capture and final paste"}: ${requests.length} bounded requests, ${providerCalls} synthetic provider calls, no Send or external telemetry.`);
+    console.log(`PASS ${transcriptChars} chars ${mixed ? "mixed original and summary paste" : backupKeySmoke ? "quota cooldown, backup key and final paste" : interruptedPhase ? `interrupted ${interruptedPhase} recovery and final paste` : lateTimeoutSmoke ? "8/12 then provider-timeout recovery" : failTransport ? "zero-provider connection failure diagnosis" : failPart ? "failed-part recovery" : "native capture and final paste"}: ${requests.length} bounded requests, ${providerCalls} synthetic provider calls, no Send or external telemetry.`);
   } catch (error) {
     console.error(JSON.stringify({ requestPhases: requests.map(r => r.large.phase), providerCalls,
       reports: reports.map(r => ({ status: r.status, stage: r.last_stage, reason: r.failure_reason, diagnostics: r.diagnostics })),
