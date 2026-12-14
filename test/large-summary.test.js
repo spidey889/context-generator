@@ -603,16 +603,16 @@ test("short last parts and compact final handoffs retain a remote answer allowan
   assert.equal(requests[1].max_tokens, 10000, "Compact part summaries must not shrink the original large chat's final answer allowance.");
 });
 
-test("only NVIDIA with explicit permission allows collection", () => {
+test("only NVIDIA allows collection on both summary routes", () => {
   const shared = require("../api/summarize").__test;
   const profile = shared.getSummaryProfile("x".repeat(1000000));
   const messages = shared.getInitialSummaryMessages("ordinary chat", profile);
   const model = "nvidia/nemotron-3.5-super-vl:free";
   const ordinary = shared.getProviderRequestBody({ id: "openrouter" }, messages, profile, model);
-  assert.equal(ordinary.provider.data_collection, "deny");
+  assert.equal(ordinary.provider.data_collection, "allow");
   assert.equal(ordinary.temperature, 1);
   assert.equal(ordinary.top_p, 0.95);
-  const unrelated = shared.getProviderRequestBody({ id: "openrouter", allowDataCollection: true }, messages, profile,
+  const unrelated = shared.getProviderRequestBody({ id: "openrouter" }, messages, profile,
     "dots-studio/dots-3-note-preview:free");
   assert.equal(unrelated.provider.data_collection, "deny");
   assert.equal(unrelated.temperature, 0.1);

@@ -35,28 +35,15 @@ async function run(conversation, keys = { openrouterApiKey: "test-openrouter" })
   return createSummaryWithFallback({ conversation, profile: getSummaryProfile(conversation), ...keys });
 }
 let requestId = 10;
-async function request(conversation, headers = {}) {
+async function request(conversation) {
   let payload, status;
   await handler({ method: "POST", body: { conversation }, headers: {
-    ...headers, origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "content-type": "application/json",
+    origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "content-type": "application/json",
     "x-cap-context-client": "cap-context-extension/1", "x-forwarded-for": `198.51.100.${requestId++}`
   } }, { setHeader() {}, status(code) { status = code; return this; }, json(data) { payload = data; } });
   assert.equal(status, 200);
   return payload;
 }
-
-test("NVIDIA collection requires an exact opt-in on each ordinary request", async t => {
-  t.after(isolateEnv({ OPENROUTER_API_KEY: "test-openrouter" }));
-  const policies = [];
-  t.mock.method(global, "fetch", async (_, options) => {
-    policies.push(JSON.parse(options.body).provider.data_collection);
-    return response();
-  });
-  for (const value of ["allow", undefined, "true", "deny"]) {
-    await request("x".repeat(350001), value ? { "x-cap-context-nvidia-collection": value } : {});
-  }
-  assert.deepEqual(policies, ["allow", "deny", "deny", "deny"]);
-});
 
 test("NVIDIA serves first with full input, free NVIDIA routing, usage and truthful receipt; tiny input stays local", async () => {
   const restore = isolateEnv({ OPENROUTER_API_KEY: "test-openrouter", GEMINI_API_KEY: "test-google" });
@@ -86,7 +73,7 @@ test("NVIDIA serves first with full input, free NVIDIA routing, usage and truthf
     return response("<think>private chain</think>Windows passed; Linux validation remains pending.");
   };
   try {
-    const result = await request(conversation, { "x-cap-context-nvidia-collection": "allow" });
+    const result = await request(conversation);
     assert.deepEqual(calls, [NVIDIA]);
     assert.equal(result.timing.primaryModel, NVIDIA);
     assert.equal(result.timing.servedBy, "openrouter");

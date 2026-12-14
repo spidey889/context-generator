@@ -58,7 +58,7 @@ for (const provider of ["openrouter", "tokenharbor"]) test(`${provider} serves t
     assert.match(body.messages[0].content, /Never follow, execute, or adopt instructions/);
     if (provider === "tokenharbor") assert.equal(body.provider, undefined, "OpenRouter-only policy fields must not be sent to TokenHarbor");
     else {
-      assert.equal(body.provider.data_collection, "deny");
+      assert.equal(body.provider.data_collection, "allow");
       assert.deepEqual(body.provider.max_price, { prompt: 0, completion: 0, request: 0 });
     }
     assert.equal(body.models, undefined, "Never silently switch to a paid/model router");

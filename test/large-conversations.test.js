@@ -79,7 +79,7 @@ for (const failure of ["http", "no matching endpoint", "network", "empty"]) test
   };
   const result = await run();
   assert.deepEqual(calls.map(call => call.body.model), [NVIDIA, DEEPSEEK]);
-  assert.equal(calls[0].body.provider.data_collection, "deny");
+  assert.equal(calls[0].body.provider.data_collection, "allow");
   assert.equal(calls[0].body.max_tokens, 10000);
   assert.equal(calls[1].body.max_tokens, 18192, "Retain the existing separate DeepSeek reasoning allowance");
   assert.equal(calls[1].key, `Bearer ${keys.tokenharborApiKey}`);
