@@ -4014,14 +4014,21 @@
 
     guard?.check();
     if (!canWrite()) return false;
-    document.execCommand("insertText", false, text);
-    observe({ insertion_method: "insert_text" });
-    let hasText = editorContainsText(element, text);
-
-    if (!hasText) {
-      if (!prepareRetry()) return false;
+    // Chromium's insertText can block past Gemini's reply deadline when it
+    // builds thousands of paragraphs. Use the existing plain-text fallback
+    // directly for that case. Quill drops line breaks inserted as HTML <br>.
+    const denseGemini = destination.id === "gemini" && element.matches(".ql-editor")
+      && text.split("\n", 4097).length > 4096;
+    let hasText = false;
+    if (!denseGemini) {
       document.execCommand("insertText", false, text);
+      observe({ insertion_method: "insert_text" });
       hasText = editorContainsText(element, text);
+      if (!hasText) {
+        if (!prepareRetry()) return false;
+        document.execCommand("insertText", false, text);
+        hasText = editorContainsText(element, text);
+      }
     }
 
     let target = element;

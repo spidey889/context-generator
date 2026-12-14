@@ -6,6 +6,12 @@ Condensed on 2026-10-28. The [complete earlier changelog](https://github.com/spi
 
 ## 2026-12-14
 
+- **Prevent very long multiline pastes from stalling in Gemini.** Two transfers of 404,988 characters stopped reporting progress at editor insertion and missed the 30-second reply deadline. Telemetry does not include the original line count.
+  - In an isolated Brave fixture at that size, 146 rows passed and 9,000 short rows reproduced the timeout during native insertion.
+  - For Gemini Quill editors with at least 4,096 LF breaks, use the existing guarded plain-text write directly. Keep the original timeout and verify delivery as before.
+  - An escaped HTML experiment was fast but Quill removed line breaks. Plain text preserved the complete input and a subsequent edit in a local Quill test.
+  - The 9,000-row browser regression runs in regular CI and checks for one complete paste without sending. This reproduces a failure mode, not the original private conversations.
+
 - Test the same NVIDIA collection setting on both summary endpoints after OpenRouter rejected ordinary requests under the free-model training policy. Keep zero-price constraints and deny collection for every other model. Validate the model ID in CI and restrict the synthetic test wrapper accordingly.
 - Synthetic requests of 15,180 and 360,401 characters both reached NVIDIA first and returned HTTP 200 with both corrected details. The shorter case triggered the existing too_short quality flag.
 - Published the NVIDIA retention and training disclosure in ccd2aa3 and verified it on spreadz.in/privacy.html before deployment of the backend change. Remove the per-request opt-in introduced in 969f6eb. The NVIDIA model setting alone controls collection on both routes.

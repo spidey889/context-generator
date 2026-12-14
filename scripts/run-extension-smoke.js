@@ -62,7 +62,9 @@ const JSON_HANDOFF_SMOKE = JSON_SOURCE === "chatgpt" && ["1", "cancel"].includes
 const JSON_HANDOFF_CANCEL_SMOKE = JSON_HANDOFF_SMOKE && process.env.CAP_CONTEXT_JSON_HANDOFF_SMOKE === "cancel";
 const DOM_ESTIMATE_SMOKE = process.env.CAP_CONTEXT_DOM_ESTIMATE_SMOKE === "1";
 if (DOM_ESTIMATE_SMOKE) assert.equal(JSON_SOURCE, "deepseek", "DOM estimate smoke uses native DeepSeek count recovery.");
-const GEMINI_LARGE_PASTE_SMOKE = ["1", "timeout"].includes(process.env.CAP_CONTEXT_GEMINI_LARGE_PASTE_SMOKE);
+const GEMINI_DENSE_PASTE_SMOKE = process.env.CAP_CONTEXT_GEMINI_LARGE_PASTE_SMOKE === "dense";
+const GEMINI_CARRY_SIZE = GEMINI_DENSE_PASTE_SMOKE ? 404988 : 457957;
+const GEMINI_LARGE_PASTE_SMOKE = ["1", "timeout", "dense"].includes(process.env.CAP_CONTEXT_GEMINI_LARGE_PASTE_SMOKE);
 const GEMINI_LOST_REPLY_SMOKE = process.env.CAP_CONTEXT_GEMINI_LARGE_PASTE_SMOKE === "timeout";
 const GEMINI_DESTINATION_SMOKE = process.env.CAP_CONTEXT_GEMINI_DESTINATION_SMOKE === "1" || GEMINI_LARGE_PASTE_SMOKE;
 if (GEMINI_LARGE_PASTE_SMOKE) {
@@ -70,15 +72,17 @@ if (GEMINI_LARGE_PASTE_SMOKE) {
   // input size. Synthetic text stays on the fixture server; no provider is used.
   const prefix = `${SUMMARY_TEXT}\n\nConversation history:\n\n`;
   const suffix = "\n\nNext step:\n\nReply only: Context loaded. Then wait for the user.";
-  const remaining = 457957 - prefix.length - suffix.length;
-  const turns = Array.from({ length: 146 }, (_, index) => {
-    const length = Math.floor(remaining / 146) + (index < remaining % 146 ? 1 : 0);
+  const remaining = GEMINI_CARRY_SIZE - prefix.length - suffix.length;
+  // The incident size is known. The short lines are synthetic to stress native insertion.
+  const rows = GEMINI_DENSE_PASTE_SMOKE ? 9000 : 146;
+  const turns = Array.from({ length: rows }, (_, index) => {
+    const length = Math.floor(remaining / rows) + (index < remaining % rows ? 1 : 0);
     const heading = `${index % 2 ? "Assistant" : "User"} ${index + 1}: `;
     const text = heading + "Synthetic fallback history for complete paste verification. ".repeat(Math.ceil(length / 50));
-    return text.slice(0, length - 1) + (index === 145 ? "." : "\n");
+    return text.slice(0, length - 1) + (index === rows - 1 ? "." : "\n");
   }).join("");
   SUMMARY_TEXT = prefix + turns + suffix;
-  assert.equal(SUMMARY_TEXT.length, 457957);
+  assert.equal(SUMMARY_TEXT.length, GEMINI_CARRY_SIZE);
   assert.equal(JSON_CAPTURE_SMOKE, false, "The focused Gemini paste fixture uses the ordinary DOM source.");
   assert.notEqual(process.env.CAP_CONTEXT_LIVE_TELEMETRY_SMOKE, "1", "Large-paste checkpoints must remain local.");
 }
@@ -617,6 +621,7 @@ function destinationFixture() {
           const old = document.getElementById("gemini-editor"), editor = old.cloneNode(false);
           editor.contentEditable = "true"; editor.removeAttribute("aria-disabled");
           if (${process.env.CAP_CONTEXT_DRAFT_TRANSFER_SMOKE === "1"}) editor.textContent = "My existing draft";
+          else if (${GEMINI_DENSE_PASTE_SMOKE}) editor.innerHTML = "<p><br></p>";
           old.replaceWith(editor);
           window.__capGeminiComposerReady = true;
         }, 120);
@@ -1749,8 +1754,8 @@ async function verifyGeminiLargePaste({ sourceSession, devToolsPort, origin, sta
     }
     const text = await session.evaluate('document.getElementById("gemini-editor")?.innerText.replace(/\\r\\n?/g, "\\n").replace(/\\n{3,}/g, "\\n\\n").trimEnd() || ""');
     return text === SUMMARY_TEXT ? { session, text } : null;
-  }, "the complete 457,957-character Gemini paste");
-  assert.equal(destination.text.length, 457957);
+  }, "the complete multiline Gemini paste");
+  assert.equal(destination.text.length, GEMINI_CARRY_SIZE);
   assert.equal(await destination.session.evaluate("window.__capGeminiComposerReady"), true);
   assert.equal(await destination.session.evaluate("window.__capGeminiPasteWasFocused"), true);
   const terminal = await waitFor(() => state.telemetryRequests.findLast(payload => payload.attempt_id === attemptId
@@ -1773,6 +1778,7 @@ async function verifyGeminiLargePaste({ sourceSession, devToolsPort, origin, sta
       "A verified checkpoint cannot manufacture a successful transfer when its reply is lost.");
   } else {
     assert.equal(terminal.diagnostics.message_reply, "ack_success");
+    if (GEMINI_DENSE_PASTE_SMOKE) assert.equal(terminal.diagnostics.insertion_method, "dom_text");
     assert.equal(terminal.diagnostics.paste_populated, true);
   }
   await waitFor(async () => {
@@ -1781,7 +1787,7 @@ async function verifyGeminiLargePaste({ sourceSession, devToolsPort, origin, sta
   }, "the drained large-paste telemetry outbox");
   assert.equal(await destination.session.evaluate('document.getElementById("gemini-editor").innerText.replace(/\\r\\n?/g, "\\n").replace(/\\n{3,}/g, "\\n\\n").trimEnd()'), SUMMARY_TEXT,
     "The whole carry must remain in the Gemini editor after telemetry and timeout handling.");
-  process.stdout.write(`✓ Gemini retained all 457,957 characters; verified paste ${checkpoint.diagnostics.paste_ms} ms; ${GEMINI_LOST_REPLY_SMOKE ? "lost final reply preserved checkpoints without invented success" : "all four checkpoints reached local telemetry"}; one destination, no Send.\n`);
+  process.stdout.write(`✓ Gemini retained all ${GEMINI_CARRY_SIZE} characters; verified paste ${checkpoint.diagnostics.paste_ms} ms; ${GEMINI_LOST_REPLY_SMOKE ? "lost final reply preserved checkpoints without invented success" : "all four checkpoints reached local telemetry"}; one destination, no Send.\n`);
 }
 
 async function verifyDraftTransfer({ sourceSession, devToolsPort, origin, state, destinationSessions, telemetryFixture }) {
