@@ -60,9 +60,10 @@
 
 - Ask the owner before creating any ZIP archive.
 
-## Commit and push
+## Pull requests and automatic merge
 
-- After a coding task, commit the intended files and always push to the branch being worked on. Do not ask for confirmation. Stage only the task's files.
+- Every change, including docs and urgent patches, goes through a pull request. Start a short-lived topic branch from up-to-date master. Stage only intended files, run focused checks, commit and push the topic branch without asking. Never push directly to master or use a temporary verification branch to bypass a PR.
 - This repository pushes to `https://github.com/spidey889/context-generator.git`.
-- `master` requires the GitHub Actions **Offline checks** result before accepting a commit. If working on `master`, validate the exact commit on a temporary `codex/` verification branch first, push that same commit to `master` after it passes, then remove the temporary branch. Do not bypass protection.
+- Open a ready PR into master describing the change and verification. Review the diff and enable GitHub squash auto-merge for your own task PR with gh pr merge <number> --auto --squash --match-head-commit <full-head-sha>. No separate permission or human approval is needed. Never use admin bypass. Keep the branch current, inspect failures, fix them on the PR and verify the final head passed required Offline checks.
+- Verify the merge and check the push workflow for the actual merge SHA on master through completion. Investigate any failure and use a follow-up PR for fixes. Sync local master by fast-forward and clean up the merged task branch when safe. Report the PR, merge and post-merge result separately.
 - A Git push, a ready backend deployment and a Chrome Web Store release are separate states. Verify the relevant deployed artifact before claiming a production release.
