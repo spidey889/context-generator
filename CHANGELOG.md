@@ -6,6 +6,12 @@ Condensed on 2026-10-28. The [complete earlier changelog](https://github.com/spi
 
 ## 2026-12-14
 
+- **Recover an unavailable DeepSeek history before scrolling.** Two captures spent about 26 minutes in page recovery after a parsed HTTP 200 with no usable history. The initial read took under half a second in each case.
+  - The unavailable response was grouped with malformed histories. That skipped the normal JSON retry and left the next native read for size estimation only.
+  - In an isolated Brave test the second response contained valid history, yet the previous build reported an empty chat. The production logs cannot establish the provider's underlying error or whether its next response succeeded.
+  - Use the existing two-second cooldown and one fully validated retry only for the unavailable response without history items. Keep invalid branches, partial snapshots and hard size limits on their existing paths.
+  - Verified complete JSON capture with four text files, one summary and one paste in Brave. Added coverage for repeat unavailability and unchanged rejection of partial histories.
+
 - **Recover a ChatGPT reload while waiting for the typing box.** A page-initiated reload disconnected the paste request before a composer appeared, leaving the new page empty.
   - The installed Brave fixture reproduced the transport error on the prior build with zero available editors. Production reports show the same symptoms but cannot identify the original navigation.
   - Only an explicit acknowledgement from the departing document before the first editor allows the worker to resume in the same tab. Cancel the old writer first and retain the original deadline.

@@ -8670,6 +8670,14 @@
     // Attachment readers can classify a temporary HTTP failure as incomplete;
     // only its explicit retryable status overrides that broad category.
     if (Number.isInteger(status) && status >= 400) return [408, 429, 500, 502, 503, 504, 529].includes(status);
+    // DeepSeek can reply HTTP 200 with an unavailable envelope and no history.
+    // Give the next read full validation instead of using it only for a DOM
+    // size estimate. Never retry a partial snapshot or a broken message chain.
+    const attempt = error.jsonCapture;
+    if (detail === "incomplete_history" && error.captureFailureReason === "incomplete"
+      && attempt?.incomplete_reason === "deepseek_conversation_unavailable"
+      && attempt.http_status === 200 && attempt.history_parsed === true
+      && attempt.history_items === undefined && currentPlatform.id === "deepseek") return true;
     // Attachment decoding previously arrived as network_error. Keep its
     // existing single retry and DOM fallback; this change only improves logs.
     if (detail === "invalid_utf8"

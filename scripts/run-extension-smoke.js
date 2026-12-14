@@ -51,6 +51,7 @@ const JSON_SOURCE = ["chatgpt", "gemini", "grok", "deepseek"].includes(process.e
 const NETWORK_SOURCE = ["gemini", "grok", "deepseek"].includes(JSON_SOURCE);
 const DEEPSEEK_SESSION_SMOKE = JSON_SOURCE === "deepseek" && process.env.CAP_CONTEXT_DEEPSEEK_SESSION_SMOKE === "1";
 const RATE_LIMIT_RETRY_SMOKE = JSON_SOURCE === "deepseek" && process.env.CAP_CONTEXT_RATE_LIMIT_RETRY_SMOKE === "1";
+const DEEPSEEK_UNAVAILABLE_SMOKE = JSON_SOURCE === "deepseek" && process.env.CAP_CONTEXT_NETWORK_FAILURE_SMOKE === "unavailable";
 const GROK_FILE_ONLY_SMOKE = JSON_SOURCE === "grok" && process.env.CAP_CONTEXT_NETWORK_FAILURE_SMOKE === "file-only";
 const DEEPSEEK_BAD_FILE_SMOKE = JSON_SOURCE === "deepseek" && process.env.CAP_CONTEXT_NETWORK_FAILURE_SMOKE === "invalid-utf8";
 const DEEPSEEK_OVERSIZE_SMOKE = JSON_SOURCE === "deepseek" && process.env.CAP_CONTEXT_NETWORK_FAILURE_SMOKE === "oversize";
@@ -888,6 +889,12 @@ async function startFixtureServer() {
     }
     if (NETWORK_SOURCE && ["/_/BardChatUi/data/batchexecute", "/rest/app-chat/conversations/smoke/response-node", "/rest/app-chat/conversations/smoke/load-responses", "/api/v0/chat/history_messages"].includes(url.pathname)) {
       state.jsonRequests++;
+      if (DEEPSEEK_UNAVAILABLE_SMOKE && state.jsonRequests === 1) {
+        // A parsed application error can arrive over successful HTTP.
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(JSON.stringify({ code: 0, data: { biz_code: 1, biz_data: null } }));
+        return;
+      }
       if (RATE_LIMIT_RETRY_SMOKE) {
         if (!state.rateLimitRejectedAt) {
           state.rateLimitRejectedAt = Date.now();
@@ -3651,6 +3658,9 @@ async function run() {
         assert.equal(state.jsonRequests, jsonRequestsBeforeTransfer, "Offline prefetch must fail before reaching the fixture server.");
         assert.equal(await sourceSession.evaluate('Boolean(document.getElementById("context-generator-error-text"))'), false);
         await sourceSession.call("Network.emulateNetworkConditions", { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      } else if (DEEPSEEK_UNAVAILABLE_SMOKE) {
+        assert.equal(await sourceSession.evaluate("window.__capSmokePickerJsonFailure()", extensionContextId), "incomplete_history");
+        assert.equal(state.jsonRequests, jsonRequestsBeforeTransfer + 1, "Wait for selection before retrying unavailable history.");
       } else if (RATE_LIMIT_RETRY_SMOKE) {
         assert.equal(await sourceSession.evaluate("window.__capSmokePickerJsonFailure()", extensionContextId), "http_error");
         assert.equal(state.jsonRequests, jsonRequestsBeforeTransfer + 1, "The picker must not retry a rate limit before destination selection.");
@@ -3958,7 +3968,7 @@ async function run() {
         }
         if (JSON_SOURCE === "grok") process.stdout.write("\u2713 Grok JSON: exact 48-turn transcript, original code/whitespace and zero attachment/tool leakage.\n");
       }
-      assert.equal(state.jsonRequests, jsonRequestsBeforeTransfer + (JSON_SOURCE === "gemini" ? 3 : JSON_SOURCE === "grok" ? 2 : RATE_LIMIT_RETRY_SMOKE ? 2 : 1), "Destination selection must reuse capture or perform its one allowed JSON retry.");
+      assert.equal(state.jsonRequests, jsonRequestsBeforeTransfer + (JSON_SOURCE === "gemini" ? 3 : JSON_SOURCE === "grok" ? 2 : (RATE_LIMIT_RETRY_SMOKE || DEEPSEEK_UNAVAILABLE_SMOKE) ? 2 : 1), "Destination selection must reuse capture or perform its one allowed JSON retry.");
       if (RATE_LIMIT_RETRY_SMOKE) {
         assert.ok(state.rateLimitRetryAt - state.rateLimitRejectedAt >= 2000, "A native 429 must cool down before the fresh history request.");
         process.stdout.write("✓ Native 429 cooled down for at least two seconds, then one fresh JSON retry preserved exact capture and paste.\n");

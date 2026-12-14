@@ -808,6 +808,29 @@ async function recoverJsonOnce(platform, error, prefetched = false) {
   assert.doesNotMatch(JSON.stringify(calls.traceDetails), /MUST_NOT_APPEAR/);
 }
 
+test("DeepSeek retries an unavailable history once, without relaxing snapshot validation", async () => {
+  const unavailable = () => Object.assign(transientError("incomplete", "incomplete_history"), {
+    jsonCapture: { outcome: "failed", http_status: 200, history_parsed: true,
+      failure_check: "incomplete_history", incomplete_reason: "deepseek_conversation_unavailable" }
+  });
+  await recoverJsonOnce("deepseek", unavailable(), true);
+  for (const reason of ["deepseek_conversation_unavailable", "deepseek_snapshot_mismatch", "metadata_has_more"]) {
+    const { context, calls } = harness("deepseek");
+    context.window.__capCaptureNetworkJson = async () => {
+      calls.json++;
+      const error = unavailable();
+      error.jsonCapture.incomplete_reason = reason;
+      throw error;
+    };
+    await context.start("claude");
+    const retry = reason === "deepseek_conversation_unavailable";
+    assert.equal(calls.json, retry ? 2 : 1);
+    assert.equal(calls.dom, 1);
+    assert.equal(calls.notice, 1);
+    assert.equal(Boolean(calls.flows[0].trace.sourceJsonRetryExhausted), retry);
+  }
+});
+
 test("all five platforms recover a failed picker prefetch silently with one JSON retry", async () => {
   for (const platform of ["chatgpt", "claude", "gemini", "grok", "deepseek"]) {
     await recoverJsonOnce(platform, transientError(), true);
