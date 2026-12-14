@@ -17,6 +17,8 @@ Use this guide to trace one transfer in the current source. Start with the sympt
 | Stuck transfer or cancellation | [Which source still owns the attempt?](#ownership-and-deadlines) | [background.js](extension/background.js) · `cancelTransferOperation` |
 | Totals disagree or Latest Run is empty | [Attempt, delivery, verified summary or local receipt?](#telemetry-and-local-receipts) | [background.js](extension/background.js) · `mergeTransferTelemetryEvents` |
 
+**Technical details** · [Ownership](#who-can-continue-a-transfer) · [Native timeouts](#native-reader-checks) · [Scrolling](#page-capture-and-scrolling) · [Files](#attachment-recovery-by-source) · [Provider budgets](#ordinary-request-budgets-and-retries) · [Large request clocks](#a-large-request-has-three-deadlines) · [Paste checks](#paste-verification-and-cancellation) · [Outbox](#outbox-and-receipt-recovery) · [Local storage](#diagnosing-missing-local-data)
+
 **Read one section in PowerShell.** Change the heading to the one you need. This stops at the next heading of the same or higher level.
 
 ```powershell
@@ -46,6 +48,21 @@ foreach ($line in Get-Content -Encoding utf8 LOGIC.md) {
 - Escape, source closure or a new source document revoke pending work. Destination closure alone preserves the carry. Check ownership after asynchronous waits, particularly before tab creation, insertion or focus changes.
 - Worker restart can lose live tab ownership. Persisted telemetry can explain an interruption but cannot safely replay a paste. After extension reload a stale source may need a refresh.
 
+### Who can continue a transfer?
+
+| Event | What survives | Guard to preserve |
+| --- | --- | --- |
+| Picker closes before selection | No transfer owns the prefetch | Abort the discarded read. Do not cancel a read already claimed by selection. |
+| Same source starts another request | The active attempt owns the lock | A repeat click cannot create another attempt, failure or receipt. A late result must match the owner even if the URL matches again. |
+| Escape or source tab closes | Reporting can finish independently | Revoke the operation before waiting on storage or network. A tab created after cancellation must be cleaned up. Only remove tabs created by that operation. |
+| Source tab starts a new document | The tab ID may stay the same | Treat the old document as interrupted. Never paste its delayed result into the new flow. |
+| Destination disappears | Verified capture and summary | Remove the dead tab association. Follow [fresh-tab recovery](#destination-and-paste) once the carry is ready. |
+| Extension reloads | Old page listeners may still exist | Release the old world's observers, timers and reservations. Never tear down the replacement UI or issue a second write. |
+
+In [background.js](extension/background.js), start with `getTransferOperation`, `checkTransferSource` and `cancelTransferOperation`. Bind work to the browser-supplied source tab and transfer ID. Before extending a DOM deadline, check the existing owner and expiry. Update both the live operation and persisted active report so a sleeping worker does not expire a long capture at the original six-minute mark.
+
+**Debug a timeout from the inside out.** The page deadline bounds the whole attempt. Reader, backend and paste timeouts can expire much earlier. Compare the last completed step, remaining deadline and abort flags before raising a timeout. The source caps the paste handoff at 60 seconds even when the transfer has longer left.
+
 ## Capture
 
 [Manifest](extension/manifest.json) installs page-world readers at document start. They use the site's own session to fetch fresh history. Isolated bridges validate the response, select the conversation and serialize text. Keep session material out of the worker, logs and telemetry.
@@ -60,12 +77,48 @@ foreach ($line in Get-Content -Encoding utf8 LOGIC.md) {
 
 The [shared bridge](extension/network-json-capture.js) serves Gemini, Grok and DeepSeek. For a suspected native failure, read `json_attempts` in order. Separate history fetch, body decoding, branch selection and file reads. A bad file can coexist with a successful capture.
 
+### Native reader checks
+
+The reader runs in the page's MAIN world. The bridge waits slightly longer so it can receive the reader's own error. These are limits for a native read and its reply, not additive time allowances.
+
+| Source | Reader / bridge | First check when the read stalls |
+| --- | --- | --- |
+| Claude | 15 s / 17 s | Was the full-tree endpoint observed for this organization and chat? |
+| ChatGPT | 45 s / 47 s | Which request last made progress? Each active read also has a 15 s idle limit. |
+| Gemini and Grok | 25 s / 27 s | Did the site supply the expected RPC template, cursor or branch identity? |
+| DeepSeek | 60 s / 62 s | Is time spent on history, queued downloads, a file retry or decoding? |
+
+**Claude.** Use the observed chat endpoint to request a fresh full tree. Require HTTP 200 and JSON. Walk `current_leaf_message_uuid` back through the selected parents. Preserve original whitespace in direct text and thinking blocks. Legacy text is a fallback for older shapes. Empty hidden thinking marked truncated can be normal. Truncation of selected readable content is a different condition. Exclude tool results, search material and unrelated artifacts.
+
+**ChatGPT.** Read `/backend-api/conversation/{id}` and walk `mapping` from `current_node` to the root. Validate selected links before stripping unused branches. A blank string or empty object in `context_truncation_continuation` alone is harmless. Populated markers, broken ancestry and other evidence of missing history still count. Capture available reply text without waiting for generation to finish.
+
+- History and paste descriptors share one 401 recovery. Prefer fresher same-workspace credentials, otherwise refresh the session once. Concurrent stale descriptors may reuse that recovery. Never start one refresh per file or carry a session across accounts.
+- Headers and body chunks reset only their own idle watchdog. A healthy sibling cannot keep a stalled request alive. Progress does not extend the 45 s ceiling. Session and descriptor JSON each have a separate 6 MB response limit.
+- The selected user and assistant text can include audio transcription. Preserve Python output only for a matching successful call and adjacent visible result. Canvas creation or replacement text needs the matching successful tool acknowledgement. Do not scrape unrelated tool payloads or assume editor-only changes are in history.
+
+**Gemini.** Follow the opaque cursor across framed RPC pages. A newer turn's parent triple selects the older answer even across a page boundary. Prefer it over the older turn's local selection. On the newest turn use the explicit selection when present, otherwise the first native candidate. Reject missing or ambiguous matches. Optional user metadata can contain non-file data.
+
+**Grok.** Match the response tree to the separate response bodies. When `rid` is absent, multiple plausible leaves are ambiguous. Validate ID, role and parent on the selected path. A missing parent field on an unused branch alone need not block it. Keep explicit attachment labels but do not claim to have read their bodies.
+
+**DeepSeek.** Require successful transport and business status, the requested chat and a complete replacement history. `MERGE` is incremental. Reject cycles and duplicate IDs on the selected path. Keep available `REQUEST`, `THINK` and `RESPONSE` strings in order, including stopped or in-progress replies. A temporarily unavailable history with HTTP 200 is distinct from a structurally invalid tree.
+
 ### Empty chat or missing messages
 
 - A saved chat with JSON capture enabled can proceed before any messages render. Otherwise the initial page check can reject immediately. `no_conversation` at admission means no qualifying rendered messages were found. It cannot prove the chat was empty.
 - `getDetectedConversationMessageCount` requires an explicit role and at least three cleaned characters. ChatGPT filters standalone welcome prompts while keeping sentences that mention them. Later DOM capture can retain verified one- and two-character turns.
 - `takePickerJsonCapture` allows one fresh retry for eligible failures. Temporary failures exhausted on retry can use DOM recovery. ChatGPT generally surfaces other native errors unless a reply is in progress. A changed conversation or verified size rejection must stop the attempt.
 - DOM recovery scrolls and joins overlapping snapshots. ChatGPT uses structural IDs to preserve identical turns. Exclude drafts, navigation, extension UI and suggestions. An independent native size probe can stop an oversized attempt. An incomplete probe cannot certify completeness.
+
+For a retry decision, inspect `shouldRetrySourceJson`. HTTP 408, 429, 500, 502, 503, 504 and 529 can qualify. A broad `request_failed` label alone is insufficient. The DeepSeek 200 exception requires a parsed unavailable envelope with no history items. Ordinary temporary retries wait two seconds except ChatGPT, which retries immediately through its serialized reader. Never replay a cancelled attempt or a rejected size check.
+
+### Page capture and scrolling
+
+1. Reset per-attempt scroll roots and pasted-card state. Find the conversation's actual scroll container. On ChatGPT, inspect ancestors of structural turns before assuming the document scrolls.
+2. Go to the top and let the visible turn set settle. Exclude menus, navigation, suggestions, composer ancestors and extension UI. Only expand recognized content controls. For an active reply, check the source-bound snapshot before waiting for more text.
+3. Join overlapping windows in sequence. A fuller matching turn can replace partial text. Never downgrade to a shorter fragment. Matching ChatGPT IDs collapse duplicate renderings while distinct IDs preserve repeated messages. Other sites use exact role and text, which can collapse genuine repetitions.
+4. Claude and ChatGPT pasted cards can remount. Preserve their owning user turn and read virtualized panel rows in index order. Close the panel after extraction. Never use broad page text to fill a gap.
+
+During eligible DOM recovery, a fresh native measurement runs alongside scrolling. It must not replace the transcript, delay successful DOM capture or continue after cancellation. Skip that extra read after exhausting the temporary JSON retry. A quiet virtual window alone cannot prove that every historical turn was mounted.
 
 ### Files and size limits
 
@@ -78,6 +131,18 @@ The [shared bridge](extension/network-json-capture.js) serves Gemini, Grok and D
 | Large API | 3,000,000 request bytes per call | The provider wraps the content again |
 
 Claude pasted cards, ChatGPT large pastes and DeepSeek supported files can produce `skippedFiles`. Keep readable content. Names alone cannot make an empty capture usable. DeepSeek → ChatGPT also uses `omittedFiles` for oversized files. The source combines both lists **after** carry assembly and quotes filenames as data in a re-upload request. Exclude unsupported bodies such as PDFs. Never upload files automatically.
+
+### Attachment recovery by source
+
+| Source | Accept and verify | Recovery boundary |
+| --- | --- | --- |
+| Claude | Human pasted-text cards with type `txt`, empty filename and readable `extracted_content`. Check declared bytes when present. | Deduplicate matching ID **and** body within the turn. A reused ID with different text is meaningful. Unreadable cards get ordered fallback names. |
+| ChatGPT | Visible user attachments marked `is_big_paste` with base MIME `text/plain`. Validate the manifest before fetching. Use up to four downloads concurrently. | Authenticate the descriptor, then fetch the matching signed same-origin content URL without a bearer token or redirects. Reject partial content and inconsistent byte counts. |
+| DeepSeek | Accept a single file object or list. Validate selected descriptors and deduplicate downloads by ID. Only supported text extensions qualify. | Batches of four retry a failed file once alongside remaining work. Preserve successful bodies. A failed file must not restart history or duplicate healthy downloads. |
+
+The 4,100,000-byte allowance also applies across the declared ChatGPT paste set and across unique qualifying DeepSeek files. Do not multiply the allowance by the number of files. DeepSeek signed file URLs preserve the existing query bytes when adding `ty=r`. That file fetch can follow redirects without login cookies, bearer headers or a referrer. Do not relax authenticated history requests to match.
+
+Decode supported bodies with a streaming UTF-8 decoder. A split multibyte character can span chunks. Check `failure_check`, byte counts and decode stage before blaming a 200 response. An invalid body can trigger a re-upload request while the rest of the transfer succeeds. On DeepSeek → ChatGPT, never fall back to a smaller rendered transcript that loses the verified oversized-file inventory.
 
 ## Summaries and backend
 
@@ -101,6 +166,28 @@ An ordinary request can fail before reaching a provider. Check payload bytes, ca
 
 Use [provider fallbacks](docs/provider-fallbacks.md) for individual switches and time slices. Never infer the serving model from the first configured route. Check the actual result and verified receipt. Keep provider credentials server-side.
 
+### Ordinary request budgets and retries
+
+Use `createSummaryWithFallback` for route selection and `fetchWithRetry` for an individual HTTP attempt. Each inner deadline is bounded by its parent. The worker caps an ordinary backend request at 320 s, clipped by the transfer deadline. The backend enforces its own shorter chain budget.
+
+| Input and available routes | Maximum provider time | What can retry |
+| --- | --- | --- |
+| Through 350k, both gateways | 270 s chain. OpenRouter candidates share 45 s. TokenHarbor keys share up to 45 s from first dispatch. Both fit in one 90 s window. | A temporary failure gets at most one same-model retry after 450 ms inside its existing slice. |
+| Through 350k, one gateway missing | TokenHarbor alone gets up to 90 s. Without TokenHarbor the first configured route gets up to 90 s. Remaining routes divide 180 s, at most 90 s each. | Enabling a candidate or switching keys does not extend the chain. |
+| 350,001 through 1M | One NVIDIA attempt and one TokenHarbor attempt, up to 90 s each. | No same-model retry. A configured backup key can stand in for an absent primary. No second TokenHarbor attempt. |
+
+With both gateways and all three funded routes available, the funded routes get up to 60 s each. A reservation in [funded-summary-budget.js](api/funded-summary-budget.js) precedes every Gemini or Mistral attempt, including retries. Shared IP and global UTC-day budgets must succeed before dispatch. A disconnected caller cancels pending work.
+
+**Which clock expired?** For streamed requests through 350k, DeepSeek has up to 45 s for the first non-whitespace answer and other models have 30 s. Headers, heartbeats, usage and hidden reasoning do not qualify. Silence advances the route. Once the answer starts, the completion deadline still covers the body and parsing.
+
+**Which layer retries?**
+
+- Provider HTTP 500, 502, 503, 504 and 529 or equivalent transient error envelopes can qualify for the 450 ms retry. Authentication, billing and rate limits advance instead. OpenRouter 401/402 skips remaining candidates on that account.
+- The worker separately retries an interrupted ordinary response body once under the original overall deadline. It discards partial output and near-end hints. An initial fetch error, HTTP rejection or invalid result does not qualify for this body retry.
+- The cache and in-flight sharing key includes the complete serialized model input. Native turn boundaries can distinguish identical flattened text. Keep at most eight cached results. One caller can cancel without aborting other waiters. The last waiter aborts unused work. A cache hit carries timing, never another attempt's signed proof.
+
+**Configuration traps.** `OPENROUTER_MAIN_API_KEY` can override `OPENROUTER_API_KEY` for ordinary calls only. The historical `OPENROUTER_DOTS_ENABLED` flag now controls the default NVIDIA candidate. Only the exact configured NVIDIA model allows OpenRouter data collection. A replacement defaults to deny. Check the [privacy disclosure](PRIVACY.md) before changing routing or collection.
+
 ### Large chat transfers
 
 [Partition and assemble](extension/large-transfer.js) · [Worker retries](extension/background.js) · [Provider race](api/large-summary.js) · [Receipts](api/large-summary-protocol.js)
@@ -112,6 +199,18 @@ Use [provider fallbacks](docs/provider-fallbacks.md) for individual switches and
 - All parts succeeded → verify the ordered receipt chain and request a final summary. Only the final merge can authenticate the combined AI result.
 - Eligible transient failures after retries → keep original text for at most one quarter of parts, label each section and assemble locally. For 15 parts, three failures qualify and four exceed the limit. No final merge or combined proof for this path.
 - Too many failures or an unusable final result → offer the full verified transcript for manual copy. Never substitute a missing receipt, access denial or cancellation with an invented successful part.
+
+#### A large request has three deadlines
+
+| Layer | Limit and consequence |
+| --- | --- |
+| Transfer orchestration | Up to 290 s total, ending at least 65 s before the source deadline. Part work gets at most 210 s and must leave 80 s for final assembly. |
+| Worker request | Up to 110 s within its phase. An interrupted response body can restart once within that same window. Other eligible transient errors wait two seconds or the rate-limit interval, then get a new request window capped by the phase deadline. |
+| Provider race | The server's 75 s covers both routes, including a TokenHarbor backup. A worker retry is a new HTTP request. It cannot restore time already spent in the phase. |
+
+`summarizeLargeWithBackend` records a part as failed after its retry opportunity. Distinguish `failed` from `cancelled` siblings. The first failure can abort others. A part with 50 s left can hit the worker deadline before a fresh 75 s provider race finishes.
+
+[verifyParts](api/large-summary-protocol.js) checks the signed identity, ordered indexes, offsets, lengths, summary hashes and receipt lifetime (10 minutes). Coverage must start at zero and end exactly at `totalChars`. Never trim parts independently or splice receipts from different attempts. The client normally partitions at 260k, below the protocol's 750k per-part ceiling. The smaller limit protects provider capacity and the extra encoding layer.
 
 ### Prompt and output policy
 
@@ -134,6 +233,25 @@ The normal carry ends with `Reply only: "Context loaded. Let's pick up right whe
 
 `pasteIntoPlatformObserved` checks the active composer, writes and verifies normalized content. Inspect editor candidate counts and rejection reasons before changing selectors. Preserve the bounded recovery write and cancellation checks. **Copy instead** stops pending delivery. Never infer success from a completed progress bar.
 
+### Paste verification and cancellation
+
+Trace `sendMessageWhenReady` in the worker, then `pasteWithRetry` and `createPasteRecoveryGuard` in the destination. `prepared_diagnostics` describes the first editor when recovery opens another tab. Missing fields on the new editor cannot be filled from those observations.
+
+| Wait | Default | ChatGPT |
+| --- | ---: | ---: |
+| Worker waits for destination message | 30 s | 45 s |
+| Destination searches and retries | 22 s | 32 s |
+| Readback after insertion | 1 s | 1.5 s |
+
+These timers are nested. The destination checks source ownership before writing, bounded by six seconds and the remaining deadline. Cancellation rejects the pending check. After verified insertion, do not add another worker round trip that lets an immediate user edit or Send turn success into a navigation error.
+
+1. **Choose the editor again after focus.** A hidden, disabled, read-only or detached node may coexist with the live composer. Preserve newly restored drafts. Accept already verified text without rewriting it. ChatGPT fallback selection must stay within its own composer even when focus moves to search.
+2. **Match the whole input.** Raw or normalized equality passes immediately. Otherwise require at least 95% of expected normalized words in order across the editor. Whitespace, rendered Markdown and list markers can change. This tolerates some omissions. For a missing-content report compare the actual text in a controlled fixture, even when delivery passed.
+3. **Check retention.** Claude and ChatGPT wait 550 ms during paste. All destinations except ChatGPT also recheck 550 ms after visibility or activation. If the text is present, verify locally. If empty, recheck ownership before one recovery write and verify again immediately and after 550 ms. Never overwrite changed text. Trusted user interaction ends recovery.
+4. **Classify the last checkpoint.** `insert_started` without a returned insertion points to a stalled write. A verified insert followed by `retention_failed` points to later loss. `retention_user_handled` means the user took over. Inspect `recovery_events` before proposing a resend.
+
+**Site-specific traps.** Chromium Gemini's Quill editor takes a guarded plain-text path at 4,096 or more line feeds. Escaped HTML can drop line breaks. DeepSeek may leave the landing route when the user sends immediately. A verified destination can skip optional final focus without reversing delivery. A detected sign-in page should surface the existing tab and recovery text instead of opening a second login page.
+
 ### Composer and controls
 
 - [platform-content.js](extension/platform-content.js) mounts the orb against each site's composer. Claude requires its inline toolbar. Other sites have validated placement fallbacks. Recheck site navigation, toolbar remounts, stale extension worlds and reserved space before editing CSS.
@@ -147,6 +265,23 @@ The normal carry ends with `Reply only: "Context loaded. Let's pick up right whe
 1. Read `status`, `last_stage` and `failure_reason`. Match the installed `extension_version` to the source before using file and line numbers. A `started` row has no terminal report. Do not count it as a confirmed failure.
 2. Read `diagnostics.events` and the relevant subtrace. Use `json_attempts` for capture, `summary_response_failures` for transport, `provider_failures` for upstream responses, and `delivery_events` and `recovery_events` for paste and copy. Timings can have different starting points. See [field meanings](docs/transfer-diagnostics.md).
 3. Separate observed evidence from inference. A successful capture may include a failed file. A verified summary may precede a failed paste. A manual copy may succeed after both automatic tabs fail.
+
+### Outbox and receipt recovery
+
+Follow [queue and delivery](extension/background.js) from `persistActiveTransferTelemetry` through `appendTelemetryOutbox` and `flushTelemetryOutbox`. A source report, a durable local write and a committed database update are three different checkpoints.
+
+| Observation | What to check next |
+| --- | --- |
+| Worker restarted mid-transfer | `restoreActiveTransferTelemetry` reloads attempt identity and receipts. Expired progress may explain an interruption. Never reconstruct a paste from reporting data. |
+| Local append failed | `outboxPending` retains the report in active storage when possible. Replay on startup or retry. Clear the marker only after the outbox write succeeds. A failure of both stores can still lose evidence. |
+| Status advanced while a POST was in flight | Compaction keeps monotonic progress, first terminal outcome and first signed evidence. A new revision gets a new delivery ID. An old acknowledgement removes only its own revision. |
+| Relay returned 200 or 202 | Only **204** acknowledges the committed telemetry POST. Treat redirects and unexpected success responses as unconfirmed. The worker allows eight seconds and the relay allows five upstream. |
+| Reports keep retrying | Network errors, 429 and transient server failures use persisted jittered backoff from 30 s to one hour. Configuration failures start at five minutes. Check `Retry-After` and the scheduled alarm. |
+| One report disappears | HTTP 400, 413, 415, 422 and an identity-mismatch 409 quarantine invalid reports so the queue can drain. Check bounded drop diagnostics for expiry or overflow as well. |
+
+**Trust boundary.** `TELEMETRY_RELAY_SECRET` authenticates the private relay. `TELEMETRY_SIGNING_KEY` authenticates summary receipts. Mixing them up can leave valid-looking client reports without proof. A client model label, cached answer or successful paste cannot authenticate a remote model. Preserve the signed version with its receipt when compacting old reports. Do not infer a model or signed day for legacy evidence that lacks it.
+
+**Rollout order.** Verify a restorable backup and local migration replay. Apply additive SQL, align secrets, then update Edge, Vercel and the extension in that order. Keep older validators and receipts compatible with queued clients. Inspect [Edge handling](supabase/functions/transfer-telemetry/handler.mjs) and [database verification](scripts/check-verified-telemetry-db.js) before treating a successful local test as proof of a hosted rollout.
 
 ### Daily counts
 
@@ -177,6 +312,12 @@ Persist only allowlisted metadata in telemetry. Never add transcript or summary 
 
 [Latest Run](analysis/index.html) uses the [extension bridge](extension/analysis-bridge.js) in the same browser profile. The local receipt is replaced by the next transfer. Its raw transcript expires after 24 hours and may be absent earlier if storage is full. The receipt does not retain the generated summary. Missing local text cannot establish that capture failed.
 
+### Diagnosing missing local data
+
+- Read `context-generator-last-transfer-stats-v1` in the extension profile. The [bridge](extension/analysis-bridge.js) strips expired raw text on read even if the cleanup alarm has not run. Check expiry, quota and which attempt replaced the receipt before suspecting data loss.
+- The bridge is scoped to the analysis pages on `spreadz.in` and legacy `spidey889.github.io/context-generator/`. A different profile or an unsupported URL cannot read the same receipt.
+- Firefox's [separate package](docs/firefox-release-1.4.36.md) gates optional diagnostics, including telemetry carried inside summary requests. Check consent before diagnosing an absent report. Never enable diagnostics to make transfer delivery work.
+
 ## Verification and diagnosis
 
 Run from the repository root. For the first six rows, pass the listed files to `node --test`. Pick the row for the behavior you changed. Broaden coverage when a shared contract changes.
@@ -192,6 +333,18 @@ Run from the repository root. For the first six rows, pass the listed files to `
 | Browser integration | `npm run test:extension-smoke` uses isolated Brave fixtures. For local paste in PowerShell run `$env:CAP_CONTEXT_LOCAL_TRANSFER_SMOKE='1'; node scripts/run-big-file-note-smoke.js` in a fresh shell. |
 | Database contracts | `npm run test:db` replays local SQL. Check deployed permissions and migration state separately. |
 | Release | `npm run gate` for offline coverage. `npm run eval` calls production and uses provider quota. |
+
+### Reproduce the failure at the right layer
+
+| Suspected regression | Smallest useful check |
+| --- | --- |
+| Browser-specific file handling | In a fresh PowerShell session set `$env:CAP_CONTEXT_FAILED_FILE_NOTE_SMOKE='1'`, then run `node scripts/run-big-file-note-smoke.js`. Check that a healthy file survives the other file's retry. |
+| Slow DeepSeek history or file progress | `node scripts/run-deepseek-many-files-smoke.js` exercises a delayed history, 93 files and the installed Brave delivery path. |
+| Lost paste reply or duplicate tab | Run `node --test test/background.test.js test/destination-diagnostics.test.js`. Distinguish a closed tab from a live tab with an unknown result. |
+| Summary timeout or stream interruption | Run `node --test test/provider-body-timeout.test.js test/summary-stream.test.js test/large-summary.test.js`. Check whether time expired before headers, mid-body or before the final record. |
+| Missing telemetry after restart | Run `node --test test/telemetry-delivery.test.js test/verified-telemetry.test.js`. Inspect the pending revision and receipt identity before retrying a write. |
+
+Fixtures can establish how the extension responds to the supplied site shape, timing or provider status. Confirm a changed live site against its actual composer or history format before generalizing a selector fix.
 
 ### Changes that must stay aligned
 
