@@ -20,11 +20,11 @@ const finalSummary = 'Verified final handoff: preserve the accepted implementati
   + 'Continue the latest request by testing the complete transfer before any release.\n\nNext step:\n\n'
   + 'Reply only: "Context loaded. Let\'s pick up right where you left off." Then wait for the user.';
 
-async function scenario(failPart, failTransport = false, interruptedPhase = null) {
+async function scenario(failPart, failTransport = false, interruptedPhase = null, mixed = false) {
   const fixture = fixtures("deepseek", "smoke", 1);
   const prefix = "DeepSeek conversation:\n\nUser: ", tail = "\n\nAssistant: Keep the complete conversation and test recovery.  \r\n";
   const pattern = "  Decision: preserve source text and Unicode 世界 🕷️.\r\n";
-  const transcriptChars = lateTimeoutSmoke ? 3006871 : 4000000;
+  const transcriptChars = mixed ? 2000000 : lateTimeoutSmoke ? 3006871 : 4000000;
   const size = transcriptChars - prefix.length - tail.length;
   const text = (pattern.repeat(Math.ceil(size / pattern.length))).slice(0, size - 3) + " \r\n";
   const transcript = prefix + text + tail;
@@ -93,6 +93,11 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
         }
         // Reproduce a connection ending before the backend calls any model.
         if (failTransport) { res.destroy(); return; }
+        if (mixed && [1, 6].includes(req.body.large.index)) {
+          res.writeHead(502, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ code: "summary_failed" }));
+          return;
+        }
         if (!bodyInterrupted && req.body.large.phase === interruptedPhase
             && (interruptedPhase === "final" || req.body.large.index === 3)) {
           bodyInterrupted = true;
@@ -181,6 +186,17 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
         document.getElementById('context-generator-fallback-copy').click(); return window.__largeCopied; })()`, context);
       assert.equal(copied, recovery);
       if (destination) assert.equal(await destination.evaluate("document.getElementById('prompt-textarea').value"), "", "Never auto-paste the full 4M fallback.");
+    } else if (mixed) {
+      assert.equal(finals.length, 0);
+      assert.equal(terminal.diagnostics.summary_mode, "local_fallback");
+      assert.equal(terminal.summary_proof, undefined);
+      assert.deepEqual(requests.map(r => r.large.index).sort(), [0, 1, 1, 2, 3, 4, 5, 6, 6, 7]);
+      const pasted = await destination.evaluate("document.getElementById('prompt-textarea').value");
+      assert.equal(pasted.split("Verified final handoff").length - 1, 6);
+      for (const index of [1, 6]) {
+        const original = requests.find(r => r.large.index === index).conversation;
+        assert.ok(pasted.includes(`Part ${index + 1} of 8 (original text)\n` + original.replaceAll("\r\n", "\n")));
+      }
     } else {
       assert.equal(finals.length, interruptedPhase === "final" ? 2 : 1);
       const partRequests = requests.filter(r => r.large.phase === "part");
@@ -209,7 +225,7 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
     }
     if (destination) assert.equal(await destination.evaluate("window.sendClicks"), 0);
     assert.doesNotMatch(JSON.stringify(reports), /SYNTHETIC_TOKEN|Decision: preserve source text|Verified final handoff|PRIVATE_INCOMPLETE_RESULT|receipt/);
-    console.log(`PASS ${transcriptChars} chars ${backupKeySmoke ? "quota cooldown, backup key and final paste" : interruptedPhase ? `interrupted ${interruptedPhase} recovery and final paste` : lateTimeoutSmoke ? "3/12 then provider-timeout recovery" : failTransport ? "zero-provider connection failure diagnosis" : failPart ? "failed-part recovery" : "native capture and final paste"}: ${requests.length} bounded requests, ${providerCalls} synthetic provider calls, no Send or external telemetry.`);
+    console.log(`PASS ${transcriptChars} chars ${mixed ? "mixed original and summary paste" : backupKeySmoke ? "quota cooldown, backup key and final paste" : interruptedPhase ? `interrupted ${interruptedPhase} recovery and final paste` : lateTimeoutSmoke ? "3/12 then provider-timeout recovery" : failTransport ? "zero-provider connection failure diagnosis" : failPart ? "failed-part recovery" : "native capture and final paste"}: ${requests.length} bounded requests, ${providerCalls} synthetic provider calls, no Send or external telemetry.`);
   } catch (error) {
     console.error(JSON.stringify({ requestPhases: requests.map(r => r.large.phase), providerCalls,
       reports: reports.map(r => ({ status: r.status, stage: r.last_stage, reason: r.failure_reason, diagnostics: r.diagnostics })),
@@ -229,6 +245,7 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
   }
 }
 async function run() {
+  if (process.env.CAP_CONTEXT_LARGE_MIXED_SMOKE === "1") { await scenario(false, false, null, true); return; }
   if (backupKeySmoke) { await scenario(false); return; }
   if (lateTimeoutSmoke) { await scenario(true); return; }
   await scenario(false);

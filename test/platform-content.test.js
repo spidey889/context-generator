@@ -3192,7 +3192,7 @@ test("large summary progress belongs only to its pending live source attempt", a
   progress({ completed: 4 });
   assert.equal(label.textContent, "Summarizing");
   progress();
-  assert.equal(label.textContent, "Summarized 1 of 3 parts");
+  assert.equal(label.textContent, "Prepared 1 of 3 parts");
   progress({ completed: 3, phase: "final" });
   assert.equal(label.textContent, "Combining summaries");
   resolveSummary({ ok: true, summary: "Verified final summary" });

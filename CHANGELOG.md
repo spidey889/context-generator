@@ -6,6 +6,12 @@ Condensed on 2026-10-28. The [complete earlier changelog](https://github.com/spi
 
 ## 2026-12-14
 
+- **Keep large-chat summaries when up to a quarter of parts fail.** Previously one exhausted part forced manual copying of the full transcript.
+  - After retries, use the exact source for up to one in four parts with a transient provider or transport failure. Keep all other summaries in order.
+  - Missing receipts prevent a signed final merge, so mixed transfers assemble locally and receive no verified summary credit.
+  - Above the limit or on permanent rejection or invalid results, retain full manual recovery. Cancellation still stops delivery.
+  - Tested the cutoff at two of seven versus two of eight. Isolated Brave pasted six summaries and two original sections from a synthetic 2M-character conversation without sending.
+
 - **Preserve provider rate limits on large summaries.** A failed part saw OpenRouter 429 and TokenHarbor 403 twice, about two seconds apart.
   - The server combined both failures into 502, spending the only retry before a typical quota window could reset.
   - Return 429 with a wait in the stream result even when HTTP 200 headers have already gone out. Honor longer TokenHarbor cooldowns on warm instances.

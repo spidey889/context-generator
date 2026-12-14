@@ -891,7 +891,7 @@
         try {
           checkTransferDeadline(trace);
           const label = message.phase === "final" ? "Combining summaries"
-            : `Summarized ${message.completed} of ${message.total} parts`;
+            : `Prepared ${message.completed} of ${message.total} parts`;
           stopHandoffSummaryLabels();
           const statusLabel = document.getElementById("context-generator-text-label");
           const stage = document.getElementById("context-generator-handoff-progress")

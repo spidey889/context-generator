@@ -1922,7 +1922,7 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
             checkpoint(logEntry, { stage: "completed", elapsed_ms: nowMs() - requestStarted,
               provider: data.timing?.provider, provider_ms: data.timing?.totalMs,
               openrouter_ms: data.timing?.openrouterMs, tokenharbor_ms: data.timing?.tokenharborMs });
-            return data;
+            return payload.large.phase === "part" ? { summary: data.summary, receipt: data.receipt } : data;
           } catch (error) {
             const interruptedBody = error.summaryResponseInterrupted === true && !controller.signal.aborted;
             const transientFailure = (error.summaryServiceFailure && (error.status === 429 || error.status >= 500))
@@ -1938,7 +1938,7 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
               elapsed_ms: nowMs() - requestStarted, deadline_remaining_ms: expiresAt - Date.now(),
               error_code: globalThis.CapTransferDiagnostics?.errorCode(error, controller.signal.aborted ? "summary_timeout"
                 : responseReceived ? "summary_invalid_response" : "summary_transport_failed") });
-            if (failureRecorded) throw error;
+            if (failureRecorded || requestSignal.aborted) throw error;
             Object.assign(debug, { elapsed_ms: Math.round(nowMs() - attemptStarted),
               deadline_remaining_ms: Math.max(0, expiresAt - Date.now()), aborted: controller.signal.aborted });
             const fallback = controller.signal.aborted ? "summary_timeout" : error.summaryServiceFailure ? "summary_failed"
@@ -1974,9 +1974,12 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
               }
               continue;
             }
-            failureRecorded = true;
             if (responseFailures.length) diagnostics.summary_response_failures = responseFailures.map(record => ({ ...record }));
             error.diagnostics = globalThis.CapTransferDiagnostics?.validate(diagnostics) || null;
+            // Never substitute raw text for cancellation, access denial or invalid receipts.
+            if (payload.large.phase === "part" && (transientFailure || interruptedBody))
+              return { partError: error };
+            failureRecorded = true;
             throw error;
           } finally {
             clearTimeout(timer);
@@ -1988,6 +1991,11 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
     checkTransferOperation(operation);
     await checkTransferSource(operation);
     checkTransferDeadline(deadlineAt);
+    if (result.rawParts) {
+      // A local mix has no final model or signed completion receipt.
+      return { summary: result.summary, timing: { source: "local", summaryMs: Math.round(nowMs() - started),
+        backend: { fallback: { used: true }, largeChat: { parts: result.partCount, rawParts: result.rawParts, requests: requestCount } } } };
+    }
     // Parts never touch summaryProofs. Only the server-verified final receipt
     // authenticates the completed handoff and may advance summary accounting.
     const confirmation = sanitizeSummaryConfirmation({
