@@ -10,7 +10,7 @@ const { createSummaryWithProvider, getInitialSummaryMessages, getProviderRequest
 const { largeSummary } = require("../config/summary-models.json");
 const MODEL = largeSummary.openrouter;
 const PROVIDER = Object.freeze({ id: "openrouter", label: "OpenRouter",
-  url: "https://openrouter.ai/api/v1/chat/completions" });
+  url: "https://openrouter.ai/api/v1/chat/completions", allowDataCollection: true });
 const BACKUP_MODEL = largeSummary.tokenharbor;
 const BACKUP_PROVIDER = Object.freeze({ id: "tokenharbor", label: "TokenHarbor",
   url: "https://tokenharbor.ai/v1/chat/completions" });

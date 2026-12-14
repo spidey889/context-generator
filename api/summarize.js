@@ -215,6 +215,7 @@ async function handler(req, res) {
     stream: getHeader(req, "accept").includes("application/x-ndjson")
   });
   const requestContext = {
+    nvidiaCollectionOptIn: getHeader(req, "x-cap-context-nvidia-collection") === "allow",
     signal: controller.signal,
     reserveFunded: units => reserveFundedSummaryBudget(req, units, { signal: controller.signal }),
     onDelta: responseChannel.delta,
@@ -616,7 +617,10 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     if (provider.id === "mistral") mistralModelsTried.push(model);
     try {
       const result = await createSummaryWithProvider({
-        provider, apiKey, profile, model, requestBudgetMs,
+        // Keep this permission request-local. Provider definitions are shared by concurrent calls.
+        provider: provider.id === "openrouter" && requestContext.nvidiaCollectionOptIn === true
+          ? { ...provider, allowDataCollection: true } : provider,
+        apiKey, profile, model, requestBudgetMs,
         initialMessages: provider.id === "gemini" ? geminiMessages : fallbackMessages,
         requestContext: { ...requestContext, inputChars: conversation.length, routeIndex: index + 1,
           ...(largeInput ? { maxAttempts: 1, firstAnswerTimeoutMs: PROVIDER_ATTEMPT_TIMEOUT_MS } : {}),
@@ -901,14 +905,14 @@ function getProviderRequestBody(provider, messages, profile, model) {
     // Preserve the full transcript even if account defaults later change.
     body.plugins = [{ id: "context-compression", enabled: false }];
     body.reasoning = { enabled: false, exclude: true };
-    // Collection follows the exact catalog model, never the route or input size.
+    // Both the request and the exact catalog model must permit collection.
     const settings = getModelSettings(provider.id, model);
     if (settings.sampling) {
       // NVIDIA recommends these text sampling values. The inherited 0.1
       // produced a whitespace-only loop in the synthetic large-chat trial.
       Object.assign(body, settings.sampling);
     }
-    body.provider = { require_parameters: true, data_collection: settings.allowDataCollection === true ? "allow" : "deny",
+    body.provider = { require_parameters: true, data_collection: provider.allowDataCollection === true && settings.allowDataCollection === true ? "allow" : "deny",
       max_price: { prompt: 0, completion: 0, request: 0 } };
   }
   return body;

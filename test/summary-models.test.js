@@ -65,14 +65,14 @@ test("large-chat model swaps stay separate and cannot inherit the old data-colle
   const api = loadWithModelConfig("../../api/summarize", swapped).__test;
   const profile = api.getSummaryProfile("x".repeat(350001));
   const messages = api.getInitialSummaryMessages("test", profile);
-  const body = api.getProviderRequestBody({ id: "openrouter" }, messages, profile, id);
+  const body = api.getProviderRequestBody({ id: "openrouter", allowDataCollection: true }, messages, profile, id);
   assert.equal(body.provider.data_collection, "deny");
   assert.equal(body.temperature, 0.1);
   assert.equal(body.top_p, undefined);
   assert.equal(providerBodyBytes("test", profile), Buffer.byteLength(JSON.stringify({ ...body, stream: true })));
   assert.equal(api.getConfiguredSummaryRoutes({ openrouterApiKey: "TEST_ONLY_KEY" })[0].model, config.summary.openrouter[0].model);
   swapped.models.find(model => model.id === id).sampling = { temperature: 0.5 };
-  const custom = api.getProviderRequestBody({ id: "openrouter" }, messages, profile, id);
+  const custom = api.getProviderRequestBody({ id: "openrouter", allowDataCollection: true }, messages, profile, id);
   assert.equal(custom.temperature, 0.5, "Sampling settings do not require a collection exception");
   assert.equal(custom.provider.data_collection, "deny");
   assert.equal(api.getProviderRequestBody({ id: "openrouter" }, messages, profile, id).temperature, 0.5);

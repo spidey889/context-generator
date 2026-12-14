@@ -8,7 +8,7 @@ Condensed on 2026-10-28. The [complete earlier changelog](https://github.com/spi
 
 - Test the same NVIDIA collection setting on both summary endpoints after OpenRouter rejected ordinary requests under the free-model training policy. Keep zero-price constraints and deny collection for every other model. Validate the model ID in CI and restrict the synthetic test wrapper accordingly.
 - Synthetic requests of 15,180 and 360,401 characters both reached NVIDIA first and returned HTTP 200 with both corrected details. The shorter case triggered the existing too_short quality flag.
-- The existing public policy excludes collecting endpoints for ordinary chats. Keep this change separate from production pending alignment of that disclosure.
+- The existing public policy excludes collecting endpoints for ordinary chats. Require a separate per-request NVIDIA opt-in for ordinary production tests. Existing clients omit it and keep their previous behavior. The above-1M route is unchanged.
 
 - Replace the ordinary OpenRouter Dots model after repeated 404s and an empty endpoint list. Use NVIDIA Nemotron 3.5 Super VL (free) through 1M characters, preserving the existing deployment switch, fallback order and historical receipts.
 - Apply NVIDIA sampling independently of the large-chat privacy exception to avoid the whitespace loop observed at low temperature. Ordinary requests still deny collection. A provider rejection must advance to fallback.
