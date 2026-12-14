@@ -1468,6 +1468,18 @@ test("active-reply page snapshot retains short messages without waiting for gene
   assert.doesNotMatch(transcript, /User: yes/);
 });
 
+test("ChatGPT keeps messages mentioning welcome phrases and ignores standalone prompts", () => {
+  const turn = text => new FakeElement({ text, attrs: { "data-message-author-role": "user" } });
+  for (const text of ["How do I start a new chat?", "Can I ask anything here?"]) {
+    const hooks = loadPlatformContent([turn(text)]);
+    assert.equal(hooks.getDetectedConversationMessageCount(), 1);
+    assert.ok(hooks.scrapeConversationText().includes(text));
+  }
+  for (const text of ["New chat", "What can I help with?"]) {
+    assert.equal(loadPlatformContent([turn(text)]).getDetectedConversationMessageCount(), 0);
+  }
+});
+
 test("ChatGPT capture collapses duplicate DOM copies of the same conversation turn", () => {
   const elements = [
     new FakeElement({
