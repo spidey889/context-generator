@@ -18,7 +18,9 @@ test("only the experiment can call OpenCode, never a fallback or a second attemp
   delete process.env.OPENCODE_API_KEY;
   assert.throws(preview.route, { statusCode: 503 });
   process.env.OPENCODE_API_KEY = "fake";
-  const { createSummaryWithFallback, getSummaryProfile } = require("../api/summarize").__test;
+  const { createSummaryWithFallback, getSummaryProfile, getGeneratedModelSelection } = require("../api/summarize").__test;
+  assert.equal(getGeneratedModelSelection("x".repeat(350000)).model, preview.model);
+  assert.notEqual(getGeneratedModelSelection("x".repeat(350001)).model, preview.model);
   const conversation = "An example conversation. ".repeat(200);
   const fetch = t.mock.method(global, "fetch", async () => new Response("{}", { status: 503 }));
   await assert.rejects(createSummaryWithFallback({ conversation, profile: getSummaryProfile(conversation),

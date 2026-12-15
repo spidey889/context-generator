@@ -3,6 +3,7 @@ const PROVIDER_MAX_ATTEMPTS = 2;
 // Preserve all established profiles/routing through this boundary. Larger
 // inputs use only the two free gateways, once each, with independent budgets.
 const LARGE_CONVERSATION_THRESHOLD = 350000;
+const useOpenCode = conversation => preview.active && conversation.length <= LARGE_CONVERSATION_THRESHOLD && !getSummaryProfile(conversation).directCarry;
 const LARGE_CONVERSATION_MAX_TOKENS = 10000;
 const transferDiagnostics = require("../extension/transfer-diagnostics");
 const SUMMARY_MODEL_CONFIG = require("../config/summary-models.json");
@@ -228,7 +229,7 @@ async function handler(req, res) {
     await failureLog.flush();
     return sendWithFailureLog(status, payload);
   };
-  if (!preview.active && validation.telemetry) {
+  if (validation.telemetry && !useOpenCode(validation.messages ? validation.conversation.trim() : validation.conversation)) {
     const send = responseChannel.send;
     responseChannel.send = async (status, payload) => {
       if (controller.signal.aborted) return;
@@ -398,7 +399,7 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
     });
     return responseChannel.send(error.statusCode || 500, {
       code: "summary_failed",
-      ...(preview.active ? { providerStatus: error.providerStatus || null } : {}),
+      ...(useOpenCode(conversation) ? { providerStatus: error.providerStatus || null } : {}),
       error: error.publicMessage || "Unexpected summarization error",
       diagnostics: providerFailureDiagnostics(error)
     });
@@ -539,7 +540,7 @@ function getConfiguredSummaryRoutes({ geminiApiKey, mistralApiKey, openrouterApi
 }
 
 async function createSummaryWithFallback({ conversation, messages, platform, profile, geminiApiKey, mistralApiKey, openrouterApiKey, tokenharborApiKey, tokenharborBackupApiKey, tokenharborEnabled = TOKENHARBOR_ENABLED, requestContext = {} }) {
-  if (preview.active) {
+  if (useOpenCode(conversation)) {
     // One attempt only. Never hide a failure behind another provider or a raw carry.
     const route = preview.route();
     const result = await createSummaryWithProvider({ ...route, profile,
@@ -1010,7 +1011,7 @@ function getLocalDirectModelSelection(conversation) {
 }
 
 function getGeneratedModelSelection(conversation, geminiConfigured, openrouterConfigured = false, mistralConfigured = true, tokenharborConfigured = false, tokenharborBackupConfigured = false) {
-  if (preview.active) return { model: preview.model, reason: "OpenCode preview only",
+  if (useOpenCode(conversation)) return { model: preview.model, reason: "OpenCode preview only",
     inputChars: conversation.length, thresholdChars: null, override: true };
   const models = getConfiguredSummaryRoutes({
     geminiApiKey: geminiConfigured, openrouterApiKey: openrouterConfigured,

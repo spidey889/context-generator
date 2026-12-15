@@ -1,7 +1,6 @@
 const { applyCorsHeaders, isValidPreflightRequest, isTrustedExtensionRequest, acquireRequestSlot } = require("./request-security");
 const { getHeader } = require("./request-validation");
 const protocol = require("./large-summary-protocol");
-const preview = require("../lib/opencode-preview");
 const { createProviderFailureLog, createProviderSkipReporter } = require("./provider-failure-log");
 const { schema: providerFailureSchema } = require("../supabase/functions/_shared/provider-failure");
 const { createHash } = require("node:crypto");
@@ -76,7 +75,7 @@ function createLargeProviderLog(validation) {
   const recordFailure = raw => {
     const observation = { ...raw, summary_phase: validation.large.phase,
       part_index: part ? validation.large.index : validation.large.total, part_total: validation.large.total };
-    if (!preview.active) failures.record(observation);
+    failures.record(observation);
     // Response-side diagnosis also works without optional transfer telemetry.
     if (providerFailures.length >= 3) return;
     const record = {};
@@ -102,12 +101,10 @@ async function handler(req, res) {
   if (!isTrustedExtensionRequest(req)) return res.status(403).json({ code: "client_not_allowed", error: "Request is not from a supported Cap Context client" });
   const validation = protocol.validateRequest(req);
   if (!validation.ok) return res.status(validation.status).json({ code: validation.code, error: validation.error });
-  const secret = preview.active ? process.env.PREVIEW_PART_SECRET : process.env.TELEMETRY_SIGNING_KEY;
-  if (preview.active && !process.env.OPENCODE_API_KEY?.trim())
-    return res.status(503).json({ code: "summary_unavailable", error: "OpenCode preview is not configured" });
+  const secret = process.env.TELEMETRY_SIGNING_KEY;
   const apiKey = process.env.OPENROUTER_API_KEY?.trim();
   const { credentials, retryAfterMs: cooldownMs } = tokenHarborCredentials();
-  const routes = preview.active ? [preview.route()] : [
+  const routes = [
     ...(process.env.OPENROUTER_ENABLED !== "false" && apiKey ? [{ provider: PROVIDER, model: MODEL, apiKey }] : []),
     ...(process.env.TOKENHARBOR_ENABLED !== "false" && credentials.length ? [{ provider: BACKUP_PROVIDER, model: BACKUP_MODEL, credentials }] : [])
   ];
@@ -115,7 +112,6 @@ async function handler(req, res) {
     return res.status(503).json({ code: "summary_unavailable", error: "Large summary service is unavailable" });
   const { failures, providerFailures, recordFailure, recordSkip } = createLargeProviderLog(validation);
   const recordUnavailable = () => {
-    if (preview.active) return;
     if (!routes.some(route => route.provider.id === "openrouter"))
       recordSkip("openrouter", MODEL, process.env.OPENROUTER_ENABLED === "false" ? "disabled" : "missing_key", 1);
     if (!routes.some(route => route.provider.id === "tokenharbor"))
@@ -223,7 +219,7 @@ async function handler(req, res) {
       // Keep fast recovery when any peer had a transient failure instead.
       const errors = error.errors || [];
       if (errors.length && errors.every(e => [401, 402, 403, 429].includes(e?.providerStatus))) {
-        const waits = routes.flatMap((route, i) => (preview.active || route.provider.id === "openrouter") && errors[i].providerStatus === 429
+        const waits = routes.flatMap((route, i) => route.provider.id === "openrouter" && errors[i].providerStatus === 429
           ? [errors[i].retry_after_ms ?? 60000] : []);
         const keyWait = tokenHarborCredentials().retryAfterMs;
         if (keyWait !== null) waits.push(keyWait);
@@ -248,7 +244,7 @@ async function handler(req, res) {
       parts: validation.large.total, phase: validation.large.phase };
     const response = { summary: result.summary, timing };
     if (part) response.receipt = protocol.signPart({ ...validation, summary: result.summary }, secret);
-    else if (!preview.active && validation.telemetry) {
+    else if (validation.telemetry) {
       const { createSummaryProof } = await import("../supabase/functions/_shared/summary-proof.mjs");
       const confirmedAt = new Date().toISOString();
       const proof = await createSummaryProof(validation.telemetry, secret);
