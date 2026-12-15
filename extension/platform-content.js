@@ -7654,30 +7654,29 @@
         animation: none;
       }
 
-      .context-generator-destination-tile::after {
-        content: "→";
-        display: flex;
-        align-items: center;
-        justify-content: center;
+      .context-generator-tile-arrow {
+        display: block;
+        width: 15px;
+        height: 15px;
+        box-sizing: border-box;
         flex: 0 0 auto;
         position: relative;
         z-index: 2;
-        color: rgba(255,255,255,0.38);
-        font-size: 14px;
-        line-height: 1;
-        transform: translate3d(0,0,0);
-        transition: color 0.16s ease, transform 0.16s cubic-bezier(0.16,1,0.3,1), border-color 0.16s ease, background 0.16s ease;
+        color: rgba(255,255,255,0.44);
+        transition: color 0.16s ease, transform 0.16s cubic-bezier(0.16,1,0.3,1);
       }
 
-      .context-generator-new-chat::after {
-        content: "↗";
-        margin-right: 4px;
-        font-size: 17px;
-        color: rgba(236,224,255,0.8);
+      .context-generator-new-chat .context-generator-tile-arrow {
+        width: 28px;
+        height: 28px;
+        padding: 5px;
+        margin-right: 2px;
+        border-radius: 50%;
+        background: rgba(188,151,245,0.12);
+        color: #ded0f8;
       }
 
-      .context-generator-destination-tile:hover::after,
-      .context-generator-destination-tile:focus-visible::after {
+      .context-generator-destination-tile:is(:hover, :focus-visible) .context-generator-tile-arrow {
         color: rgba(255,255,255,0.9);
         transform: translate3d(2px,0,0);
       }
@@ -7698,7 +7697,7 @@
         }
       }
 
-      .context-generator-destination-tile[aria-busy="true"]::after {
+      .context-generator-destination-tile[aria-busy="true"] .context-generator-tile-arrow {
         display: none;
       }
 
@@ -7730,6 +7729,7 @@
         }
 
         #${DESTINATION_SHEET_ID} .context-generator-destination-tile,
+        #${DESTINATION_SHEET_ID} .context-generator-tile-arrow,
         #${DESTINATION_SHEET_ID} .context-generator-destination-brand-icon {
           transition: none !important;
         }
@@ -7959,6 +7959,19 @@
       button.appendChild(aura);
       button.appendChild(logoWrap);
       button.appendChild(copy);
+      const arrow = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      arrow.classList.add("context-generator-tile-arrow");
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.setAttribute("viewBox", "0 0 24 24");
+      const path = document.createElementNS(arrow.namespaceURI, "path");
+      path.setAttribute("d", "M4 12h16m-7-7 7 7-7 7");
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", "currentColor");
+      path.setAttribute("stroke-width", "2");
+      path.setAttribute("stroke-linecap", "round");
+      path.setAttribute("stroke-linejoin", "round");
+      arrow.appendChild(path);
+      button.appendChild(arrow);
       button.appendChild(spinner);
       addOwnedEventListener(button, "mouseenter", setButtonActive);
       addOwnedEventListener(button, "mouseleave", setButtonIdle);
