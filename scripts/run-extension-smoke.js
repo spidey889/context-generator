@@ -59,6 +59,7 @@ const DEEPSEEK_TRANSCRIPT_OVERSIZE_SMOKE = JSON_SOURCE === "deepseek" && process
 const DEEPSEEK_DOM_SIZE_SMOKE = JSON_SOURCE === "deepseek" && process.env.CAP_CONTEXT_NETWORK_FAILURE_SMOKE === "dom-size-check";
 const NETWORK_FAILURE = (NETWORK_SOURCE && process.env.CAP_CONTEXT_NETWORK_FAILURE_SMOKE === "partial") || DEEPSEEK_OVERSIZE_SMOKE;
 const JSON_CAPTURE_SMOKE = Boolean(JSON_SOURCE);
+const SAME_PLATFORM_SMOKE = process.env.CAP_CONTEXT_SAME_PLATFORM_SMOKE === "1";
 const JSON_HANDOFF_SMOKE = JSON_SOURCE === "chatgpt" && ["1", "cancel"].includes(process.env.CAP_CONTEXT_JSON_HANDOFF_SMOKE);
 const JSON_HANDOFF_CANCEL_SMOKE = JSON_HANDOFF_SMOKE && process.env.CAP_CONTEXT_JSON_HANDOFF_SMOKE === "cancel";
 const DOM_ESTIMATE_SMOKE = process.env.CAP_CONTEXT_DOM_ESTIMATE_SMOKE === "1";
@@ -1335,6 +1336,10 @@ async function verifyPickerProductChanges(session, state) {
     return { href: home.href, target: home.target, rel: home.rel, label: home.getAttribute("aria-label"),
       homeTabIndex: home.tabIndex, bubbleTabIndex: document.getElementById("context-generator-bubble").tabIndex,
       controlCount: controls.length,
+      names: controls.map(tile => tile.querySelector(".context-generator-destination-tile-name").textContent),
+      firstLabel: controls[0].getAttribute("aria-label"),
+      firstDetail: controls[0].querySelector(".context-generator-tile-detail").textContent,
+      spansGrid: controls[0].offsetWidth === sheet.querySelector(".context-generator-destination-grid").offsetWidth,
       speedControlCount: sheet.querySelectorAll('.context-generator-speed-toggle, [aria-label="Fast capture"]').length };
   })()`);
   const orbVisibleThroughBackdrop = `(() => {
@@ -1372,8 +1377,17 @@ async function verifyPickerProductChanges(session, state) {
     assert.equal(reached.size, product.controlCount, "Every enabled picker control must remain reachable.");
   }
   assert.equal(product.speedControlCount, 0, "The picker must not expose a Speed control.");
-  assert.equal(product.controlCount, 4, "All four destinations must remain reachable.");
+  const sourceName = { chatgpt: "ChatGPT", claude: "Claude", gemini: "Gemini", grok: "Grok", deepseek: "DeepSeek" }[JSON_SOURCE || "chatgpt"];
+  assert.equal(product.controlCount, 5);
+  assert.equal(new Set(product.names).size, 5);
+  assert.equal(product.names[0], sourceName);
+  assert.equal(product.firstLabel, `Continue in a new ${sourceName} chat`);
+  assert.equal(product.firstDetail, "New chat");
+  assert.equal(product.spansGrid, true);
   if (PICKER_SCREENSHOT_PATH) {
+    // Show the initial mouse-opened state, not the focus ring left by the Tab test.
+    await session.evaluate('document.getElementById("context-generator-destination-sheet").focus({ preventScroll: true })');
+    await session.evaluate('Promise.all(document.getAnimations().filter(a => a.effect.target?.closest?.(".context-generator-destination-tile") && a.effect.getTiming().iterations === 1).map(a => a.finished.catch(() => {})))');
     const clip = await session.evaluate(`(() => {
       const sheet = document.getElementById("context-generator-destination-sheet").getBoundingClientRect();
       const orb = document.getElementById("context-generator-bubble").getBoundingClientRect();
@@ -3690,12 +3704,13 @@ async function run() {
       const sheet = document.getElementById("context-generator-destination-sheet");
       const backdrop = document.getElementById("context-generator-destination-backdrop");
       const tiles = [...document.querySelectorAll(".context-generator-destination-tile")];
-      const claudeTile = tiles.find((tile) => tile.textContent.includes(${JSON.stringify(GEMINI_DESTINATION_SMOKE ? "Gemini" : JSON_SOURCE === "claude" ? "ChatGPT" : "Claude")}));
-      if (!claudeTile) return { ok: false, destinations: tiles.map((tile) => tile.textContent.trim()) };
+      const destinationTile = ${SAME_PLATFORM_SMOKE} ? tiles[0]
+        : tiles.find((tile) => tile.textContent.includes(${JSON.stringify(GEMINI_DESTINATION_SMOKE ? "Gemini" : JSON_SOURCE === "claude" ? "ChatGPT" : "Claude")}));
+      if (!destinationTile) return { ok: false, destinations: tiles.map((tile) => tile.textContent.trim()) };
       // Earlier keyboard/resize checks can leave this tile active. Establish
       // idle explicitly so hover coverage compares two distinct visual states.
-      if (document.activeElement === claudeTile) sheet.focus({ preventScroll: true });
-      claudeTile.dispatchEvent(new Event("mouseleave"));
+      if (document.activeElement === destinationTile) sheet.focus({ preventScroll: true });
+      destinationTile.dispatchEvent(new Event("mouseleave"));
       // Reproduce Dark Reader's injected important rules without installing it in
       // the isolated smoke profile. The extension's visible palette must win.
       const cases = [
@@ -3703,11 +3718,11 @@ async function run() {
         [sheet, "border-color", "border", "red"],
         [sheet, "color", "color", "red"],
         [sheet, "box-shadow", "boxshadow", "0 0 20px red"],
-        [claudeTile, "background-image", "bgimage", "linear-gradient(red,red)"],
-        [claudeTile, "border-color", "border", "red"],
-        [claudeTile, "color", "color", "red"],
-        [claudeTile, "box-shadow", "boxshadow", "0 0 20px red"],
-        [claudeTile.querySelector(".context-generator-tile-detail"), "color", "color", "red"],
+        [destinationTile, "background-image", "bgimage", "linear-gradient(red,red)"],
+        [destinationTile, "border-color", "border", "red"],
+        [destinationTile, "color", "color", "red"],
+        [destinationTile, "box-shadow", "boxshadow", "0 0 20px red"],
+        [destinationTile.querySelector(".context-generator-tile-detail"), "color", "color", "red"],
         [sheet.querySelector(".context-generator-destination-helper"), "color", "color", "red"],
         [backdrop, "background-color", "bgcolor", "red"]
       ];
@@ -3724,12 +3739,12 @@ async function run() {
       const palettePreserved = cases.every(([element, property], index) =>
         getComputedStyle(element).getPropertyValue(property) === before[index]
       );
-      const idleBackground = getComputedStyle(claudeTile).backgroundImage;
-      claudeTile.dispatchEvent(new Event("mouseenter"));
-      const hoverBackground = getComputedStyle(claudeTile).backgroundImage;
-      claudeTile.dispatchEvent(new Event("mouseleave"));
-      claudeTile.click();
-      const selectedBackground = getComputedStyle(claudeTile).backgroundImage;
+      const idleBackground = getComputedStyle(destinationTile).backgroundImage;
+      destinationTile.dispatchEvent(new Event("mouseenter"));
+      const hoverBackground = getComputedStyle(destinationTile).backgroundImage;
+      destinationTile.dispatchEvent(new Event("mouseleave"));
+      destinationTile.click();
+      const selectedBackground = getComputedStyle(destinationTile).backgroundImage;
       darkReaderRules.remove();
       return {
         ok: true,
@@ -3740,7 +3755,7 @@ async function run() {
         pickerStyleIgnored: sheet.ownerDocument.getElementById("context-generator-destination-sheet-styles")?.classList.contains("darkreader")
       };
     })()`);
-    assert.equal(clickResult?.ok, true, `Claude destination tile was unavailable: ${JSON.stringify(clickResult)}`);
+    assert.equal(clickResult?.ok, true, `Expected destination tile was unavailable: ${JSON.stringify(clickResult)}`);
     assert.equal(clickResult.palettePreserved, true, "Dark Reader must not recolor the picker's idle palette.");
     assert.equal(clickResult.hoverPreserved, true, `Dark Reader must not recolor the picker's hover palette: ${JSON.stringify(clickResult.backgrounds)}`);
     assert.equal(clickResult.selectedPreserved, true, "Dark Reader must not recolor the selected destination tile.");
@@ -4062,6 +4077,11 @@ async function run() {
     assert.equal(tabPlacement.destination.windowId, tabPlacement.source.windowId);
     assert.equal(tabPlacement.destination.index, tabPlacement.source.index + 1);
     assert.equal(tabPlacement.destination.openerTabId, tabPlacement.source.id);
+    if (SAME_PLATFORM_SMOKE) {
+      assert.equal(currentSourceUrl, sourceUrl);
+      assert.equal(new URL(tabPlacement.destination.url).searchParams.get(SMOKE_PLATFORM_QUERY), JSON_SOURCE || "chatgpt");
+      assert.equal(state.destinationRequests, 1);
+    }
     if (GEMINI_DESTINATION_SMOKE) {
       assert.equal(tabPlacement.destination.active, true, "Gemini's native tab must be active.");
       assert.equal(tabPlacement.destinationWindowFocused, true, "Gemini's native window must be focused.");

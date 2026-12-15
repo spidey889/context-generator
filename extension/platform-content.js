@@ -7669,6 +7669,13 @@
         transition: color 0.16s ease, transform 0.16s cubic-bezier(0.16,1,0.3,1), border-color 0.16s ease, background 0.16s ease;
       }
 
+      .context-generator-new-chat::after {
+        content: "↗";
+        margin-right: 4px;
+        font-size: 17px;
+        color: rgba(236,224,255,0.8);
+      }
+
       .context-generator-destination-tile:hover::after,
       .context-generator-destination-tile:focus-visible::after {
         color: rgba(255,255,255,0.9);
@@ -7837,17 +7844,22 @@
       .filter(([id]) => id !== currentPlatform.id)
       .map(([id, platform]) => ({ ...platform, id }));
 
+    // One full-width action keeps the other four destinations in their usual order.
+    options.unshift({ ...currentPlatform, detail: "New chat" });
+
     const grid = document.createElement("div");
     grid.className = "context-generator-destination-grid";
     grid.style.cssText = "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px";
 
-    options.forEach((option, index) => {
+    options.forEach((option) => {
+      const samePlatform = option.id === currentPlatform.id;
       const button = document.createElement("button");
       button.type = "button";
       button.className = "context-generator-destination-tile";
       button.dataset.contextGeneratorAccent = option.accent;
       button.dataset.contextGeneratorDetail = option.detail;
-      button.setAttribute("aria-label", `Continue in ${option.name}`);
+      button.setAttribute("aria-label", samePlatform
+        ? `Continue in a new ${option.name} chat` : `Continue in ${option.name}`);
       button.style.cssText = [
         "width:100%",
         "height:60px",
@@ -7914,6 +7926,13 @@
       const spinner = document.createElement("span");
       spinner.className = "context-generator-tile-spinner";
       spinner.setAttribute("aria-hidden", "true");
+
+      if (samePlatform) {
+        button.classList.add("context-generator-new-chat");
+        button.style.gridColumn = "1 / -1";
+        Object.assign(copy.style, { flexDirection: "row", alignItems: "center", gap: "9px" });
+        detail.style.cssText = "padding:3px 7px;border-radius:6px;color:#ded0f8 !important;background:rgba(188,151,245,0.14) !important;font-size:11px;font-weight:600;line-height:1.3;white-space:nowrap";
+      }
 
       const setButtonActive = () => {
         if (button.dataset.contextGeneratorSelected === "true") return;
