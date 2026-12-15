@@ -1,7 +1,6 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
 reviews:
   review_progress: true
-  fail_commit_status: true
   auto_review:
     enabled: true
     auto_incremental_review: true
