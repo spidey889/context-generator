@@ -1,5 +1,8 @@
 # yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+tone_instructions: >-
+  Prefix findings with P0 (critical, security or data loss), P1 (major bug), P2 (minor bug or edge case) or P3 (optional improvement). Only after a completed review with zero findings, post "✅ No issues found in this PR."
 reviews:
+  abort_on_close: false
   review_progress: true
   auto_review:
     enabled: true
