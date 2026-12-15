@@ -30,3 +30,22 @@ test("only the experiment can call OpenCode, never a fallback or a second attemp
   assert.equal(url, "https://opencode.ai/inference/openai/v1/chat/completions");
   assert.equal(JSON.parse(options.body).model, "deepseek-v4.1-flash-free");
 });
+
+test("the preview explains the OpenCode free-tier API restriction instead of hiding it", async t => {
+  t.after(() => { delete require.cache[require.resolve("../lib/opencode-preview")]; });
+  process.env.OPENCODE_API_KEY = "fake";
+  const preview = load("preview", branch);
+  const { createSummaryWithFallback, getSummaryProfile } = require("../api/summarize").__test;
+  const conversation = "An example conversation. ".repeat(200);
+  const fetch = t.mock.method(global, "fetch", async () => new Response(JSON.stringify({
+    type: "error",
+    error: { type: "FreeUsageLimitError", message: "Free usage limit reached." }
+  }), { status: 429 }));
+  await assert.rejects(createSummaryWithFallback({ conversation, profile: getSummaryProfile(conversation),
+    openrouterApiKey: "unused", geminiApiKey: "unused" }), {
+    provider: preview.route().provider.id,
+    providerStatus: 429,
+    publicMessage: "OpenCode free models work inside OpenCode; OpenCode Go is required for API access."
+  });
+  assert.equal(fetch.mock.callCount(), 1);
+});

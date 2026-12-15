@@ -743,9 +743,12 @@ async function createSummaryWithProvider({ provider, apiKey, profile, model, ini
   const initialMs = Date.now() - initialStartedAt;
 
   if (!initialResponse.ok) {
+    const publicMessage = provider.id === "opencode" && initialResponse.status === 429
+      ? "OpenCode free models work inside OpenCode; OpenCode Go is required for API access."
+      : `${provider.label} API error ${initialResponse.status}`;
     const error = createProviderError(
       provider,
-      `${provider.label} API error ${initialResponse.status}`,
+      publicMessage,
       502,
       initialResponse.status
     );

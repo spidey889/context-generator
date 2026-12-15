@@ -6,7 +6,7 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-15
 
-- **Unmerged OpenCode preview experiment.** Measure free DeepSeek handoffs without masking errors through fallback. Limit the experiment to 1,201–350,000 characters and keep the key separate from production.
+- **Unmerged OpenCode preview experiment.** Measure free DeepSeek handoffs without masking errors through fallback. Limit the experiment to 1,201–350,000 characters and keep the key separate from production. Direct API calls hit the free-tier restriction because free models are limited to the OpenCode client; surface that limit explicitly.
 
 - **Second PR reviewer.** Added OpenCode alongside CodeRabbit for an independent review with the free DeepSeek model. Offline checks remain the only merge gate.
 
