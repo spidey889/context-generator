@@ -49,3 +49,19 @@ test("the preview explains the OpenCode free-tier API restriction instead of hid
   });
   assert.equal(fetch.mock.callCount(), 1);
 });
+
+test("five concurrent preview requests share one binary extraction and retry after failure", async t => {
+  const fs = require("node:fs");
+  const { Readable, Writable } = require("node:stream");
+  const { gzipSync } = require("node:zlib");
+  const { getBinary } = require("../lib/opencode-hi").__test;
+  t.mock.method(fs.promises, "mkdtemp", async () => "/tmp/mock");
+  t.mock.method(fs.promises, "rm", async () => {});
+  const reads = t.mock.method(fs, "createReadStream", () => Readable.from([gzipSync("cli")]));
+  reads.mock.mockImplementationOnce(() => Readable.from(["invalid"]));
+  t.mock.method(fs, "createWriteStream", () => new Writable({ write(chunk, encoding, done) { done(); } }));
+  await assert.rejects(getBinary());
+  const paths = await Promise.all(Array.from({length: 5}, () => getBinary()));
+  assert.equal(new Set(paths).size, 1);
+  assert.equal(reads.mock.callCount(), 2);
+});
