@@ -7568,6 +7568,12 @@
         color: #f5f5f5 !important;
       }
       #${DESTINATION_SHEET_BACKDROP_ID} { background: rgba(7,6,10,0.34) !important; }
+      #${BUBBLE_ID}[aria-expanded="true"] {
+        transition-duration: 110ms !important;
+      }
+      #${DESTINATION_SHEET_ID}[aria-hidden="false"] {
+        transition: transform 90ms cubic-bezier(0.16,1,0.3,1) !important;
+      }
       #${DESTINATION_SHEET_ID} .context-generator-destination-brand { color: rgba(247,244,250,0.76) !important; }
       #${DESTINATION_SHEET_ID} .context-generator-destination-home-link {
         display: block;
@@ -7705,6 +7711,8 @@
       }
 
       @media (prefers-reduced-motion: reduce) {
+        #${BUBBLE_ID}[aria-expanded="true"],
+        #${DESTINATION_SHEET_ID}[aria-hidden="false"],
         #${DESTINATION_SHEET_ID},
         #${DESTINATION_SHEET_BACKDROP_ID} {
           transition: none !important;
@@ -8120,13 +8128,13 @@
     backdrop.style.pointerEvents = "auto";
     backdrop.style.opacity = "0";
     sheet.setAttribute("aria-hidden", "false");
-    sheet.style.opacity = "0";
-    sheet.style.transform = DESTINATION_SHEET_CLOSED_TRANSFORM;
+    sheet.style.opacity = "1";
+    sheet.style.transform = "translate3d(0,3px,0)";
     sheet.style.display = "block";
     destinationSheetPathname = window.location.pathname;
     delete sheet.dataset.contextGeneratorPositionLocked;
-    positionDestinationSheet();
     resetDestinationTiles(sheet);
+    positionDestinationSheet();
     const bubble = document.getElementById(BUBBLE_ID);
     if (bubble) {
       bubble.setAttribute("aria-expanded", "true");
@@ -8135,24 +8143,15 @@
       bubble.style.transform = "translate3d(0,-1px,0) scale(1.08)";
     }
     updateDestinationBackdropCutout();
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-      backdrop.style.opacity = "1";
-      sheet.style.opacity = "1";
-      sheet.style.transform = "translate3d(0,0,0) scale(1)";
+    // Positioning already measured the sheet. Start motion now so the first
+    // paint has readable choices even when the page delays the next frame.
+    backdrop.style.opacity = "1";
+    sheet.style.transform = "translate3d(0,0,0) scale(1)";
+    if (openOnly || document.activeElement === bubble || document.activeElement === document.body
+        || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       sheet.focus?.({ preventScroll: true });
-      scheduleDestinationPickerWarmup();
-      return;
     }
-    destinationSheetAnimationFrame = requestAnimationFrame(() => {
-      backdrop.style.opacity = "1";
-      sheet.style.opacity = "1";
-      sheet.style.transform = "translate3d(0,0,0) scale(1)";
-      destinationSheetAnimationFrame = null;
-      if (openOnly || document.activeElement === bubble || document.activeElement === document.body) {
-        sheet.focus?.({ preventScroll: true });
-      }
-      scheduleDestinationPickerWarmup();
-    });
+    scheduleDestinationPickerWarmup();
   }
 
   function scheduleDestinationPickerWarmup() {

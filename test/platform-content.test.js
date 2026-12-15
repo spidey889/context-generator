@@ -2803,6 +2803,8 @@ clockTest("toolbar opens the shared picker without an orb and reuses it across r
   assert.equal(sheet.getAttribute("aria-hidden"), "false");
   assert.equal(sheet.style.left, "918px", "missing composer anchors the picker inside the viewport");
   assert.equal(sheet.style.top, "380px");
+  assert.equal(sheet.style.opacity, "1", "the picker is visible without waiting for an animation frame");
+  assert.equal(sheet.style.transform, "translate3d(0,0,0) scale(1)", "motion starts in the opening event");
   hooks.animationFrameCallbacks.splice(0).forEach(callback => callback());
   const openingFrames = hooks.animationFrameCallbacks.length;
   assert.equal(focuses, 1, "toolbar opening focuses the picker even if a native editor owned focus");

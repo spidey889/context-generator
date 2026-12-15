@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-15
 
+- **Faster picker opening.** Show the choices at full opacity on the first paint and shorten the orb response. Previously the picker waited for an animation frame before starting its fade.
+
 - **Continue on the same platform.** Uninstall feedback highlighted missing DeepSeek-to-DeepSeek transfers. Added a full-width New chat row above the four other providers and covered the new path in the DeepSeek browser check.
 
 - **Keep reviews running after merge.** CodeRabbit cancelled the second review on #17 when the PR closed. Disabled cancellation, requested P0 to P3 priorities and a clean verdict, and reserved waiting for sensitive changes.
