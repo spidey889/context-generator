@@ -3743,11 +3743,14 @@ async function run() {
       destinationTile.dispatchEvent(new Event("mouseenter"));
       const hoverBackground = getComputedStyle(destinationTile).backgroundImage;
       destinationTile.dispatchEvent(new Event("mouseleave"));
+      // ChatGPT may have moved into a project since the fixture opened.
+      const sourceUrlAtSelection = location.href;
       destinationTile.click();
       const selectedBackground = getComputedStyle(destinationTile).backgroundImage;
       darkReaderRules.remove();
       return {
         ok: true,
+        sourceUrlAtSelection,
         palettePreserved,
         hoverPreserved: hoverBackground !== idleBackground && !hoverBackground.includes("red"),
         selectedPreserved: selectedBackground !== idleBackground && !selectedBackground.includes("red"),
@@ -4078,7 +4081,7 @@ async function run() {
     assert.equal(tabPlacement.destination.index, tabPlacement.source.index + 1);
     assert.equal(tabPlacement.destination.openerTabId, tabPlacement.source.id);
     if (SAME_PLATFORM_SMOKE) {
-      assert.equal(currentSourceUrl, sourceUrl);
+      assert.equal(currentSourceUrl, clickResult.sourceUrlAtSelection);
       assert.equal(new URL(tabPlacement.destination.url).searchParams.get(SMOKE_PLATFORM_QUERY), JSON_SOURCE || "chatgpt");
       assert.equal(state.destinationRequests, 1);
     }
