@@ -7711,7 +7711,7 @@
       }
 
       @media (prefers-reduced-motion: reduce) {
-        #${BUBBLE_ID}[aria-expanded="true"],
+        #${BUBBLE_ID}[aria-expanded],
         #${DESTINATION_SHEET_ID}[aria-hidden="false"],
         #${DESTINATION_SHEET_ID},
         #${DESTINATION_SHEET_BACKDROP_ID} {

@@ -1523,6 +1523,12 @@ async function verifyEmptyChatError(session, browserSession, state, { removeTurn
     error.querySelector("button").click();
     return previousHidden && immediateError && error.style.display === "none";
   })()`), true, "Reduced motion and repeated attempts must not flash stale errors.");
+  // The next placement check reads the resting orb, including its transform.
+  assert.equal(await session.evaluate(`(() => {
+    const orb = document.getElementById("context-generator-bubble");
+    return orb.getAttribute("aria-expanded") === "false"
+      && getComputedStyle(orb).transitionDuration === "0s";
+  })()`), true, "Reduced motion must return the orb to rest without a closing transition.");
   await session.call("Emulation.setEmulatedMedia", { features: [] });
   await session.evaluate(`(() => {
     window.__emptySmokeObserver.disconnect();
