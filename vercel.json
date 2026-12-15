@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "buildCommand": "mkdir -p public && bash scripts/preview-cli.sh",
+  "buildCommand": "mkdir -p public && echo preview > public/index.html && bash scripts/preview-cli.sh",
   "headers": [
     {
       "source": "/extension-controls.json",
