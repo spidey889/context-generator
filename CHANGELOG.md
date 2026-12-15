@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-15
 
+- **Wait for CodeRabbit before merging.** Require a completed review on the latest PR commit alongside Offline checks. A skipped or rate-limited review must not let auto-merge proceed. Review comments remain advisory.
+
 - **Required PRs for every change.** Temporary verification branches tested commits but left no PR record. [#13](https://github.com/spidey889/context-generator/pull/13) documented strict Offline checks, squash auto-merge without reviewer approval and verification of the separate `master` run. Protection applies to administrators too.
 - **Fixed an intermittent Brave check.**
   [#12](https://github.com/spidey889/context-generator/pull/12) passed before merge, then the master run sampled the capture bar at 4% and 99.99%.

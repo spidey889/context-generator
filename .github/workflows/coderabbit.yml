@@ -1,0 +1,38 @@
+name: Verify CodeRabbit review
+
+on:
+  pull_request:
+    branches: [master]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  checks: read
+
+jobs:
+  review:
+    name: CodeRabbit review completed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    concurrency:
+      group: coderabbit-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      # GitHub accepts skipped and neutral checks. Require evidence of a real review.
+      - name: Wait for CodeRabbit on the latest PR commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          endpoint="repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=CodeRabbit"
+          for attempt in {1..60}; do
+            result=$(gh api "$endpoint" --jq '
+              [.check_runs[] | select(.app.id == 347564)] | max_by(.id)
+              | if .conclusion == "success" and .output.title == "Finished"
+                   and (.output.summary // "" | contains("Review completed"))
+                then "reviewed" else (.conclusion // .status // "waiting") end')
+            echo "CodeRabbit on $HEAD_SHA: $result"
+            if [[ "$result" == reviewed ]]; then exit 0; fi
+            sleep 15
+          done
+          echo "::error::No completed review. Check CodeRabbit on this commit, request a full review if needed, then rerun this job."
+          exit 1
