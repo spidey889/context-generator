@@ -163,6 +163,7 @@ const SUSPICIOUS_SUMMARY_ERROR_PATTERN = /^(?:error\b|api\s+error\b|request\s+fa
 const SUSPICIOUS_SUMMARY_REFUSAL_PATTERN = /^(?:i(?:'m|\s+am)\s+(?:sorry|unable)\b|i\s+(?:can't|cannot|won't)\b|sorry[, ]|as\s+an\s+ai\b)/i;
 
 async function handler(req, res) {
+  if (preview.active && req.query?.cliHi === "1") return require("../lib/opencode-hi")(req, res);
   const cors = applyCorsHeaders(req, res);
 
   if (req.method === "OPTIONS") {
