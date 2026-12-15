@@ -16,8 +16,10 @@ module.exports = async (req, res) => {
     // Give the CLI no project files, tools or unrelated Vercel secrets.
     const env = { HOME: cwd, PATH: process.env.PATH, OPENCODE_API_KEY: apiKey,
       OPENCODE_CONFIG_CONTENT: JSON.stringify({permission: {"*":"deny"}, share:"disabled"}) };
-    const { stdout } = await run(bin, ["run","--standalone","--model","opencode/"+model,"hi"],
+    const task = run(bin, ["run","--standalone","--model","opencode/"+model,"hi"],
       { cwd, env, timeout: 90000, killSignal: "SIGKILL" });
+    task.child.stdin.end();
+    const { stdout } = await task;
     res.json({ model, reply: stdout.trim().slice(0,500), ms: Date.now()-start });
   } catch (e) {
     res.status(502).json({ code:e.code, signal:e.signal, ms:Date.now()-start,

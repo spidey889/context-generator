@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "buildCommand": "bash scripts/preview-cli.sh",
+  "installCommand": "npm install && bash scripts/preview-cli.sh",
   "headers": [
     {
       "source": "/extension-controls.json",
