@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-15
 
+- **Gemini welcome text in history wrappers ([#24](https://github.com/spidey889/context-generator/issues/24)).** Both tabs reported one message before insertion.
+  In Brave, Gemini’s markdown styling made the entire history scroller a candidate, including its welcome text.
+  The unmodified signed-out page allowed paste. Adding a Gemini accessibility label to the scroller reproduced the rejection because it supplied an assistant role.
+  Remove native welcome subtrees from candidate copies while preserving surrounding history and draft checks.
+  The browser regression exercises the labeled wrapper. Production diagnostics do not identify the original matched element.
+
 - **Second PR reviewer.** Added OpenCode alongside CodeRabbit for an independent review with the free DeepSeek model. Offline checks remain the only merge gate.
 
 - **Faster picker opening.** Show the choices at full opacity on the first paint and shorten the orb response. Previously the picker waited for an animation frame before starting its fade.

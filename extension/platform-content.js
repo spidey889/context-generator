@@ -243,6 +243,7 @@
   const HANDOFF_ACTIVITY_LINE_START = 0.05;
   const HANDOFF_ACTIVITY_LINE_MAX = 0.9;
   const HANDOFF_FINAL_PAINT_WAIT_MS = 120;
+  const GEMINI_WELCOME_SELECTOR = "modular-zero-state, .zero-state-container";
   const GENERIC_CONVERSATION_SELECTORS = [
     "[data-message-author-role]",
     "[data-testid*='conversation' i]",
@@ -4258,7 +4259,10 @@
   function getCleanVisibleText(element) {
     if (!element) return "";
     const clone = element.cloneNode(true);
+    // Gemini’s history scroller can match the generic markdown selector. Strip
+    // welcome text from its copy while retaining any real messages beside it.
     clone.querySelectorAll?.([
+      ...(currentPlatform.id === "gemini" ? [GEMINI_WELCOME_SELECTOR] : []),
       `#${BUBBLE_ID}`,
       `#${OVERLAY_ID}`,
       `#${ONBOARDING_ID}`,
@@ -5311,7 +5315,7 @@
     if (!element || isContextGeneratorNode(element) || !isVisible(element)) return false;
     // Gemini's welcome screen uses assistant/message classes too. Exclude its
     // native zero-state boundary, not the greeting text a real turn may contain.
-    if (currentPlatform.id === "gemini" && element.closest("modular-zero-state, .zero-state-container")) return false;
+    if (currentPlatform.id === "gemini" && element.closest(GEMINI_WELCOME_SELECTOR)) return false;
     if (element.matches("input, textarea, button, select, [role='button'], [contenteditable='true']")) return false;
     // Animated composer prompts can live in message-shaped wrappers or child spans.
     // Neither the active input nor any DOM that owns/belongs to it is conversation history.
