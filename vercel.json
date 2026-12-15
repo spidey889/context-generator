@@ -1,5 +1,6 @@
 {
   "version": 2,
+  "buildCommand": "bash scripts/preview-cli.sh",
   "headers": [
     {
       "source": "/extension-controls.json",
@@ -21,6 +22,7 @@
     { "source": "/2026-05-10%2009-51-15.mp4", "destination": "https://context-generator-website.vercel.app/2026-05-10%2009-51-15.mp4", "permanent": true }
   ],
   "functions": {
+    "api/opencode-hi.js": { "includeFiles": "lib/preview-cli.gz", "maxDuration": 120 },
     "api/summarize.js": {
       "maxDuration": 300
     },
