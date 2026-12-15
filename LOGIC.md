@@ -34,6 +34,8 @@ foreach ($line in Get-Content -Encoding utf8 LOGIC.md) {
 
 ## Transfer lifecycle
 
+**Preview experiment only.** On the protected Vercel preview for `codex/opencode-summary-preview`, both generated-summary endpoints use OpenCode DeepSeek V4.1 Flash Free exclusively, once per HTTP request. Normal and large deadlines are 90 and 75 seconds. The tiny local path is unchanged. Preview receipts use PREVIEW_PART_SECRET. No production model proofs are issued. Use synthetic inputs only. Production routing below is unchanged.
+
 1. **Open the picker.** The orb and toolbar share the source flow. The picker opens at full opacity with a short slide. Conversation warmup stays behind a frame and a timer so it does not block the opening event. The first row opens a new chat on the current platform. The other four destinations keep their relative order below it. All five use the same transfer path. The worker opens a separate tab beside the source, pastes into the destination composer and leaves Send to the user. `startPickerJsonCapture` can prefetch a saved chat from its own site. Text stays in source-page memory. Dismissing the picker must never send it to a provider or destination.
 2. **Select a destination.** `beginTransferAttempt` takes the page lock and starts metadata reporting. Check the source, current controls and empty-chat rules. Prepare an inactive destination beside the source while capture proceeds. An unused tab can remain after a later failure.
 3. **Capture once.** Use a current, verified native read or the allowed page fallback. Bind the result to the same source and attempt. Never silently clip history.

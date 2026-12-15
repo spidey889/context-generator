@@ -4,7 +4,7 @@ const { embeddedProviderError, providerParseError } = require("../lib/provider-e
 async function readProviderStream(response, provider, { onDelta, checkDeadline, onAnswerStart, onProgress }) {
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
-  const filterAnswer = ["openrouter", "tokenharbor"].includes(provider) ? createThinkingFilter() : delta => delta;
+  const filterAnswer = ["openrouter", "tokenharbor", "opencode"].includes(provider) ? createThinkingFilter() : delta => delta;
   let buffer = "", dataLines = [], text = "", finishReason = null;
   let usage, error, done = false, eof = false, answerStarted = false, answerChars = 0;
   const decode = (bytes, options) => {

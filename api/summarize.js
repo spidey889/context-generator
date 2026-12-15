@@ -1,3 +1,4 @@
+const preview = require("../lib/opencode-preview");
 const PROVIDER_MAX_ATTEMPTS = 2;
 // Preserve all established profiles/routing through this boundary. Larger
 // inputs use only the two free gateways, once each, with independent budgets.
@@ -227,7 +228,7 @@ async function handler(req, res) {
     await failureLog.flush();
     return sendWithFailureLog(status, payload);
   };
-  if (validation.telemetry) {
+  if (!preview.active && validation.telemetry) {
     const send = responseChannel.send;
     responseChannel.send = async (status, payload) => {
       if (controller.signal.aborted) return;
@@ -397,6 +398,7 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
     });
     return responseChannel.send(error.statusCode || 500, {
       code: "summary_failed",
+      ...(preview.active ? { providerStatus: error.providerStatus || null } : {}),
       error: error.publicMessage || "Unexpected summarization error",
       diagnostics: providerFailureDiagnostics(error)
     });
@@ -537,6 +539,18 @@ function getConfiguredSummaryRoutes({ geminiApiKey, mistralApiKey, openrouterApi
 }
 
 async function createSummaryWithFallback({ conversation, messages, platform, profile, geminiApiKey, mistralApiKey, openrouterApiKey, tokenharborApiKey, tokenharborBackupApiKey, tokenharborEnabled = TOKENHARBOR_ENABLED, requestContext = {} }) {
+  if (preview.active) {
+    // One attempt only. Never hide a failure behind another provider or a raw carry.
+    const route = preview.route();
+    const result = await createSummaryWithProvider({ ...route, profile,
+      initialMessages: getInitialSummaryMessages(conversation, profile, { messages, platform }),
+      requestBudgetMs: PROVIDER_ATTEMPT_TIMEOUT_MS,
+      requestContext: { signal: requestContext.signal, onStart: requestContext.onStart, onDelta: requestContext.onDelta,
+        inputChars: conversation.length, maxAttempts: 1, firstAnswerTimeoutMs: PROVIDER_ATTEMPT_TIMEOUT_MS }
+    });
+    return { ...result, modelsTried: [route.model], modelReason: "OpenCode preview only",
+      fallback: createFallbackMetadata({ servedBy: result.provider, model: result.model }) };
+  }
   const largeInput = conversation.length > LARGE_CONVERSATION_THRESHOLD;
   const fallbackMessages = getInitialSummaryMessages(conversation, profile, { messages, platform });
   const geminiMessages = getInitialSummaryMessages(conversation, profile, { messages, platform, plainHeader: true });
@@ -756,7 +770,7 @@ async function createSummaryWithProvider({ provider, apiKey, profile, model, ini
   const contentRejection = getSummaryContentRejectionReason(rawSummary, profile);
   if (contentRejection) {
     const content = data?.choices?.[0]?.message?.content;
-    const unfinishedThinking = ["openrouter", "tokenharbor"].includes(provider.id) && typeof content === "string"
+    const unfinishedThinking = ["openrouter", "tokenharbor", "opencode"].includes(provider.id) && typeof content === "string"
       && /<think>/i.test(content.replace(/<think>[\s\S]*?<\/think>/gi, ""));
     const detail = unfinishedThinking ? "unfinished_thinking" : !rawSummary.trim() ? "empty_answer"
       : { "substantively empty output": "empty_content", "refusal-like output": "refusal_only", "self-reasoning response": "thinking_instead_of_summary" }[contentRejection];
@@ -857,7 +871,7 @@ function requestProviderSummary(provider, apiKey, messages, profile, model, opti
     firstAnswerTimeoutMs: options.firstAnswerTimeoutMs,
     // Both gateways are pinned to explicit never-billed free IDs. Gemini and
     // Mistral keep their existing funded reservation, including on retries.
-    reserveFunded: ["openrouter", "tokenharbor"].includes(provider.id) || !options.reserveFunded ? null : () => options.reserveFunded(units)
+    reserveFunded: ["openrouter", "tokenharbor", "opencode"].includes(provider.id) || !options.reserveFunded ? null : () => options.reserveFunded(units)
   });
 }
 
@@ -890,6 +904,10 @@ function getProviderRequestBody(provider, messages, profile, model) {
   }
 
   const body = { model, temperature: 0.1, max_tokens: profile.maxTokens, messages };
+  if (provider.id === "opencode") {
+    body.thinking = { type: "disabled" };
+    delete body.temperature;
+  }
   if (provider.id === "tokenharbor") {
     // Thinking uses the same output cap on reasoning models such as DeepSeek.
     body.max_tokens += getModelSettings(provider.id, model).reasoningTokens || 0;
@@ -947,7 +965,7 @@ function getProviderSummaryText(provider, data) {
   if (typeof content !== "string") return "";
   // Some compatible providers put thinking tags in content despite exclusion.
   // Fail closed on an unfinished thinking block; separate reasoning fields are ignored.
-  if (["openrouter", "tokenharbor"].includes(provider.id)) {
+  if (["openrouter", "tokenharbor", "opencode"].includes(provider.id)) {
     const answer = content.replace(/<think>[\s\S]*?<\/think>/gi, "");
     return /<think>/i.test(answer) ? "" : answer.trim();
   }
@@ -992,6 +1010,8 @@ function getLocalDirectModelSelection(conversation) {
 }
 
 function getGeneratedModelSelection(conversation, geminiConfigured, openrouterConfigured = false, mistralConfigured = true, tokenharborConfigured = false, tokenharborBackupConfigured = false) {
+  if (preview.active) return { model: preview.model, reason: "OpenCode preview only",
+    inputChars: conversation.length, thresholdChars: null, override: true };
   const models = getConfiguredSummaryRoutes({
     geminiApiKey: geminiConfigured, openrouterApiKey: openrouterConfigured,
     mistralApiKey: mistralConfigured, tokenharborApiKey: tokenharborConfigured,

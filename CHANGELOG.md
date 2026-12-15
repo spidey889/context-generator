@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-15
 
+- **Unmerged OpenCode preview experiment.** Measure free DeepSeek handoffs without masking errors through fallback. Keep the key, large-part receipts and experimental model separate from production.
+
 - **Second PR reviewer.** Added OpenCode alongside CodeRabbit for an independent review with the free DeepSeek model. Offline checks remain the only merge gate.
 
 - **Faster picker opening.** Show the choices at full opacity on the first paint and shorten the orb response. Previously the picker waited for an animation frame before starting its fade.
