@@ -65,3 +65,11 @@ test("five concurrent preview requests share one binary extraction and retry aft
   assert.equal(new Set(paths).size, 1);
   assert.equal(reads.mock.callCount(), 2);
 });
+
+test("fixed 4M CLI sample leaves the public conversation limit intact", () => {
+  const sample = require("../lib/opencode-sample")(0, 4000000);
+  assert.equal(sample.chars, 4000000);
+  assert.ok(sample.prompt.indexOf("Lantern") > 1900000);
+  assert.ok(sample.prompt.indexOf("Rowan") > 3900000);
+  assert.equal(require("../api/request-security").MAX_CONVERSATION_CHARS, 1000000);
+});
