@@ -7654,23 +7654,19 @@
         animation: none;
       }
 
-      .context-generator-destination-tile::after {
-        content: "→";
-        display: flex;
-        align-items: center;
-        justify-content: center;
+      .context-generator-tile-arrow {
+        display: block;
+        width: 15px;
+        height: 15px;
+        box-sizing: border-box;
         flex: 0 0 auto;
         position: relative;
         z-index: 2;
-        color: rgba(255,255,255,0.38);
-        font-size: 14px;
-        line-height: 1;
-        transform: translate3d(0,0,0);
-        transition: color 0.16s ease, transform 0.16s cubic-bezier(0.16,1,0.3,1), border-color 0.16s ease, background 0.16s ease;
+        color: rgba(255,255,255,0.44);
+        transition: color 0.16s ease, transform 0.16s cubic-bezier(0.16,1,0.3,1);
       }
 
-      .context-generator-destination-tile:hover::after,
-      .context-generator-destination-tile:focus-visible::after {
+      .context-generator-destination-tile:is(:hover, :focus-visible) .context-generator-tile-arrow {
         color: rgba(255,255,255,0.9);
         transform: translate3d(2px,0,0);
       }
@@ -7691,7 +7687,7 @@
         }
       }
 
-      .context-generator-destination-tile[aria-busy="true"]::after {
+      .context-generator-destination-tile[aria-busy="true"] .context-generator-tile-arrow {
         display: none;
       }
 
@@ -7723,6 +7719,7 @@
         }
 
         #${DESTINATION_SHEET_ID} .context-generator-destination-tile,
+        #${DESTINATION_SHEET_ID} .context-generator-tile-arrow,
         #${DESTINATION_SHEET_ID} .context-generator-destination-brand-icon {
           transition: none !important;
         }
@@ -7837,17 +7834,22 @@
       .filter(([id]) => id !== currentPlatform.id)
       .map(([id, platform]) => ({ ...platform, id }));
 
+    // One full-width action keeps the other four destinations in their usual order.
+    options.unshift({ ...currentPlatform, detail: "New chat" });
+
     const grid = document.createElement("div");
     grid.className = "context-generator-destination-grid";
     grid.style.cssText = "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px";
 
-    options.forEach((option, index) => {
+    options.forEach((option) => {
+      const samePlatform = option.id === currentPlatform.id;
       const button = document.createElement("button");
       button.type = "button";
       button.className = "context-generator-destination-tile";
       button.dataset.contextGeneratorAccent = option.accent;
       button.dataset.contextGeneratorDetail = option.detail;
-      button.setAttribute("aria-label", `Continue in ${option.name}`);
+      button.setAttribute("aria-label", samePlatform
+        ? `Continue in a new ${option.name} chat` : `Continue in ${option.name}`);
       button.style.cssText = [
         "width:100%",
         "height:60px",
@@ -7915,6 +7917,13 @@
       spinner.className = "context-generator-tile-spinner";
       spinner.setAttribute("aria-hidden", "true");
 
+      if (samePlatform) {
+        button.classList.add("context-generator-new-chat");
+        button.style.gridColumn = "1 / -1";
+        Object.assign(copy.style, { flexDirection: "row", alignItems: "center", gap: "9px" });
+        detail.style.cssText = "padding:3px 7px;border-radius:6px;color:#ded0f8 !important;background:rgba(188,151,245,0.14) !important;font-size:11px;font-weight:600;line-height:1.3;white-space:nowrap";
+      }
+
       const setButtonActive = () => {
         if (button.dataset.contextGeneratorSelected === "true") return;
         button.style.setProperty("background", `linear-gradient(135deg,${option.accent}1f,rgba(255,255,255,0.045) 64%,rgba(255,255,255,0.02))`, "important");
@@ -7940,6 +7949,19 @@
       button.appendChild(aura);
       button.appendChild(logoWrap);
       button.appendChild(copy);
+      const arrow = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      arrow.classList.add("context-generator-tile-arrow");
+      arrow.setAttribute("aria-hidden", "true");
+      arrow.setAttribute("viewBox", "0 0 24 24");
+      const path = document.createElementNS(arrow.namespaceURI, "path");
+      path.setAttribute("d", "M4 12h16m-7-7 7 7-7 7");
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", "currentColor");
+      path.setAttribute("stroke-width", "2");
+      path.setAttribute("stroke-linecap", "round");
+      path.setAttribute("stroke-linejoin", "round");
+      arrow.appendChild(path);
+      button.appendChild(arrow);
       button.appendChild(spinner);
       addOwnedEventListener(button, "mouseenter", setButtonActive);
       addOwnedEventListener(button, "mouseleave", setButtonIdle);

@@ -34,7 +34,7 @@ foreach ($line in Get-Content -Encoding utf8 LOGIC.md) {
 
 ## Transfer lifecycle
 
-1. **Open the picker.** The orb and toolbar share the source flow. `startPickerJsonCapture` can prefetch a saved chat from its own site. Text stays in source-page memory. Dismissing the picker must never send it to a provider or destination.
+1. **Open the picker.** The orb and toolbar share the source flow. The first row opens a new chat on the current platform. The other four destinations keep their relative order below it. All five use the same transfer path. The worker opens a separate tab beside the source, pastes into the destination composer and leaves Send to the user. `startPickerJsonCapture` can prefetch a saved chat from its own site. Text stays in source-page memory. Dismissing the picker must never send it to a provider or destination.
 2. **Select a destination.** `beginTransferAttempt` takes the page lock and starts metadata reporting. Check the source, current controls and empty-chat rules. Prepare an inactive destination beside the source while capture proceeds. An unused tab can remain after a later failure.
 3. **Capture once.** Use a current, verified native read or the allowed page fallback. Bind the result to the same source and attempt. Never silently clip history.
 4. **Build the carry.** Use the [length table](#profiles-and-exact-local-carries). The source retains verified text for recovery. The worker owns backend requests and destination tabs.

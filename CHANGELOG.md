@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-15
 
+- **Continue on the same platform.** Uninstall feedback highlighted missing DeepSeek-to-DeepSeek transfers. Added a full-width New chat row above the four other providers and covered the new path in the DeepSeek browser check.
+
 - **Keep reviews running after merge.** CodeRabbit cancelled the second review on #17 when the PR closed. Disabled cancellation, requested P0 to P3 priorities and a clean verdict, and reserved waiting for sensitive changes.
 
 - **Kept CodeRabbit advisory.** The first review on [#17](https://github.com/spidey889/context-generator/pull/17) took over five minutes. Removed the experimental wait so Offline checks remain the only required checks.
