@@ -7666,16 +7666,6 @@
         transition: color 0.16s ease, transform 0.16s cubic-bezier(0.16,1,0.3,1);
       }
 
-      .context-generator-new-chat .context-generator-tile-arrow {
-        width: 28px;
-        height: 28px;
-        padding: 5px;
-        margin-right: 2px;
-        border-radius: 50%;
-        background: rgba(188,151,245,0.12);
-        color: #ded0f8;
-      }
-
       .context-generator-destination-tile:is(:hover, :focus-visible) .context-generator-tile-arrow {
         color: rgba(255,255,255,0.9);
         transform: translate3d(2px,0,0);
