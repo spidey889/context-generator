@@ -5891,8 +5891,8 @@ test("active DOM capture keeps scrolling past 480 advances and captures the last
   } finally { hooks.teardownContextGeneratorInstance(); t.mock.timers.reset(); }
 });
 
-test("paste backup survives time and tab switches but clears on navigation and the next transfer", async () => {
-  const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/" });
+function registerPasteBackupNotice(hooks) {
+  hooks.document.createElement = () => new FakeElement();
   const notice = {};
   for (const id of ["overlay", "title", "text", "mark", "dismiss", "copy-again"]) {
     notice[id] = new FakeElement();
@@ -5900,6 +5900,13 @@ test("paste backup survives time and tab switches but clears on navigation and t
     hooks.registerElementId(`context-generator-error-${id}`, notice[id]);
   }
   notice.overlay.querySelector = selector => selector.endsWith("copy-again") ? notice["copy-again"] : null;
+  notice["copy-again"].onclick = null;
+  return notice;
+}
+
+test("paste backup survives time and tab switches but clears on navigation and the next transfer", async () => {
+  const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/" });
+  const notice = registerPasteBackupNotice(hooks);
   const show = () => hooks.showErrorOverlay("Copy manually", { text: "summary", pasteBackup: true, pendingCopy: true });
   show();
   hooks.setVisibility("hidden");
@@ -5907,6 +5914,10 @@ test("paste backup survives time and tab switches but clears on navigation and t
   hooks.setVisibility("visible");
   assert.equal(notice.overlay.contextGeneratorHideTimer, null);
   assert.equal(typeof notice["copy-again"].onclick, "function");
+  hooks.window.location.search = "?chat=another";
+  hooks.dispatchWindowEvent("popstate");
+  assert.equal(notice["copy-again"].onclick, null, "A query-only navigation retires the notice.");
+  show();
   hooks.popstate("/c/another");
   assert.equal(notice["copy-again"].onclick, null);
   show();
@@ -5915,4 +5926,57 @@ test("paste backup survives time and tab switches but clears on navigation and t
   show();
   hooks.beginTransferAttempt("claude", "destination tile");
   assert.equal(notice["copy-again"].onclick, null);
+});
+
+clockTest("paste backup cancellation clears only the matching transfer's notice", async () => {
+  const hooks = loadPlatformContent([], "chatgpt.com");
+  const notice = registerPasteBackupNotice(hooks);
+  const copy = notice["copy-again"];
+  const listener = hooks.runtimeMessageListeners[0];
+  const paste = transferId => new Promise(resolve => listener({
+    type: "PASTE_CONTEXT", destination: "chatgpt", text: "Synthetic summary", transferId, deadlineAt: Date.now() + 10000
+  }, {}, resolve));
+  const cancel = transferId => listener({ type: "CANCEL_TRANSFER", transferId }, {}, () => {});
+  const oldPaste = paste("old-paste");
+  assert.equal(typeof copy.onclick, "function");
+  cancel("old-paste");
+  assert.equal(copy.onclick, null);
+  assert.equal((await oldPaste).code, "user_cancelled");
+
+  const newPaste = paste("new-paste");
+  const activeCopy = copy.onclick;
+  assert.equal(typeof activeCopy, "function");
+  cancel("old-paste");
+  assert.equal(copy.onclick, activeCopy);
+  cancel("new-paste");
+  assert.equal(copy.onclick, null);
+  assert.equal((await newPaste).code, "user_cancelled");
+});
+
+test("paste backup checks chat identity at the clipboard boundary", async () => {
+  const writes = [];
+  const hooks = loadPlatformContent([], "chatgpt.com", {
+    search: "?chat=first", clipboardWrite: async text => { writes.push(text); }
+  });
+  const notice = registerPasteBackupNotice(hooks);
+  hooks.showErrorOverlay("Copy manually", { text: "Synthetic summary", pasteBackup: true, pendingCopy: true });
+  const click = notice["copy-again"].onclick;
+  // Simulate a route change before its watcher has run.
+  hooks.window.location.search = "?chat=second";
+  await click();
+  assert.deepEqual(writes, []);
+  assert.equal(notice["copy-again"].onclick, null);
+});
+
+clockTest("a deferred paste backup stays hidden after its destination identity changes", async () => {
+  const hooks = loadPlatformContent([], "chatgpt.com", { visibilityState: "hidden", search: "?chat=first" });
+  const notice = registerPasteBackupNotice(hooks);
+  const paste = new Promise(resolve => hooks.runtimeMessageListeners[0]({
+    type: "PASTE_CONTEXT", destination: "chatgpt", text: "Synthetic summary",
+    transferId: "hidden-paste", deadlineAt: Date.now() + 10000
+  }, {}, resolve));
+  hooks.window.location.search = "?chat=second";
+  hooks.setVisibility("visible");
+  assert.equal(notice["copy-again"].onclick, null);
+  assert.equal((await paste).code, "conversation_changed");
 });

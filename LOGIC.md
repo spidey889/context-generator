@@ -222,7 +222,7 @@ The normal carry ends with `Reply only: "Context loaded. Let's pick up right whe
 
 ## Destination and paste
 
-The destination's **Copy Summary** backup has no timeout. It survives tab switches and opening the picker. Successful copying shows a 700 ms confirmation. Dismissal, leaving the chat or starting another transfer clears the backup and releases its text.
+The destination's **Copy Summary** backup has no timeout. It survives tab switches and opening the picker. Successful copying shows a 700 ms confirmation. Dismissal, cancellation of its transfer, a destination pathname or query change, or starting another transfer clears the backup and releases its text. A canceled older transfer cannot clear a newer backup.
 
 [Worker delivery](extension/background.js) owns tab choice. [Destination content script](extension/platform-content.js) owns editor discovery, insertion and verification. Read `delivery_events` in sequence. Compare `recovery_error_code` for the first attempt with `error_code` for the final outcome.
 
