@@ -583,6 +583,8 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
   let lastProviderFailure = null;
 
   let racing = false, nextRoute = 0;
+  let limitedCandidate;
+  const activeSince = new Map();
   async function runRoutes(start, end, context) {
     for (let plannedIndex = start; plannedIndex < end; plannedIndex++) {
       const route = plannedRoutes[plannedIndex];
@@ -593,25 +595,26 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         continue;
       }
       const { provider, model, apiKey } = route;
-      const remainingMs = deadline - Date.now();
+      const startedAt = Date.now();
+      const remainingMs = deadline - startedAt;
       if (remainingMs <= 0) { skipRemaining(plannedIndex, "route_budget_exhausted"); break; }
       let routeBudgetMs = index === 0 ? PROVIDER_ATTEMPT_TIMEOUT_MS : fallbackBudgetMs;
       if (sharedFreeWindow && ["tokenharbor", "openrouter"].includes(provider.id)) {
-        const freeRemainingMs = freeDeadline - Date.now();
+        const freeRemainingMs = freeDeadline - startedAt;
         if (freeRemainingMs <= 0) { recordSkip(provider.id, model, "route_budget_exhausted", index + 1); continue; }
         const remainingOpenRouterRoutes = routes.slice(index).filter(item => item.provider.id === "openrouter" && !unavailableProviders.has(item.provider.id)).length;
         if (provider.id === "tokenharbor") {
-          tokenharborDeadline ??= Math.min(freeDeadline, Date.now() + (bothGatewaysConfigured
+          tokenharborDeadline ??= Math.min(freeDeadline, startedAt + (bothGatewaysConfigured
             ? TOKENHARBOR_SHARED_SLICE_MS : PROVIDER_ATTEMPT_TIMEOUT_MS));
-          routeBudgetMs = Math.min(tokenharborDeadline - Date.now(), freeRemainingMs);
+          routeBudgetMs = Math.min(tokenharborDeadline - startedAt, freeRemainingMs);
         } else {
-          routeBudgetMs = Math.floor(Math.min(openrouterDeadline - Date.now(), freeRemainingMs)
+          routeBudgetMs = Math.floor(Math.min(openrouterDeadline - startedAt, freeRemainingMs)
             / Math.max(1, remainingOpenRouterRoutes));
         }
       }
-      const requestBudgetMs = Math.min(context.hedgePrimary ? freeDeadline - Date.now() : routeBudgetMs, remainingMs);
+      const requestBudgetMs = Math.min(context.hedgePrimary ? freeDeadline - startedAt : routeBudgetMs, remainingMs);
       if (requestBudgetMs <= 0) { recordSkip(provider.id, model, "route_budget_exhausted", index + 1); continue; }
-      const startedAt = Date.now();
+      activeSince.set(provider.id, startedAt);
       const earlierModels = modelsTried.slice();
       modelsTried.push(model);
       if (provider.id === "tokenharbor") tokenharborModelsTried.push(model);
@@ -621,7 +624,8 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         const result = await createSummaryWithProvider({
           provider, apiKey, profile, model, requestBudgetMs,
           initialMessages: provider.id === "gemini" ? geminiMessages : fallbackMessages,
-          requestContext: { ...context, inputChars: conversation.length, routeIndex: index + 1,
+          requestContext: { ...context, requestDeadline: startedAt + requestBudgetMs,
+            inputChars: conversation.length, routeIndex: index + 1,
             ...(largeInput ? { maxAttempts: 1, firstAnswerTimeoutMs: PROVIDER_ATTEMPT_TIMEOUT_MS } : {}),
             ...(provider.id === "tokenharbor" ? { keySlot: typeof tokenharborBackupApiKey === "string"
               && apiKey === tokenharborBackupApiKey.trim() && apiKey !== tokenharborApiKey?.trim() ? "backup" : "primary" } : {}) }
@@ -631,8 +635,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         const modelReason = racing ? model + " won the overlapping provider requests" : earlierModels.length
           ? `${earlierModels.join(" -> ")} failed; fell back to ${model}`
           : `${model} served as the first model in the configured chain`;
-        console.info("[Context Generator] Summary served:", { provider: provider.id, model, reason: modelReason });
-        return {
+        const candidate = {
           ...result, ...timings, modelReason, modelsTried, tokenharborModelsTried, mistralModelsTried, openrouterModelsTried,
           failureDiagnostics: lastProviderFailure ? providerFailureDiagnostics(lastProviderFailure) : undefined,
           fallback: earlierModels.length ? createFallbackMetadata({
@@ -640,6 +643,14 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
             reason: racing ? "Earlier provider still pending at 45 seconds" : getProviderFailureReason(lastProviderFailure)
           }) : createFallbackMetadata()
         };
+        // A useful limited answer stays available while the peer and any
+        // remaining free key get their chance to finish within the same window.
+        if (racing && result.qualityFlags.includes("token_limit")) {
+          limitedCandidate ??= candidate;
+          continue;
+        }
+        console.info("[Context Generator] Summary served:", { provider: provider.id, model, reason: modelReason });
+        return candidate;
       } catch (error) {
         requestContext.signal?.throwIfAborted();
         if (context.signal?.aborted) return;
@@ -656,6 +667,8 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         }
         console.error(`[Context Generator] ${model} failed:`, getProviderFailureLog(lastProviderFailure));
         if (error?.code === "funded_budget_unavailable") { skipRemaining(plannedIndex, "funded_budget_refused"); break; }
+      } finally {
+        activeSince.delete(provider.id);
       }
     }
   }
@@ -667,13 +680,12 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     const withSignal = controller => requestContext.signal
       ? AbortSignal.any([requestContext.signal, controller.signal]) : controller.signal;
     const hedgeAt = openrouterDeadline;
-    const rejectTruncated = result => racing && result.qualityFlags.includes("token_limit") ? "large_token_limit" : null;
     let timer;
     const startBackup = new Promise(resolve => {
       timer = setTimeout(() => resolve(true), Math.max(0, hedgeAt - Date.now()));
     });
     const first = runRoutes(0, 1, { ...requestContext, signal: withSignal(primary),
-      hedgePrimary: true, retryBefore: hedgeAt, rejectResult: rejectTruncated,
+      hedgePrimary: true, retryBefore: hedgeAt,
       // The worker uses deltas only for progress. Never mix two providers' text.
       onDelta: requestContext.onDelta && (text => { if (!racing) requestContext.onDelta(text); }) });
     let early;
@@ -687,7 +699,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
       nextRoute = 1;
     } else {
       racing = true;
-      const second = runRoutes(1, freeRouteCount, { ...requestContext, signal: withSignal(backup), rejectResult: rejectTruncated,
+      const second = runRoutes(1, freeRouteCount, { ...requestContext, signal: withSignal(backup), onStart: undefined,
         onDelta: requestContext.onDelta && (() => {}) });
       // A rejected answer cannot defeat a slower valid one. Both lanes share
       // the original 90s deadline and only a validated result cancels its peer.
@@ -696,11 +708,17 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         second.then(result => result || first)
       ]);
       requestContext.signal?.throwIfAborted();
+      if (!winner && limitedCandidate) {
+        const modelReason = limitedCandidate.model + " returned useful token-limited text; neither gateway completed";
+        console.info("[Context Generator] Summary served:", { provider: limitedCandidate.provider, model: limitedCandidate.model, reason: modelReason });
+        return { ...limitedCandidate, ...timings, modelReason };
+      }
       if (winner) {
         const primaryWon = winner.provider === "openrouter";
         (primaryWon ? backup : primary).abort();
-        const other = primaryWon ? "tokenharborMs" : "openrouterMs";
-        winner[other] ||= Date.now() - (primaryWon ? hedgeAt : chainStartedAt);
+        const other = primaryWon ? "tokenharbor" : "openrouter";
+        const pendingSince = activeSince.get(other);
+        winner[other + "Ms"] = timings[other + "Ms"] + (pendingSince == null ? 0 : Date.now() - pendingSince);
         return winner;
       }
       racing = false;
@@ -908,6 +926,7 @@ function requestProviderSummary(provider, apiKey, messages, profile, model, opti
     keySlot: options.keySlot,
     requestBytes: Buffer.byteLength(serializedBody, "utf8"),
     maxOutputTokens: body.max_tokens ?? body.generationConfig.maxOutputTokens,
+    requestDeadline: options.requestDeadline,
     retryBefore: options.retryBefore,
     maxAttempts: options.maxAttempts,
     firstAnswerTimeoutMs: options.firstAnswerTimeoutMs,
@@ -1221,7 +1240,8 @@ function formatDirectConversationExcerpt(conversation) {
 async function fetchWithRetry(url, options, requestBudgetMs, context = {}) {
   let lastError = null;
   let lastResponse = null;
-  const deadline = Date.now() + requestBudgetMs;
+  // Request serialization consumes the original budget too.
+  const deadline = context.requestDeadline ?? Date.now() + requestBudgetMs;
   const maxAttempts = context.maxAttempts ?? PROVIDER_MAX_ATTEMPTS;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {

@@ -154,10 +154,62 @@ for (const outcome of ["primary", "backup", "invalid backup", "truncated backup"
         assert.equal(calls[backup ? 0 : 1].signal.aborted, true);
         assert.equal(calls[backup ? 1 : 0].signal.aborted, false);
         assert.deepEqual(deltas, ["Primary "]);
-        assert.equal(failures.length, outcome.endsWith(" backup") ? 1 : 0);
+        assert.equal(failures.length, outcome === "invalid backup" ? 1 : 0);
       }
     }
     assert.deepEqual(calls.map(call => call.at), outcome === "timeout" ? [0, 45000, 90000] : [0, 45000]);
+  });
+}
+
+for (const scenario of ["primary limited", "backup limited", "both limited", "second key", "slow setup"]) {
+  clockTest("overlap recovery: " + scenario, { tickMs: 1000, maxElapsedMs: 96000 }, async t => {
+    configure(t);
+    const start = Date.now(), calls = [], resets = [];
+    if (scenario === "slow setup") {
+      const stringify = JSON.stringify;
+      let delayed = false;
+      t.mock.method(JSON, "stringify", function(value, ...args) {
+        if (!delayed && value?.messages && value?.model) {
+          delayed = true;
+          t.mock.timers.tick(1000);
+        }
+        return stringify(value, ...args);
+      });
+    }
+    global.fetch = async (url, { signal }) => {
+      calls.push(Date.now() - start);
+      if (url.includes("googleapis")) return responseFrom(answerStream("gemini"));
+      const primary = url.includes("openrouter");
+      if (!primary && scenario === "primary limited") return new Response("", { status: 403 });
+      if (!primary && scenario === "second key" && calls.length === 2) {
+        await new Promise(resolve => setTimeout(resolve, 5000));
+        return new Response("", { status: 403 });
+      }
+      return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(encoder.encode(frame(chatChunk(primary ? "Primary " : "Backup "))));
+        signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+        if (scenario === "slow setup" || (!primary && scenario === "second key")) return;
+        setTimeout(() => {
+          const reason = scenario === "second key" ? "stop" : "length";
+          const text = primary && scenario === "backup limited" ? "" : "preserve the agreed project plan.";
+          if (text) controller.enqueue(encoder.encode(frame(chatChunk(text, reason)) + "data: [DONE]\n\n"));
+          controller.close();
+        }, primary ? 60000 : 1000);
+      }}), { headers: { "content-type": "text/event-stream" } });
+    };
+    const result = await createSummaryWithFallback({ conversation, profile: getSummaryProfile(conversation),
+      openrouterApiKey: "test", tokenharborApiKey: "test", geminiApiKey: "test",
+      tokenharborBackupApiKey: scenario === "second key" ? "other" : undefined,
+      requestContext: { onDelta() {}, onStart: () => resets.push(Date.now() - start) } });
+    if (scenario === "slow setup") {
+      assert.deepEqual(calls, [1000, 45000, 90000]);
+      return;
+    }
+    assert.equal(result.provider, scenario === "backup limited" || scenario === "both limited" ? "tokenharbor" : "openrouter");
+    if (scenario === "second key") assert.equal(result.tokenharborMs, 15000);
+    else assert.ok(result.qualityFlags.includes("token_limit"));
+    assert.deepEqual(resets, [0]);
+    assert.deepEqual(calls, scenario === "second key" ? [0, 45000, 50000] : [0, 45000]);
   });
 }
 
