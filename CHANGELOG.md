@@ -6,6 +6,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-16
 
+- **Launch all large-chat parts together.** A 3,903,674-character transfer peaked at three overlapping requests. The repository already allowed eight.
+  The extension now dispatches up to 16 parts together and the large endpoint admits 16 per warm instance. Ordinary capacity and rate limits stay unchanged.
+  Each part can race two providers, so provider quotas and connection limits still affect completion time. Tests cover dispatch, ordered merge, cancellation and capacity isolation.
+
 - **ChatGPT personal agents.** A populated `/dots/` thread could show “Chat is empty” because its transcript is unsupported. The orb and toolbar now explain that limitation before transfer. The Brave regression visits an agent route and returns to a regular ChatGPT chat.
 
 - **Gemini missed real messages mentioning welcome prompts.** While investigating #29 and #30, we reproduced a false empty chat on the page capture path.

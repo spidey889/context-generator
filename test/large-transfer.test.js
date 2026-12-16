@@ -46,7 +46,7 @@ test("large summaries wait for every bounded part and finalize in source order",
     } });
   assert.equal(result.partCount, 16);
   assert.equal(result.summary, "Complete handoff");
-  assert.equal(peak, 8);
+  assert.equal(peak, 16);
   assert.equal(calls.filter(call => call.large.phase === "final").length, 1);
   assert.equal(calls.filter(call => call.large.phase === "part").map(call => call.conversation).join(""), input);
   assert.deepEqual(progress.at(-1), { completed: 16, total: 16, phase: "final" });
@@ -55,7 +55,7 @@ test("large summaries wait for every bounded part and finalize in source order",
 test("a failed part cancels siblings and cannot finalize a partial handoff", async () => {
   const phases = [];
   let cancelled = 0;
-  await assert.rejects(large.summarize({ conversation: "x".repeat(2000000), transferId,
+  await assert.rejects(large.summarize({ conversation: "x".repeat(4000000), transferId,
     async post(payload, { signal }) {
       phases.push(payload.large.phase);
       if (payload.large.index === 0) throw Object.assign(new Error("failed part"), { code: "summary_failed" });
@@ -64,7 +64,7 @@ test("a failed part cancels siblings and cannot finalize a partial handoff", asy
         if (signal.aborted) { cancelled++; reject(signal.reason); }
       });
     } }), error => error.code === "summary_failed");
-  assert.ok(cancelled > 0);
+  assert.equal(cancelled, 15);
   assert.equal(phases.includes("final"), false);
 });
 
@@ -123,7 +123,7 @@ function backgroundFixture(fetchImpl, consent = () => true) {
       tabs: { sendMessage: async (tabId, message) => progress.push({ tabId, message }) } }
   };
   vm.createContext(sandbox); new vm.Script(code).runInContext(sandbox);
-  return { run: (conversation = "x".repeat(1000001)) => sandbox.summarizeLargeWithBackend(conversation, transferId, null, operation),
+  return { run: (conversation = "x".repeat(1000001), deadlineAt = null) => sandbox.summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation),
     queued, checkpoints, localDebug, proofs, progress, sandbox, operation };
 }
 
@@ -168,15 +168,23 @@ test("background uses only the separate endpoint and persists only a complete fi
 });
 
 test("large checkpoints persist each concurrent part and final result without response text", async () => {
+  const started = new Set();
+  let atFirstResponse;
   const state = backgroundFixture(async (_url, options) => {
     const payload = JSON.parse(options.body);
+    if (payload.large.phase === "part") {
+      started.add(payload.large.index);
+      await new Promise(resolve => setImmediate(resolve));
+      atFirstResponse ??= started.size;
+    }
     return { ok: true, status: 200, json: async () => ({ summary: "PRIVATE_SUMMARY", receipt: "PRIVATE_RECEIPT",
       timing: { provider: "openrouter", totalMs: 32100, openrouterMs: 32000, tokenharborMs: 32001,
         private: "PRIVATE_PROVIDER_BODY" } }) };
   });
-  await state.run();
+  await state.run("x".repeat(3903674));
+  assert.equal(atFirstResponse, 16, "Dispatch every part before receiving the first reply.");
   const records = state.checkpoints.at(-1).diagnostics.large_summary_requests;
-  assert.equal(records.length, 5);
+  assert.equal(records.length, 17);
   assert.ok(records.every(record => record.stage === "completed" && record.provider === "openrouter" && record.http_status === 200));
   assert.equal(records.at(-1).phase, "final");
   assert.ok(state.checkpoints.some(report => report.diagnostics.large_summary_requests.some(entry => entry.stage === "request")));
@@ -203,18 +211,22 @@ test("large Firefox transfers recheck consent for each part and the final reques
     const payload = JSON.parse(options.body);
     requests.push(payload);
     if (payload.large.phase === "part") {
-      granted = false;
+      if (granted) {
+        granted = false;
+        return interruptedBody();
+      }
       return { ok: true, json: async () => ({ summary: "part", receipt: `part-${payload.large.index}` }) };
     }
     return { ok: true, json: async () => ({ summary: "Complete large summary." }) };
   }, () => granted);
-  // Revoke after dispatch of the first eight, before the ninth part and merge.
+  // All initial parts may already have consent. Recheck before retry and merge.
   const result = await state.run("x".repeat(2200000));
   assert.equal(result.summary, "Complete large summary.");
-  assert.ok(requests.some(request => request.telemetry));
-  assert.equal(Object.hasOwn(requests.find(request => request.large.index === 8), "telemetry"), false);
+  assert.ok(requests[0].telemetry);
+  assert.equal(requests.at(-2).large.index, requests[0].large.index);
+  assert.equal(Object.hasOwn(requests.at(-2), "telemetry"), false);
   assert.equal(Object.hasOwn(requests.at(-1), "telemetry"), false);
-  assert.equal(requests.length, 10);
+  assert.equal(requests.length, 11);
 });
 
 test("large fetch failures retain safe dispatch evidence before local recovery and sibling cancellation", async () => {
@@ -430,8 +442,6 @@ clockTest(`large ${phase} stops immediately when the 429 wait cannot fit its dea
   let rejectedAt;
   const state = backgroundFixture(async (_url, options) => {
     const payload = JSON.parse(options.body); calls.push(payload.large);
-    // Two 80s part batches leave 50s in the part phase; a 90s final
-    // response leaves 40s overall. Neither can accommodate the 60s wait.
     await new Promise(resolve => setTimeout(resolve, payload.large.phase === "part" ? 80000 : 90000));
     if (payload.large.phase === phase && (phase === "final" || payload.large.index === 8)) {
       rejectedAt = Date.now();
@@ -439,7 +449,9 @@ clockTest(`large ${phase} stops immediately when the 429 wait cannot fit its dea
     }
     return new Response(JSON.stringify({ summary: "Part", receipt: `proof-${payload.large.index}` }));
   });
-  const run = state.run("x".repeat(2200000)); // Nine parts require two rounds even with eight workers.
+  // With 210s for summary, an 80s part leaves 50s before the merge reserve.
+  // A subsequent 90s merge leaves 40s. Neither can fit the 60s retry.
+  const run = state.run("x".repeat(2200000), Date.now() + 275000);
   if (phase === "part") assert.equal((await run).timing.backend.largeChat.rawParts, 1);
   else await assert.rejects(run, error => error.code === "rate_limited");
   assert.equal(calls.filter(call => call.phase === phase && (phase === "final" || call.index === 8)).length, 1);
