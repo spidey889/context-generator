@@ -45,8 +45,11 @@ async function run() {
       `--load-extension=${extension}`, "--remote-debugging-port=0", "--remote-allow-origins=*", "--no-first-run",
       "--no-default-browser-check", "--disable-background-networking", "--new-window", "about:blank"], { stdio: "ignore" });
     const port = await readDevToolsPort(profile);
-    const workerTarget = await waitFor(async () => (await getTargets(port)).find(t => t.type === "service_worker"), "notice worker");
+    const workerTarget = await waitFor(async () => (await getTargets(port)).find(t => t.type === "service_worker"
+      && t.url.startsWith("chrome-extension://") && t.url.endsWith("/background.js")), "notice worker");
     worker = await CdpSession.connect(workerTarget.webSocketDebuggerUrl); await worker.call("Runtime.enable");
+    // The debugger can connect before Brave exposes extension storage.
+    await waitFor(() => worker.evaluate('typeof globalThis.chrome?.storage?.local?.set === "function"'), "notice worker storage");
     await worker.evaluate(`chrome.storage.local.set({"context-generator-install-id-v1":${JSON.stringify(installId)}})`);
     const target = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page"), "notice page");
     page = await CdpSession.connect(target.webSocketDebuggerUrl); await page.call("Runtime.enable");
