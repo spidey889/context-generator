@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-11-02-notice-dismiss-v248";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-11-02-notice-dismiss-v249";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -134,11 +134,11 @@
   // Preserve ordinary routing through 2M; larger chats use the worker's bounded part requests.
   const MIN_BACKEND_CONVERSATION_CHARS = 10000;
   const MAX_BACKEND_CONVERSATION_CHARS = 2000000;
-  const MAX_TRANSFER_CONVERSATION_CHARS = 4000000;
+  const MAX_TRANSFER_CONVERSATION_CHARS = 8000000;
   // Claude, ChatGPT, Gemini and Grok need focus before composer hydration/verification.
   // Their source-side completion cue must finish before the background performs the focused paste.
   const FOCUSED_PASTE_DESTINATIONS = new Set(["claude", "chatgpt", "gemini", "grok"]);
-  const OVERSIZED_CONVERSATION_ERROR_MESSAGE = "This chat is too large to transfer. Our limit is 4,000,000 characters. Try a shorter chat.";
+  const OVERSIZED_CONVERSATION_ERROR_MESSAGE = `This chat is too large to transfer. Our limit is ${MAX_TRANSFER_CONVERSATION_CHARS.toLocaleString("en-US")} characters. Try a shorter chat.`;
   const CONVERSATION_SCRAPE_RETRY_TIMEOUT_MS = 1800;
   const CONVERSATION_SCRAPE_RETRY_INTERVAL_MS = 140;
   const SOURCE_SCROLL_STABLE_TIMEOUT_MS = 1800;
@@ -1515,7 +1515,7 @@
         if (trace && largeConversation) {
           const reason = getSafeTelemetryFailureReason(error, "summary");
           // A part's wire limit is a summarization failure, not a source-size
-          // rejection: this verified chat already passed the 4M admission cap.
+          // rejection: this verified chat already passed the 8M admission cap.
           trace.manualRecoveryReason = reason === "conversation_too_large" ? "summary_failed" : reason;
         }
       } finally {

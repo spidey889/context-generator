@@ -92,6 +92,7 @@ test("Claude unexpected serializer errors retain their step and class without pr
 
 test("Claude fresh DOM size check counts readable file text despite another incomplete file", async () => {
   const data = fixture();
+  data.chat_messages[2].content[1].text = "y".repeat(4000000);
   data.chat_messages[0].attachments = [
     { file_type: "txt", file_name: "", file_size: 100 },
     { file_type: "txt", file_name: "", file_size: 4000001, extracted_content: "x".repeat(4000001) }
@@ -99,7 +100,7 @@ test("Claude fresh DOM size check counts readable file text despite another inco
   const h = setup(data, { resources: [endpoint] });
   await assert.rejects(h.window.__capCaptureClaudeJson());
   const result = await h.window.__capMeasureClaudeJson();
-  assert.ok(result.characterCount > 4000000);
+  assert.ok(result.characterCount > 8000000);
   assert.deepEqual(Object.keys(result), ["characterCount", "messageTurnCount"]);
   await assert.rejects(h.window.__capCaptureClaudeJson(), error => error.captureFailureReason === "size_limit");
 });
@@ -553,14 +554,14 @@ test("Claude JSON capture still rejects missing parents and cyclic branches", as
   }
 });
 
-test("Claude JSON capture admits transcripts through 4,000,000 characters without clipping", async () => {
+test("Claude JSON capture admits transcripts through 8,000,000 characters without clipping", async () => {
   const baseline = setup(fixture(), { resources: [endpoint] });
   const overhead = (await baseline.window.__capCaptureClaudeJson()).text.length - "Selected answer".length;
-  for (const length of [350001, 1000000, 1000001, 4000000, 4000001]) {
+  for (const length of [350001, 1000000, 1000001, 4000000, 4000001, 8000000, 8000001]) {
     const data = fixture();
     data.chat_messages[2].content[1].text = "漢".repeat(length - overhead);
     const h = setup(data, { resources: [endpoint] });
-    if (length > 4000000) await assert.rejects(h.window.__capCaptureClaudeJson(), /4,000,000/);
+    if (length > 8000000) await assert.rejects(h.window.__capCaptureClaudeJson(), /8,000,000/);
     else assert.equal((await h.window.__capCaptureClaudeJson()).text.length, length);
   }
 });

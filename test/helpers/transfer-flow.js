@@ -11,7 +11,8 @@ function sliceBetween(startMarker, endMarker) {
   return source.slice(start, end);
 }
 const code = new vm.Script(
-  source.match(/  const OVERSIZED_CONVERSATION_ERROR_MESSAGE = .+;/)[0] + "\n"
+  source.match(/  const MAX_TRANSFER_CONVERSATION_CHARS = .+;/)[0] + "\n"
+  + source.match(/  const OVERSIZED_CONVERSATION_ERROR_MESSAGE = .+;/)[0] + "\n"
   + source.match(/  const SOURCE_JSON_RETRY_DELAY_MS = .+;/)[0] + "\n"
   + source.match(/  const DOM_CAPTURE_MIN_ALLOWANCE_MS = .+;/)[0] + "\n"
   + source.match(/  const DOM_CAPTURE_MAX_ALLOWANCE_MS = .+;/)[0] + "\n"
@@ -34,7 +35,7 @@ function loadTransferFlow(overrides) {
     remoteControlsReady: Promise.resolve(), refreshRemoteControls: async () => {},
     getNow: () => Date.now(), isNoConversationError: error => error?.message === "No conversation",
     isExtensionContextInvalidated: error => /extension context invalidated/i.test(error?.message || ""),
-    URL, AbortController, INLINE_PATHNAME_POLL_MS: 80, RUNNING_AUTO_RESET_MS: 360000, MAX_TRANSFER_CONVERSATION_CHARS: 4000000,
+    URL, AbortController, INLINE_PATHNAME_POLL_MS: 80, RUNNING_AUTO_RESET_MS: 360000,
     DESTINATION_SHEET_EXIT_MS: 0, NO_CONVERSATION_ERROR_MESSAGE: "No conversation",
     activeTransferTrace: null, activeCopyNotice: null, isRunning: false, runningResetTimer: null,
     pickerJsonCapture: null, pendingJsonCapture: Promise.resolve(), instanceActive: true,

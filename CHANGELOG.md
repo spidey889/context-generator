@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-17
 
+- **Transfer up to 8M captured characters (#85).** Keep existing routes through 4M. Above that, split into parts of up to 2M, verify every receipt in order and send one merged handoff. Byte-heavy text may need smaller parts. If the transfer cannot fit or a part fails after retries, offer the full transcript for manual copy rather than pasting a partial result.
+
 - **Recover a stalled Brave launch in CI.** On #74 the 4M fixture timed out before DevTools was ready, with no transfer requests or reports.
   The identical commit passed on rerun. The reason Brave failed to publish its port remains unknown.
   The shared launcher now stops a stalled process, confirms exit and tries once more with a separate profile so a late port file cannot be reused.

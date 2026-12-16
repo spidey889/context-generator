@@ -439,7 +439,7 @@
   const clock = () => Date.now();
   // The complete transcript may be summarized in bounded pieces later. Keep
   // capture capacity separate from request-body and native file-download caps.
-  const transcriptCharLimit = 4000000, transcriptByteLimit = 16000000;
+  const transcriptCharLimit = 8000000, transcriptByteLimit = 32000000;
   function create(initial = {}, onProgress) {
     const started = clock();
     const data = { outcome: "succeeded", mode: "fresh", history_request_sent: false, history_response_read: false, history_parsed: false, history_checked: false };

@@ -1988,7 +1988,8 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
             if (responseFailures.length) diagnostics.summary_response_failures = responseFailures.map(record => ({ ...record }));
             error.diagnostics = globalThis.CapTransferDiagnostics?.validate(diagnostics) || null;
             // Never substitute raw text for cancellation, access denial or invalid receipts.
-            if (payload.large.phase === "part" && (transientFailure || interruptedBody))
+            if (payload.large.phase === "part" && (transientFailure || interruptedBody
+                || (error.contextLengthExceeded && payload.large.totalChars > 4000000)))
               return { partError: error };
             failureRecorded = true;
             throw error;
@@ -2282,6 +2283,8 @@ function createSummaryBackendPayloadError(payload, status) {
   error.code = code;
   error.summaryServiceFailure = true;
   error.status = Number(status) || 500;
+  if (error.status === 413 && code === "summary_failed" && payload?.contextLengthExceeded === true)
+    error.contextLengthExceeded = true;
   return error;
 }
 

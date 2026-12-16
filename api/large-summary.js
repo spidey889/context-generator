@@ -142,7 +142,9 @@ async function handler(req, res) {
   // Multiple full part summaries can need more space than a single answer.
   // Keep the same word target and reject truncated streams even with this headroom.
   if (!part) profile.maxTokens = 16000;
-  if (conversation.length > 1000000 || Buffer.byteLength(conversation, "utf8") > protocol.MAX_WIRE_BYTES
+  // Part length was checked against the source-specific ceiling in the
+  // protocol. Keep the separate merge bound and both wire checks intact.
+  if ((!part && conversation.length > 1000000) || Buffer.byteLength(conversation, "utf8") > protocol.MAX_WIRE_BYTES
     || routes.some(route => providerBodyBytes(conversation, profile, route.provider, route.model) > 3800000))
     return res.status(413).json({ code: "request_too_large", error: "Conversation part needs a smaller encoded size" });
   const releaseSlot = acquireRequestSlot({ large: true });
@@ -221,6 +223,14 @@ async function handler(req, res) {
       // A forbidden peer cannot rescue a quota failure on a two-second retry.
       // Keep fast recovery when any peer had a transient failure instead.
       const errors = error.errors || [];
+      // Byte-safe text can still exceed both models' token windows. Only
+      // suggest repartitioning when every attempted route explicitly agrees.
+      if (part && validation.large.totalChars > 4000000 && errors.length === routes.length
+          && errors.length === modelsTried.length && errors.every(e => e?.upstream_message === "Context length exceeded."
+            && [null, 400, 413, 422].includes(e.providerStatus))) {
+        return channel.send(413, { code: "summary_failed", contextLengthExceeded: true,
+          error: "Conversation part exceeds model context", providerFailures });
+      }
       if (errors.length && errors.every(e => [401, 402, 403, 429].includes(e?.providerStatus))) {
         const waits = routes.flatMap((route, i) => route.provider.id === "openrouter" && errors[i].providerStatus === 429
           ? [errors[i].retry_after_ms ?? 60000] : []);

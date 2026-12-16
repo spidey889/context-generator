@@ -739,9 +739,11 @@ function networkSmokeFixture(platform) {
   // Append only after updating the selected reply in the snapshot scenario.
   fixture.data.data.biz_data.chat_messages.push({ message_id: 9999, parent_id: 1, role: "ASSISTANT",
     fragments: [{ type: "RESPONSE", content: "UNUSED_BRANCH_SENTINEL" + "x".repeat(13000000) }] });
+  // Only the combined chat and eligible file exceed 8M. Keep each file
+  // within the independent 4.1 MB download limit; DOM omits its contents.
+  if (DEEPSEEK_TRANSCRIPT_OVERSIZE_SMOKE || DEEPSEEK_DOM_SIZE_SMOKE)
+    fixture.data.data.biz_data.chat_messages[1].fragments[0].content = "y".repeat(4000000);
   if (DEEPSEEK_TRANSCRIPT_OVERSIZE_SMOKE) {
-    // A supported text file passes the unchanged 4.1 MB download limit,
-    // then exceeds the 4M-character transcript cap. DOM omits this file.
     const text = "x".repeat(3999998);
     fixture.files[fixture.file.id] = text;
     fixture.file.file_size = Buffer.byteLength(text);
@@ -3875,7 +3877,7 @@ async function run() {
         notice: Boolean(document.getElementById("context-generator-capture-notice")),
         error: document.getElementById("context-generator-error-text").textContent
       })`);
-      assert.match(result.error, /4,000,000/);
+      assert.match(result.error, /8,000,000/);
       assert.ok(state.jsonRequests - jsonRequestsBeforeTransfer >= 3, "Capture, retry and independent DOM count must each fetch fresh history.");
       assert.equal(state.summaryRequests.length, 0, "Oversized DOM recovery must stop before summary or paste.");
       const terminal = await waitFor(() => state.telemetryRequests.find(payload => payload.status === "failed"), "the DOM size-limit telemetry");
@@ -3926,7 +3928,7 @@ async function run() {
         assert.equal(terminal.diagnostics.json_attempts[0].http_status, 403);
       }
       if (SIZE_CAPTURE_SMOKE) {
-        assert.match(failedCapture.error, DEEPSEEK_TRANSCRIPT_OVERSIZE_SMOKE ? /too large.*limit is 4,000,000 characters/ : /too large.*limit is [\d,]+ bytes/);
+        assert.match(failedCapture.error, DEEPSEEK_TRANSCRIPT_OVERSIZE_SMOKE ? /too large.*limit is 8,000,000 characters/ : /too large.*limit is [\d,]+ bytes/);
         const terminal = await waitFor(() => state.telemetryRequests.find(payload => payload.status === "failed"), "the terminal size rejection");
         assert.equal(terminal.last_stage, "capture_started", "Size rejection must stop before summary or paste.");
         assert.equal(terminal.failure_reason, "conversation_too_large");
@@ -3935,7 +3937,7 @@ async function run() {
         assert.ok(!failedCapture.error.includes(observedSize.toLocaleString("en-US")), "The user's measured size stays in diagnostics, outside the error message.");
         if (DEEPSEEK_TRANSCRIPT_OVERSIZE_SMOKE) {
           assert.equal(terminal.diagnostics.json_attempts[0].failure_check, "transcript_char_limit");
-          assert.ok(terminal.diagnostics.json_attempts[0].failure_value > 4000000);
+          assert.ok(terminal.diagnostics.json_attempts[0].failure_value > 8000000);
         }
       }
       if (TELEMETRY_DATABASE_SMOKE) {
