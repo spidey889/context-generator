@@ -58,6 +58,7 @@ jobs:
           OPENCODE_CONFIG_CONTENT: >-
             {"permission":{"*":"deny","read":"allow","glob":"allow","grep":"allow","external_directory":"deny"}}
           MODEL: opencode/deepseek-v4.1-flash-free
+          VARIANT: max
           USE_GITHUB_TOKEN: "true"
           SHARE: "false"
           PROMPT: |
