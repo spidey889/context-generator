@@ -1,6 +1,12 @@
 name: OpenCode findings to issues
 
 on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Replay all reviews for this pull request
+        required: true
+        type: number
   workflow_run:
     workflows: ["OpenCode PR review"]
     types: [completed]
@@ -18,9 +24,10 @@ concurrency:
 jobs:
   issues:
     if: >-
-      github.event.workflow_run.event == 'pull_request' &&
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+      (github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
-      (github.event.workflow_run.pull_requests[0] != null || startsWith(github.event.workflow_run.display_title, 'OpenCode PR review #'))
+      (github.event.workflow_run.pull_requests[0] != null || startsWith(github.event.workflow_run.display_title, 'OpenCode PR review #')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -35,6 +42,7 @@ jobs:
       - name: Open issues for findings
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          REVIEW_RUN_ID: ${{ github.event.workflow_run.id }}
           REVIEW_RUN_NAME: ${{ github.event.workflow_run.display_title }}
-          PR_NUMBER: ${{ github.event.workflow_run.pull_requests[0].number }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.workflow_run.pull_requests[0].number }}
         run: node scripts/open-review-issues.js opencode
