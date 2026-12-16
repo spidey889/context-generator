@@ -2539,7 +2539,7 @@ test("latest-run storage keeps normal text exact and replaces oversized receipts
       return Promise.resolve();
     } });
     const trace = hooks.createTransferTrace("claude", "test");
-    const text = mode === "normal" ? "Exact text \r\n <tags>  " : "漢".repeat(4000000);
+    const text = mode === "normal" ? "Exact text \r\n <tags>  " : "漢".repeat(8000000);
     hooks.markCaptureDone(trace, text);
     await hooks.persistLatestTransferStats(trace, 25);
     assert.equal(stored.transferId, trace.id, mode);
@@ -3060,13 +3060,13 @@ test("direct and AI ranges use exact captured character boundaries on every plat
     }
     assert.equal(summaryRequests, 6, `${hostname}: both inclusive AI boundaries and untrimmed length use the backend`);
     const requestsBeforeRejectedTransfers = runtimeRequests;
-    for (const length of [2000001, 4000000]) {
+    for (const length of [2000001, 8000000]) {
       assert.equal(await hooks.summarizeWithBackend("x".repeat(length)), "AI must never replace this tiny transcript.");
     }
     const requestsBeforeOversize = runtimeRequests;
-    await assert.rejects(hooks.summarizeWithBackend("x".repeat(4000001)), error => {
+    await assert.rejects(hooks.summarizeWithBackend("x".repeat(8000001)), error => {
       assert.equal(error.code, "conversation_too_large");
-      assert.match(error.message, /limit is 4,000,000 characters/);
+      assert.match(error.message, /limit is 8,000,000 characters/);
       return true;
     });
     await assert.rejects(hooks.summarizeWithBackend("tiny", { deadlineAt: Date.now() - 1 }), /Transfer timed out/);
@@ -3098,7 +3098,7 @@ test("large summary transport keeps the exact flat source without duplicating st
 
 test("large summary errors and worker local carries preserve every captured character", async () => {
   const prefix = " \r\nUser: Exact start\r\n", suffix = "\r\n  Assistant: Exact end \r\n ";
-  const transcript = prefix + "x".repeat(4000000 - prefix.length - suffix.length) + suffix;
+  const transcript = prefix + "x".repeat(8000000 - prefix.length - suffix.length) + suffix;
   for (const outcome of ["offline", "request_too_large", "extension_reloaded", "worker-local"]) {
     const hooks = loadPlatformContent([], "chatgpt.com", { runtimeSendMessage: async message => {
       if (message.type !== "SUMMARIZE_WITH_BACKEND") return { ok: true };

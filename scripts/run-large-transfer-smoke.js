@@ -1,4 +1,4 @@
-// Installed Brave + native 4M capture + real part/receipt endpoint. Only the
+// Installed Brave + native 4M/8M capture + real part/receipt endpoint. Only the
 // upstream model is synthetic; credentials, telemetry and profile stay local.
 process.env.CAP_CONTEXT_JSON_SMOKE = "deepseek";
 const assert = require("node:assert/strict");
@@ -23,7 +23,8 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
   const fixture = fixtures("deepseek", "smoke", 1);
   const prefix = "DeepSeek conversation:\n\nUser: ", tail = "\n\nAssistant: Keep the complete conversation and test recovery.  \r\n";
   const pattern = "  Decision: preserve source text and Unicode 世界 🕷️.\r\n";
-  const transcriptChars = mixed ? 2000000 : lateTimeoutSmoke ? 3006871 : 4000000;
+  // Exercise 8M success and recovery while keeping interrupted retries at the old boundary.
+  const transcriptChars = mixed ? 2000000 : lateTimeoutSmoke ? 3006871 : interruptedPhase || failTransport ? 4000000 : 8000000;
   const size = transcriptChars - prefix.length - tail.length;
   const text = (pattern.repeat(Math.ceil(size / pattern.length))).slice(0, size - 3) + " \r\n";
   const transcript = prefix + text + tail;
@@ -148,13 +149,13 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
       "--new-window", url]);
     child = started.child;
     const port = started.port;
-    const target = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page" && t.url === url), "4M source tab");
+    const target = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page" && t.url === url), "large source tab");
     source = await CdpSession.connect(target.webSocketDebuggerUrl); await source.call("Runtime.enable");
     await source.call("Page.bringToFront");
-    const context = await waitFor(() => source.getExtensionContextId(), "4M source extension");
+    const context = await waitFor(() => source.getExtensionContextId(), "large source extension");
     await waitFor(() => source.evaluate('typeof window.__capSmokeStartDomTransfer === "function"', context), "transfer helper");
     await source.evaluate("window.__capSmokeStartDomTransfer()", context);
-    const terminal = await waitFor(() => reports.find(r => ["failed", "succeeded"].includes(r.status)), "4M terminal report", slowProviderMs ? 320000 : 60000);
+    const terminal = await waitFor(() => reports.find(r => ["failed", "succeeded"].includes(r.status)), "large terminal report", slowProviderMs ? 320000 : 60000);
     assert.equal(terminal.status, failPart ? "failed" : "succeeded", `Unexpected transfer outcome: ${terminal.failure_reason}`);
     assert.equal(terminal.character_count, transcript.length);
     assert.ok(requests.length >= 1);
@@ -188,7 +189,7 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
         value: { writeText(text) { window.__largeCopied = text; return Promise.resolve(); } } });
         document.getElementById('context-generator-fallback-copy').click(); return window.__largeCopied; })()`, context);
       assert.equal(copied, recovery);
-      if (destination) assert.equal(await destination.evaluate("document.getElementById('prompt-textarea').value"), "", "Never auto-paste the full 4M fallback.");
+      if (destination) assert.equal(await destination.evaluate("document.getElementById('prompt-textarea').value"), "", "Never auto-paste the full fallback.");
     } else if (mixed) {
       assert.equal(finals.length, 0);
       assert.equal(terminal.diagnostics.summary_mode, "local_fallback");
@@ -205,6 +206,8 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
       const partRequests = requests.filter(r => r.large.phase === "part");
       const parts = [...new Map(partRequests.map(r => [r.large.index, r])).values()].sort((a, b) => a.large.index - b.large.index);
       assert.equal(parts.length, finals[0].large.total);
+      if (transcriptChars === 8000000)
+        assert.deepEqual(parts.map(part => part.conversation.length), [2000000, 2000000, 2000000, 2000000]);
       assert.equal(partRequests.length, parts.length + (interruptedPhase === "part" ? 1 : 0));
       assert.equal(parts.map(r => r.conversation).join(""), transcript, "All source text must appear once, in order.");
       let offset = 0; for (const part of parts) { assert.equal(part.large.offset, offset); offset += part.conversation.length; }

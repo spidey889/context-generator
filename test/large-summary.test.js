@@ -74,6 +74,63 @@ test("large summary rejects malformed envelopes, private extras, excess parts an
   assert.equal(protocol.validateRequest(request(finalBody([]))).ok, false);
 });
 
+test("the new 2M part ceiling applies only to transfers above 4M and respects both wire limits", async t => {
+  let calls = 0;
+  setup(t, async () => { calls++; throw new Error("Should never run"); });
+  const large = { ...metadata, total: 4, totalChars: 8000000 };
+  const valid = { conversation: "a".repeat(2000000), large };
+  assert.equal(protocol.validateRequest(request(valid)).ok, true);
+  for (const body of [
+    { ...valid, large: { ...large, totalChars: 8000001 } },
+    { ...valid, large: { ...large, total: 8, totalChars: 4000000 } },
+    { ...valid, large: { ...large, total: 3 } },
+    { ...valid, conversation: "a".repeat(2000001) },
+    { ...valid, conversation: "漢".repeat(2000000) }
+  ]) assert.equal(protocol.validateRequest(request(body)).ok, false);
+  const res = response();
+  await handler(request({ conversation: "\\".repeat(1000000), large: { ...large, total: 8 } }), res);
+  assert.equal(res.statusCode, 413);
+  assert.equal(res.body.code, "request_too_large");
+  assert.equal(calls, 0);
+});
+
+test("8M source reaches the provider in four intact parts and one ordered, signed merge", async t => {
+  const { summarize } = require("../extension/large-transfer");
+  const chunks = Array.from("ABCD", label => (label + ": preserve this decision.\r\n").padEnd(2000000, label));
+  const source = chunks.join("");
+  const context = { ...telemetry, character_count: source.length };
+  const calls = [], stages = [];
+  setup(t, async (_url, options) => {
+    const { messages, max_tokens } = JSON.parse(options.body);
+    const text = JSON.parse(messages[1].content).conversation;
+    const isPart = text.length === 2000000;
+    calls.push({ text, max_tokens });
+    if (isPart && text.startsWith("A")) await new Promise(resolve => setImmediate(resolve));
+    const content = usefulSummary + (isPart ? " Marker " + text[0] + "." : " Final.");
+    return new Response(JSON.stringify({ choices: [{ message: { content }, finish_reason: "stop" }] }));
+  });
+  const result = await summarize({ conversation: source, transferId, async post(payload) {
+    const res = response();
+    stages.push(payload.large.phase);
+    await handler(request({ ...payload, telemetry: context }), res);
+    assert.equal(res.statusCode, 200);
+    if (payload.large.phase === "part") {
+      assert.ok(res.body.receipt);
+      assert.equal(res.body.summaryProofV3, undefined);
+    }
+    return res.body;
+  } });
+  assert.deepEqual(stages, ["part", "part", "part", "part", "final"]);
+  assert.equal(calls.length, 5);
+  assert.deepEqual(calls.slice(0, 4).map(call => call.text), chunks);
+  assert.match(calls[4].text, /Marker A\.[\s\S]*Marker B\.[\s\S]*Marker C\.[\s\S]*Marker D\./);
+  assert.equal(calls[4].max_tokens, 16000);
+  assert.match(result.summary, /Final\./);
+  const { verifySummaryReceipt } = await import("../supabase/functions/_shared/summary-proof.mjs");
+  assert.deepEqual(await verifySummaryReceipt({ ...context, summary_proof: result.summaryProofV3,
+    summary_confirmed_at: result.summaryConfirmedAt, model: result.summaryModel }, secret), { model: result.summaryModel });
+});
+
 test("part receipts reject forgery, changed summaries, reordered, gapped, missing, expired or other identities", () => {
   const now = Date.now(), body = finalBody(signedParts(now));
   assert.equal(protocol.verifyParts(body, secret, now), true);

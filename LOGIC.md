@@ -126,7 +126,7 @@ During eligible DOM recovery, a fresh native measurement runs alongside scrollin
 | --- | ---: | --- |
 | Native history response | 32,000,000 bytes | Includes metadata and unselected branches |
 | Supported text file | 4,100,000 bytes | Eligibility and decoding are separate checks |
-| Verified transcript | 4,000,000 JS string units and 16,000,000 UTF-8 bytes | Includes role labels and captured file text |
+| Verified transcript | 8,000,000 JS string units and 32,000,000 UTF-8 bytes | Includes role labels and captured file text |
 | Ordinary API | 2,000,000 units, 4,000,000 text bytes, 4,400,000 request bytes | JSON escaping and metadata add bytes |
 | Large API | 3,000,000 request bytes per call | The provider wraps the content again |
 
@@ -156,7 +156,8 @@ Route on the untrimmed captured JavaScript `String.length` before JSON escaping.
 | 10,000–350,000 | `/api/summarize` · ordinary provider chain | Eligible failures retain the verified transcript for delivery |
 | 350,001–2,000,000 | Same endpoint · primary OpenRouter model then one available TokenHarbor key | Same ordinary recovery |
 | 2,000,001–4,000,000 | `/api/large-summary` · parallel parts | Mixed carry or manual copy as described below |
-| Above 4,000,000 | Reject at capture | Never truncate to fit |
+| 4,000,001–8,000,000 | `/api/large-summary` · parallel parts up to 2M each | Full manual copy if any part or the merge fails |
+| Above 8,000,000 | Reject at capture | Never truncate to fit |
 
 For chats above 1M through 2M, the worker uses parts if the transcript exceeds 4,000,000 UTF-8 bytes or the serialized request exceeds 4,400,000 bytes. The server still accepts multipart requests above 1M from older extensions. OpenRouter reasoning stays disabled.
 
@@ -194,13 +195,15 @@ With both gateways and all three funded routes available, the funded routes get 
 
 [Partition and assemble](extension/large-transfer.js) · [Worker retries](extension/background.js) · [Provider race](api/large-summary.js) · [Receipts](api/large-summary-protocol.js)
 
-- Split at up to 500,000 units. Reduce for wire size, preserve surrogate pairs and CRLF, and share a tail of 8,000 units or less across the final two parts. Dispatch all parts together (up to 16). Each warm backend instance has 16 large-request slots separate from eight ordinary slots. Browser connections and provider quotas can still queue work. Results retain source order. The worker reserves time for final assembly and delivery.
+- Keep 500,000-unit parts through 4M. Above 4M target 2,000,000 units per part: four parallel requests at 8M, then one final merge. Preserve surrogate pairs and CRLF and share tails of 8,000 units or less across two parts. Safe boundaries or encoded size can require extra parts.
+- Leave room for metadata and prompts: target at most 2.7 MB of JSON and 3.5 MB after wrapping, below the 3 MB endpoint and 3.8 MB provider request ceilings. These are byte limits, not token counts. Dense inputs can still exhaust a model's context or time budget. Never truncate to fit.
+- Dispatch only after the whole transcript fits in at most 16 parts. Each warm backend instance has 16 large-request slots separate from eight ordinary slots. Browser connections and provider quotas can still queue work. Results retain source order. The worker reserves time for final assembly and delivery.
 - Each part and final merge runs OpenRouter and TokenHarbor **concurrently** under one 75-second server deadline. The first valid answer wins. Cancellation of the losing request is expected. Provider durations overlap.
 - TokenHarbor **429** can rotate once to a distinct backup within that deadline. Warm instances respect cooldowns. **403** ends that route without rotation. A peer can still succeed. If quota is the only recoverable failure, the worker honors the returned wait within its deadline.
 - Inspect the final stream result even after HTTP 200. Match `large_summary_requests` and `provider_failures` by phase and zero-based index. A quick 403 and a later timeout can belong to the same part. A missing provider error cannot identify the timeout cause.
 - All parts succeeded → verify the ordered receipt chain and request a final summary. Only the final merge can authenticate the combined AI result. The merge gets 16,000 output tokens regardless of how short the intermediate summaries are. Parts keep their usual profiles. A token-limited answer cannot win either phase.
-- Eligible transient failures after retries → keep original text for at most one quarter of parts, label each section and assemble locally. For 15 parts, three failures qualify and four exceed the limit. No final merge or combined proof for this path.
-- Too many failures or an unusable final result → offer the full verified transcript for manual copy. Never substitute a missing receipt, access denial or cancellation with an invented successful part.
+- Through 4M only, eligible transient failures after retries → keep original text for at most one quarter of parts, label each section and assemble locally. For 15 parts, three failures qualify and four exceed the limit. No final merge or combined proof for this path.
+- Above 4M, never auto-paste a mix containing a failed 2M part. Any exhausted part in that range, too many failures on the shorter path, too many parts or an unusable final result → offer the full verified transcript for manual copy. Never substitute a missing receipt, access denial or cancellation with an invented successful part.
 
 #### A large request has three deadlines
 
@@ -212,7 +215,7 @@ With both gateways and all three funded routes available, the funded routes get 
 
 `summarizeLargeWithBackend` records a part as failed after its retry opportunity. Distinguish `failed` from `cancelled` siblings. The first failure can abort others. A part with 50 s left can hit the worker deadline before a fresh 75 s provider race finishes.
 
-[verifyParts](api/large-summary-protocol.js) checks the signed identity, ordered indexes, offsets, lengths, summary hashes and receipt lifetime (10 minutes). Coverage must start at zero and end exactly at `totalChars`. Never trim parts independently or splice receipts from different attempts. The client normally partitions at 500k, below the protocol's 750k per-part ceiling. The smaller limit protects provider capacity and the extra encoding layer.
+[verifyParts](api/large-summary-protocol.js) checks the signed identity, ordered indexes, offsets, lengths, summary hashes and receipt lifetime (10 minutes). Coverage must start at zero and end exactly at `totalChars`. Never trim parts independently or splice receipts from different attempts. The API checks the same per-part ceiling on admission and verification: 750k for transcripts through 4M, 2M above that. Deploy the compatible API before releasing the new extension; older clients retain their existing part sizes.
 
 ### Prompt and output policy
 

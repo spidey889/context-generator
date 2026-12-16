@@ -10,7 +10,7 @@
   const isPlainTextPaste = file => file?.is_big_paste === true && typeof file.mime_type === "string"
     && file.mime_type.split(";", 1)[0].trim().toLowerCase() === "text/plain";
   // ChatGPT's native endpoint returns every branch. This is a transport safety
-  // ceiling, not the selected transcript's 4M-character / 16 MB content limit.
+  // ceiling, not the selected transcript's 8M-character / 32 MB content limit.
   const maxCaptureBytes = 32000000;
   // Shared across unique pasted files; the larger transcript cap does not raise
   // this pool or the 32 MB native download allowance.

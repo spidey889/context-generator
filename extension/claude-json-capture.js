@@ -207,8 +207,8 @@
     if (!hasText) throw captureError("Claude JSON capture found no usable user or assistant text after skipping tools, files, images, and artifacts.", "incomplete", undefined, undefined, undefined, "no_usable_text");
     const text = `Claude conversation:\n\n${turns.map(turn => `${turn.role === "user" ? "User" : "Assistant"}: ${turn.text}`).join("\n\n")}`;
     metrics?.set({ selected_turns: turns.length });
-    if (metrics ? !metrics.transcript(text) : text.length > 4000000 || new TextEncoder().encode(text).length > 16000000) {
-      throw captureError("Conversation exceeds the supported 4,000,000 character / 16 MB limit.", "size_limit", "size_limit");
+    if (metrics ? !metrics.transcript(text) : text.length > 8000000 || new TextEncoder().encode(text).length > 32000000) {
+      throw captureError("Conversation exceeds the supported 8,000,000 character / 32 MB limit.", "size_limit", "size_limit");
     }
     return { text, messages: turns, messageTurnCount: turns.length, excludedContentTypes: [...excludedContentTypes].sort(),
       ...(skippedFiles.size ? { skippedFiles: [...skippedFiles.values()] } : {}) };

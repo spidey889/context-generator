@@ -142,7 +142,9 @@ async function handler(req, res) {
   // Multiple full part summaries can need more space than a single answer.
   // Keep the same word target and reject truncated streams even with this headroom.
   if (!part) profile.maxTokens = 16000;
-  if (conversation.length > 1000000 || Buffer.byteLength(conversation, "utf8") > protocol.MAX_WIRE_BYTES
+  // Part length was checked against the source-specific ceiling in the
+  // protocol. Keep the separate merge bound and both wire checks intact.
+  if ((!part && conversation.length > 1000000) || Buffer.byteLength(conversation, "utf8") > protocol.MAX_WIRE_BYTES
     || routes.some(route => providerBodyBytes(conversation, profile, route.provider, route.model) > 3800000))
     return res.status(413).json({ code: "request_too_large", error: "Conversation part needs a smaller encoded size" });
   const releaseSlot = acquireRequestSlot({ large: true });

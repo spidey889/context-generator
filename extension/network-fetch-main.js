@@ -3,7 +3,7 @@
   if (!platform || !globalThis.__capNetworkJsonData) return;
   // Advance readiness version with adapter/contract changes: old MAIN closures
   // can survive extension reloads and must be replaced before a new capture.
-  const version = platform === "deepseek" ? 38 : platform === "grok" ? 24 : 21, channel = "cap-context-network-json-v1";
+  const version = platform === "deepseek" ? 39 : platform === "grok" ? 25 : 22, channel = "cap-context-network-json-v1";
   // Keep the bridge's reply timeout two seconds beyond this download budget.
   const captureTimeoutMs = platform === "deepseek" ? 60000 : 25000;
   // Bound the whole download, including unused branches, separately from text.
@@ -415,7 +415,7 @@
           measureDeepseek();
           // The fresh history alone can already prove excess. Otherwise fetch
           // text files too; their contents may be what pushes it over the cap.
-          if (reply.characterCount > 4000000) return;
+          if (reply.characterCount > 8000000) return;
         }
         const uploads = new Map();
         let uploadBytes = 0;
@@ -483,7 +483,7 @@
               if (!measureOnly) completeFile(file);
               if (measureOnly) {
                 measureDeepseek();
-                if (reply.characterCount > 4000000) { controller.abort("size_limit"); return; }
+                if (reply.characterCount > 8000000) { controller.abort("size_limit"); return; }
               }
             } catch (error) {
               if (!measureOnly && error.captureFailureReason === "size_limit") throw error;

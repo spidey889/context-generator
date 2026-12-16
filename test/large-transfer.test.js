@@ -23,8 +23,42 @@ test("large partitions cover exact Unicode/CRLF input once and stay below both J
       assert.doesNotMatch(part.conversation, /^[\uDC00-\uDFFF]/);
     }
   }
-  for (const input of ["x".repeat(1000000), "x".repeat(4000001)])
+  for (const input of ["x".repeat(1000000), "x".repeat(8000001)])
     assert.throws(() => large.split(input), error => error.code === "conversation_too_large");
+});
+
+test("above 4M, only the new path uses 2M parts, preserving boundaries and both wire budgets", () => {
+  for (const [length, count] of [[4000000, 8], [4000001, 3], [6000000, 3], [6000001, 4], [7999999, 4], [8000000, 4]]) {
+    const input = "a".repeat(length - 1) + " ";
+    const parts = large.split(input);
+    assert.equal(parts.length, count);
+    assert.ok(parts.every(p => p.conversation.length <= 2000000 && p.conversation.trim().length > 8000));
+    assert.equal(parts.map(p => p.conversation).join(""), input);
+  }
+  for (const input of ["a".repeat(1999999) + "🌍" + "b".repeat(1999997) + "\r\n" + "c".repeat(4000000),
+    "漢".repeat(8000000), "\\".repeat(8000000)]) {
+    const parts = large.split(input);
+    assert.ok(parts.length > 4 && parts.length <= 16);
+    assert.equal(parts.map(p => p.conversation).join(""), input);
+    let offset = 0;
+    for (const part of parts) {
+      assert.equal(part.offset, offset);
+      offset += part.conversation.length;
+      assert.ok(part.conversation.length <= 2000000);
+      assert.doesNotMatch(part.conversation, /[\uD800-\uDBFF\r]$/);
+      assert.doesNotMatch(part.conversation, /^[\uDC00-\uDFFF\n]/);
+      const payload = JSON.stringify({ conversation: part.conversation });
+      assert.ok(Buffer.byteLength(payload) <= 2700000);
+      assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= 3500000);
+    }
+  }
+});
+
+test("an 8M source requiring over sixteen wire-safe parts stops before dispatch", async () => {
+  let requests = 0;
+  await assert.rejects(large.summarize({ conversation: "\0".repeat(8000000), transferId,
+    async post() { requests++; } }), error => error.code === "request_too_large");
+  assert.equal(requests, 0);
 });
 
 test("a tiny trailing fragment shares the last two parts without losing whitespace", () => {
@@ -515,6 +549,21 @@ for (const total of [7, 8]) clockTest(`two exhausted parts out of ${total} respe
   }
   assert.equal(state.proofs.size, 0);
   assert.doesNotMatch(JSON.stringify(state.checkpoints), /原文|Summary |proof-/);
+});
+
+clockTest("an exhausted 8M part cannot produce a mixed paste, merge or proof", { tickMs: 100 }, async () => {
+  const indices = [];
+  const state = backgroundFixture(async (_url, options) => {
+    const { large, telemetry } = JSON.parse(options.body);
+    assert.equal(telemetry.character_count, 8000000);
+    indices.push(large.index);
+    if (large.index === 2) return new Response(JSON.stringify({ code: "summary_failed" }), { status: 502 });
+    return new Response(JSON.stringify({ summary: "Accepted part", receipt: "proof" }));
+  });
+  await assert.rejects(state.run("x".repeat(8000000)), error => error.code === "summary_failed");
+  assert.deepEqual(indices.sort(), [0, 1, 2, 2, 3]);
+  assert.equal(state.proofs.size, 0);
+  assert.equal(state.queued.length, 0);
 });
 
 test("a permanent large request rejection is not retried", async () => {

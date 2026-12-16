@@ -3,7 +3,9 @@ const { validateTelemetryPayload } = require("./telemetry-validation");
 const { getHeader, invalid, parseBoundedJsonBody } = require("./request-validation");
 
 const MAX_WIRE_BYTES = 3000000;
-const MAX_PART_CHARS = 750000;
+const MAX_PART_CHARS = 2000000;
+// Keep the old per-request admission and receipt rules through 4M.
+const maxPartChars = totalChars => totalChars > 4000000 ? MAX_PART_CHARS : 750000;
 const MAX_SUMMARY_CHARS = 60000;
 const RECEIPT_TTL_MS = 10 * 60 * 1000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -31,7 +33,8 @@ function validateRequest(req) {
     || !ownKeys(large, part ? ["version", "phase", "transferId", "index", "total", "totalChars", "offset"]
       : ["version", "phase", "transferId", "total", "totalChars"])
     || large.version !== 1 || !["part", "final"].includes(large.phase) || !UUID.test(large.transferId)
-    || !integer(large.total, 2, 16) || !integer(large.totalChars, 1000001, 4000000)) {
+    || !integer(large.total, 2, 16) || !integer(large.totalChars, 1000001, 8000000)
+    || (large.totalChars > 4000000 && large.totalChars > large.total * MAX_PART_CHARS)) {
     return invalid(400, "invalid_schema", "Invalid large summary request");
   }
   let telemetry;
@@ -45,7 +48,7 @@ function validateRequest(req) {
   }
   if (part) {
     if (typeof body.conversation !== "string" || !body.conversation.trim()
-      || body.conversation.length > MAX_PART_CHARS || Buffer.byteLength(body.conversation, "utf8") > MAX_WIRE_BYTES
+      || body.conversation.length > maxPartChars(large.totalChars) || Buffer.byteLength(body.conversation, "utf8") > MAX_WIRE_BYTES
       || !integer(large.index, 0, large.total - 1) || !integer(large.offset, 0, large.totalChars - 1)
       || large.offset + body.conversation.length > large.totalChars) {
       return invalid(413, "conversation_too_large", "Invalid or oversized conversation part");
@@ -82,7 +85,7 @@ function verifyParts({ large, parts, telemetry }, secret, now = Date.now()) {
     let payload;
     try { payload = JSON.parse(Buffer.from(match[1], "base64url").toString("utf8")); } catch { return false; }
     if (payload.v !== 1 || payload.flow !== large.transferId || payload.index !== index || payload.total !== large.total
-      || payload.totalChars !== large.totalChars || payload.offset !== offset || !integer(payload.chars, 1, MAX_PART_CHARS)
+      || payload.totalChars !== large.totalChars || payload.offset !== offset || !integer(payload.chars, 1, maxPartChars(large.totalChars))
       || payload.summary !== hash(part.summary) || payload.identity !== identity
       || !integer(payload.expires, now + 1, now + RECEIPT_TTL_MS)) return false;
     offset += payload.chars;

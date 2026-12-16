@@ -2,9 +2,10 @@
 // Text/part receipts live only for this attempt; none enter persistent telemetry.
 (function (root) {
   const encoder = new TextEncoder();
-  // The protocol still accepts >1M chats from older clients and byte-heavy
-  // transcripts. Ordinary text needs at most eight concurrent 500k parts.
-  const MAX_CHARS = 4000000, MAX_BYTES = 16000000, PART_CHARS = 500000, MAX_PARTS = 16;
+  const MAX_CHARS = 8000000, MAX_BYTES = 32000000, MAX_PARTS = 16;
+  // Keep the established 500k split and mixed recovery through 4M. Only the
+  // new range targets four parallel 2M requests for an 8M transcript.
+  const LEGACY_MAX_CHARS = 4000000;
   const failure = code => Object.assign(new Error("Large-chat summarization could not finish. The full conversation is available to copy."),
     { code, diagnosticCode: code });
   const wireBytes = value => encoder.encode(JSON.stringify(value)).length;
@@ -12,9 +13,10 @@
   function* partition(conversation) {
     if (typeof conversation !== "string" || conversation.length <= 1000000 || conversation.length > MAX_CHARS
         || encoder.encode(conversation).length > MAX_BYTES) throw failure("conversation_too_large");
+    const partChars = conversation.length > LEGACY_MAX_CHARS ? 2000000 : 500000;
     let count = 0;
     for (let offset = 0; offset < conversation.length;) {
-      let end = Math.min(conversation.length, offset + PART_CHARS);
+      let end = Math.min(conversation.length, offset + partChars);
       // A one-character tail can be whitespace or lack enough context to summarize.
       if (end < conversation.length && conversation.length - end <= 8000)
         end = offset + Math.floor((conversation.length - offset) / 2);
@@ -27,10 +29,14 @@
         const text = conversation.slice(offset, end);
         // The provider wraps a JSON transcript in another JSON request. Count
         // both layers, leaving room for the prompt, metadata and receipt rules.
-        if (wireBytes({ conversation: text }) <= 2700000
-            && wireBytes(JSON.stringify({ conversation: text })) <= 3500000) break;
-        // Leave room for boundary adjustments even with all-control input.
-        end = offset + Math.floor((end - offset) * 0.75);
+        const payload = JSON.stringify({ conversation: text });
+        const bytes = encoder.encode(payload).length;
+        const ratio = bytes > 2700000 ? bytes / 2700000 : wireBytes(payload) / 3500000;
+        if (ratio <= 1) break;
+        // For 2M pieces, estimate a fitting prefix with 1% spare instead of
+        // repeatedly encoding huge strings. Always recheck the actual slice.
+        const factor = conversation.length > LEGACY_MAX_CHARS ? 0.99 / ratio : 0.75;
+        end = offset + Math.floor((end - offset) * factor);
         if (end <= offset) throw failure("request_too_large");
       }
       if (++count > MAX_PARTS) throw failure("request_too_large");
@@ -68,6 +74,9 @@
         check();
         // A failed request counts once, after the worker exhausts its retries.
         if (result?.partError) {
+          // A failed 2M part must not become a giant automatic paste. Let the
+          // source offer the complete verified transcript for manual copy.
+          if (conversation.length > LEGACY_MAX_CHARS) throw result.partError;
           firstPartError ||= result.partError;
           if (++rawParts * 4 > parts.length) throw firstPartError;
           results[index] = null;
