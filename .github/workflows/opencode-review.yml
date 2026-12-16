@@ -74,7 +74,7 @@ jobs:
             If the review is incomplete, say what could not be checked. Only after a complete review
             with no findings say "No issues found in this PR."
 
-      # P0-P2 findings become tracked issues signed "(by OpenCode)".
+      # Every OpenCode finding, including P3, becomes a tracked issue signed "(by OpenCode)".
       - name: Open issues for findings
         if: success()
         env:

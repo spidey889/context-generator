@@ -1,6 +1,6 @@
 // Turns review findings from OpenCode and CodeRabbit into tracked GitHub issues.
 // Parsing stays deterministic: the reviewer output is untrusted Markdown, so only
-// structured P0-P2 findings become issues and bodies are built from parsed fields.
+// structured findings become issues and bodies are built from parsed fields.
 
 const crypto = require("node:crypto");
 
@@ -12,7 +12,9 @@ const REVIEWERS = {
 const CODERABBIT_PRIORITY = {
   critical: "P0",
   major: "P1",
-  minor: "P2"
+  minor: "P2",
+  trivial: "P3",
+  info: "Info"
 };
 
 function normalizeText(value) {
@@ -36,7 +38,7 @@ function clip(value, maxLength) {
 
 // OpenCode findings are bullets such as:
 // - **P2 — Title** (`file:line`): detail
-// P3 optional suggestions stay as PR comments only.
+// Every priority including P3 optional suggestions becomes a tracked issue.
 function parseOpenCodeFindings(body) {
   const lines = String(body || "").split(/\r?\n/);
   const findings = [];
@@ -45,20 +47,18 @@ function parseOpenCodeFindings(body) {
   const flush = () => {
     if (!current) return;
     const level = Number(current.level);
-    if (level <= 2) {
-      const title = cleanTitle(current.title);
-      const rest = normalizeText(current.rest.replace(/^[:\-—–]\s*/, ""));
-      const locationMatch =
-        current.title.match(/`?([^\s`()]+:\d+(?:-\d+)?)`?/) ||
-        rest.match(/`([^`\s]+:\d+(?:-\d+)?)`/) ||
-        rest.match(/\b((?:[\w.-]+\/)+[\w.-]+:\d+(?:-\d+)?)\b/);
-      findings.push({
-        priority: `P${level}`,
-        title,
-        location: locationMatch ? locationMatch[1] : "",
-        detail: current.raw.join("\n").trim()
-      });
-    }
+    const title = cleanTitle(current.title);
+    const rest = normalizeText(current.rest.replace(/^[:\-—–]\s*/, ""));
+    const locationMatch =
+      current.title.match(/`?([^\s`()]+:\d+(?:-\d+)?)`?/) ||
+      rest.match(/`([^`\s]+:\d+(?:-\d+)?)`/) ||
+      rest.match(/\b((?:[\w.-]+\/)+[\w.-]+:\d+(?:-\d+)?)\b/);
+    findings.push({
+      priority: `P${level}`,
+      title,
+      location: locationMatch ? locationMatch[1] : "",
+      detail: current.raw.join("\n").trim()
+    });
     current = null;
   };
 
@@ -121,10 +121,8 @@ function parseCodeRabbitComment(body, meta = {}) {
       block.match(/alt="(Critical|Major|Minor|Trivial|Info)"/i) ||
       block.match(/\*\*\s*(Critical|Major|Minor|Trivial|Info)\b[^*]*\*\*/i);
     const badgeWord = severityMatch ? severityMatch[1] : "";
-    const leadingPriority = block.match(/^\*\*\s*P([0-3])\b/m);
+    const leadingPriority = block.match(/^\*\*\s*P([0-4])\b/m);
     const priority = severityPriority(badgeWord) || (leadingPriority ? `P${leadingPriority[1]}` : "");
-    if (badgeWord && !priority) continue; // Trivial/Info: optional or informational
-    if (leadingPriority && Number(leadingPriority[1]) > 2) continue;
 
     const lines = block.split(/\r?\n/);
     let title = "";
@@ -143,9 +141,8 @@ function parseCodeRabbitComment(body, meta = {}) {
       }
     }
     if (!title) continue;
-    const titlePriority = normalizeText(title).match(/^P([0-3])\b/);
-    const finalPriority = priority || (titlePriority ? `P${titlePriority[1]}` : "P2");
-    if (Number(finalPriority.slice(1)) > 2) continue;
+    const titlePriority = normalizeText(title).match(/^P([0-4])\b/);
+    const finalPriority = priority || (titlePriority ? `P${titlePriority[1]}` : "Info");
 
     const cleaned = block
       .replace(/<!--\s*(?:fingerprinting|cr-indicator-types|cr-comment|coderabbit)[^>]*-->/g, "")
@@ -174,7 +171,7 @@ function parseCodeRabbitReviewBody(body, meta = {}) {
     const block = row[1];
     const severity = (block.match(/<!--\s*severity:([a-z]+)\s*-->/i) || [])[1] || "";
     const priority = severityPriority(severity);
-    if (!priority) continue; // Trivial/Info
+    if (!priority) continue;
     const text = normalizeText(
       (block.match(/<div>([\s\S]*?)<\/div>/i) || [, block])[1].replace(/<[^>]+>/g, " ")
     );

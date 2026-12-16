@@ -71,41 +71,51 @@ const reviewBody = `<!-- coderabbit-ai-generated:v1 -->
 
 #### Inline Comments`;
 
-test("OpenCode review parsing keeps P0-P2 findings and drops optional P3 notes", () => {
+test("OpenCode review parsing keeps every priority including P3 notes", () => {
   const findings = parseOpenCodeFindings(openCodeBody);
-  assert.equal(findings.length, 2);
+  assert.equal(findings.length, 3);
   assert.equal(findings[0].priority, "P1");
   assert.equal(findings[0].title, "Wrong negation check");
   assert.equal(findings[0].location, "evaluation/cases.json:39");
   assert.equal(findings[1].priority, "P2");
   assert.equal(findings[1].location, "evaluation/cases.json:39");
+  assert.equal(findings[2].priority, "P3");
+  assert.equal(findings[2].title, "Optional wording cleanup");
+  assert.equal(findings[2].location, "README.md:4");
   assert.deepEqual(parseOpenCodeFindings("OpenCode review abc1234\n\nNo issues found in this PR.\n\n[github run](x)"), []);
 });
 
-test("CodeRabbit inline comments split combined findings and skip Trivial notes", () => {
+test("CodeRabbit inline comments split combined findings and keep Trivial notes", () => {
   const findings = parseCodeRabbitComment(codeRabbitComment, {
     path: "extension/platform-content.js",
     line: 5309,
     html_url: "https://github.com/spidey889/context-generator/pull/31#discussion_r1"
   });
-  assert.equal(findings.length, 1);
+  assert.equal(findings.length, 2);
   assert.equal(findings[0].priority, "P2");
   assert.equal(findings[0].title, "Long runs of trailing punctuation can freeze the page");
   assert.equal(findings[0].location, "extension/platform-content.js:5309");
   assert.match(findings[0].detail, /The regex scans to the end/);
   assert.doesNotMatch(findings[0].detail, /ignore me/);
+  assert.equal(findings[1].priority, "P3");
+  assert.equal(findings[1].title, "Rename a helper for clarity");
 });
 
-test("CodeRabbit architecture findings in the review body become P0-P2 findings", () => {
+test("CodeRabbit architecture findings in the review body keep every severity", () => {
   const findings = parseCodeRabbitReviewBody(reviewBody, { html_url: "https://github.com/spidey889/context-generator/pull/23" });
   assert.equal(findings.length, 1);
   assert.equal(findings[0].priority, "P2");
   assert.match(findings[0].title, /reported repository-level key/);
+  const info = parseCodeRabbitReviewBody(
+    `<!-- actionable-architecture-row:start -->\n<!-- severity:info -->\n<div>An informational architecture note worth tracking.</div>\n<!-- actionable-architecture-row:end -->`
+  );
+  assert.equal(info.length, 1);
+  assert.equal(info[0].priority, "Info");
   const all = collectCodeRabbitFindings({
     reviewBody,
     comments: [{ user: { login: "coderabbitai[bot]" }, body: codeRabbitComment, path: "a.js", line: 2 }]
   });
-  assert.equal(all.length, 2);
+  assert.equal(all.length, 3);
 });
 
 test("issue titles and bodies are signed like Instinct", () => {
@@ -210,9 +220,10 @@ test("OpenCode mode finds its own run comment and opens findings from it", async
     throw new Error(`unexpected request ${method} ${path}`);
   };
   const result = await runOpenCode({ request, repo: "o/r", prNumber: 32, runId: "49750865563" });
-  assert.equal(result.created.length, 1);
+  assert.equal(result.created.length, 2);
   assert.equal(result.skipped.length, 1);
-  assert.equal(posts.length, 1);
+  assert.equal(posts.length, 2);
   assert.match(posts[0].title, /evaluation\/cases\.json:39/);
-  assert.match(posts[0].body, /Opened automatically by OpenCode\.$/);
+  assert.match(posts[1].title, /^P3: Optional wording cleanup \(by OpenCode\)$/);
+  assert.match(posts[1].body, /Opened automatically by OpenCode\.$/);
 });

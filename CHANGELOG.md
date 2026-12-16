@@ -6,7 +6,7 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-16
 
-- **Reviewer findings become GitHub issues.** OpenCode and CodeRabbit now open one issue per P0-P2 finding, with titles ending "(by OpenCode)" or "(by CodeRabbit)" and an "Opened automatically by ..." footer like Instinct. OpenCode files issues in a step after its existing review workflow; a new workflow handles CodeRabbit review submissions because its repository config cannot create issues automatically. Both skip duplicates for the same PR and finding through a hidden marker. P3, Trivial and Info notes stay as review comments, and both reviewers remain advisory with unchanged merge gates.
+- **Reviewer findings become GitHub issues.** OpenCode and CodeRabbit now open one issue per finding, including P3/Trivial and Info notes, with titles ending "(by OpenCode)" or "(by CodeRabbit)" and an "Opened automatically by ..." footer like Instinct. OpenCode files issues in a step after its existing review workflow; a new workflow handles CodeRabbit review submissions because its repository config cannot create issues automatically. Both skip duplicates for the same PR and finding through a hidden marker, and both reviewers remain advisory with unchanged merge gates.
 
 - **Keep a slow primary summary running when the backup starts.** A 323,660-character transfer lost an active answer at 45 seconds. The default ordinary chain now starts DeepSeek then and lets the first complete accepted answer win within the original 90-second free window. Early failures still advance immediately. Overlapping requests can consume both providers’ quotas.
 

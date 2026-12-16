@@ -28,7 +28,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # CodeRabbit stays advisory: its P0-P2 findings become issues signed "(by CodeRabbit)".
+      # CodeRabbit stays advisory: its findings become issues signed "(by CodeRabbit)".
       - name: Open issues for findings
         env:
           GITHUB_TOKEN: ${{ github.token }}
