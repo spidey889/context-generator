@@ -1007,6 +1007,15 @@ clockTest("Gemini's native welcome screen stays empty and accepts a destination 
   }
 });
 
+test("Gemini counts messages mentioning prompts but ignores standalone labels", () => {
+  const count = text => loadPlatformContent([new FakeElement({ tag: "user-query", text })],
+    "gemini.google.com", { pathname: "/app" }).getDetectedConversationMessageCount();
+  assert.equal(count("How do I open a new chat?"), 1);
+  assert.equal(count("Can I ask Gemini about this?"), 1);
+  assert.equal(count("New chat"), 0);
+  assert.equal(count("Ask Gemini…"), 0);
+});
+
 test("Gemini keeps real messages that use the welcome heading's words", async () => {
   for (const tag of ["user-query", "model-response"]) {
     const turn = new FakeElement({ tag, text: "Where should we start?" });

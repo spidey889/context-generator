@@ -4,6 +4,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-16
+
+- **Gemini missed real messages mentioning welcome prompts.** While investigating #29 and #30, we reproduced a false empty chat on the page capture path.
+  The filter discarded short messages containing labels like “new chat” anywhere in a sentence.
+  Gemini now ignores standalone prompts and retains sentences mentioning them.
+  Regression coverage checks both cases alongside the existing welcome screen and paste safeguards.
+  The reports do not establish whether this caused either transfer failure.
+
 ## 2026-12-15
 
 - **Gemini welcome text in history wrappers ([#24](https://github.com/spidey889/context-generator/issues/24)).** Both tabs reported one message before insertion.

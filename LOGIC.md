@@ -105,7 +105,7 @@ The reader runs in the page's MAIN world. The bridge waits slightly longer so it
 ### Empty chat or missing messages
 
 - A saved chat with JSON capture enabled can proceed before any messages render. Otherwise the initial page check can reject immediately. `no_conversation` at admission means no qualifying rendered messages were found. It cannot prove the chat was empty.
-- `getDetectedConversationMessageCount` requires an explicit role and at least three cleaned characters. ChatGPT filters standalone welcome prompts while keeping sentences that mention them. Later DOM capture can retain verified one- and two-character turns.
+- `getDetectedConversationMessageCount` requires an explicit role and at least three cleaned characters. ChatGPT and Gemini filter standalone welcome prompts while keeping sentences that mention them. Later DOM capture can retain verified one- and two-character turns.
 - `takePickerJsonCapture` allows one fresh retry for eligible failures. Temporary failures exhausted on retry can use DOM recovery. ChatGPT generally surfaces other native errors unless a reply is in progress. A changed conversation or verified size rejection must stop the attempt.
 - DOM recovery scrolls and joins overlapping snapshots. ChatGPT uses structural IDs to preserve identical turns. Exclude drafts, navigation, extension UI and suggestions. An independent native size probe can stop an oversized attempt. An incomplete probe cannot certify completeness.
 
