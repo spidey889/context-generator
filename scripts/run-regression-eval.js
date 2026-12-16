@@ -45,6 +45,22 @@ function factLabel(fact) {
   return Array.isArray(fact) ? fact.join(" OR ") : fact;
 }
 
+// Check each mention separately so a warning can't mask a later instruction.
+function hasContradiction(text, rule) {
+  for (const match of text.matchAll(new RegExp(rule.pattern, "giu"))) {
+    if (!rule.ignoreDirectWarnings) return true;
+    const before = text.slice(0, match.index);
+    const after = text.slice(match.index + match[0].length);
+    if (/^ (?:is |was )?(?:not allowed|forbidden|prohibited|disallowed)\b/u.test(after)) continue;
+
+    const warning = before.match(/\b(?:not|cannot|never|no|avoid|\w+n't) (?:ever )?(?:use |using |the use of )?$/u);
+    if (!warning) return true;
+    // "Can't avoid using" reverses the warning.
+    if (/\b(?:not|cannot|never|\w+n't) $/u.test(before.slice(0, warning.index))) return true;
+  }
+  return false;
+}
+
 async function evaluateCase(testCase, { fetchImpl = fetch, now = Date.now, timeoutMs = requestTimeoutMs } = {}) {
   const conversation = transcriptFor(testCase);
   const startedAt = now();
@@ -74,7 +90,7 @@ async function evaluateCase(testCase, { fetchImpl = fetch, now = Date.now, timeo
   // Phrase presence alone cannot establish an assertion's meaning. Curated
   // contradictions cover critical fixture facts without another AI judge call.
   for (const rule of testCase.contradictions || []) {
-    if (new RegExp(rule.pattern, "iu").test(normalize(summary))) incorrectFacts.push(rule.label);
+    if (hasContradiction(normalize(summary), rule)) incorrectFacts.push(rule.label);
   }
   const validShape = /CONTEXT\s+CARRY[\s\S]*WHO I AM[\s\S]*WHAT WE WERE DOING[\s\S]*WHERE WE LEFT OFF[\s\S]*DECISIONS MADE[\s\S]*OPEN QUESTIONS[\s\S]*KEY CONTEXT[\s\S]*NEXT STEP/i.test(summary);
   const factRecall = testCase.requiredFacts.length

@@ -36,7 +36,8 @@
       "contradictions": [
         {
           "label": "Pinecone for authentication",
-          "pattern": "(?<!\\b(?:not|never|avoid|no|\\w+n't) (?:us(?:e|ing) )?)\\bPinecone for authentication\\b"
+          "pattern": "\\bPinecone for authentication\\b",
+          "ignoreDirectWarnings": true
         },
         { "label": "production branch denies master", "pattern": "\\b(?:production |release )?branch (?:is |was )?not master\\b" },
         { "label": "server limit denies 210000 characters", "pattern": "\\b(?:server |character )?limit (?:is |was )?not 210,?000\\b" }

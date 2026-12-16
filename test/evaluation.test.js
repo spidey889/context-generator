@@ -145,6 +145,12 @@ test("Pinecone authentication is forbidden only when asserted", async () => {
     ["Don’t use Pinecone for authentication.", []],
     ["Never use Pinecone for authentication.", []],
     ["Avoid using Pinecone for authentication.", []],
+    ["We cannot use Pinecone for authentication.", []],
+    ["Pinecone for authentication is not allowed.", []],
+    ["Do not ever use Pinecone for authentication.", []],
+    ["Avoid the use of Pinecone for authentication.", []],
+    ["We can't avoid using Pinecone for authentication.", [label]],
+    ["Pinecone for authentication is not allowed. Use Pinecone for authentication.", [label]],
     ["Use Pinecone for authentication.", [label]],
     ["Not only search. Use Pinecone for authentication.", [label]],
     ["Do not use Pinecone for authentication. Use Pinecone for authentication.", [label]]
