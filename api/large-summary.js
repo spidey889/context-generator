@@ -223,6 +223,14 @@ async function handler(req, res) {
       // A forbidden peer cannot rescue a quota failure on a two-second retry.
       // Keep fast recovery when any peer had a transient failure instead.
       const errors = error.errors || [];
+      // Byte-safe text can still exceed both models' token windows. Only
+      // suggest repartitioning when every attempted route explicitly agrees.
+      if (part && validation.large.totalChars > 4000000 && errors.length === routes.length
+          && errors.length === modelsTried.length && errors.every(e => e?.upstream_message === "Context length exceeded."
+            && [null, 400, 413, 422].includes(e.providerStatus))) {
+        return channel.send(413, { code: "summary_failed", contextLengthExceeded: true,
+          error: "Conversation part exceeds model context", providerFailures });
+      }
       if (errors.length && errors.every(e => [401, 402, 403, 429].includes(e?.providerStatus))) {
         const waits = routes.flatMap((route, i) => route.provider.id === "openrouter" && errors[i].providerStatus === 429
           ? [errors[i].retry_after_ms ?? 60000] : []);

@@ -409,6 +409,38 @@ test("OpenRouter quota with a forbidden peer keeps Retry-After in the streamed r
   assert.deepEqual(result.providerFailures.map(row => row.http_status).sort(), [403, 429]);
 });
 
+test("only explicit context overflow on every active route requests smaller parts above 4M", async t => {
+  const large = { ...metadata, total: 4, totalChars: 8000000 };
+  const body = { conversation: "A1".repeat(1000000), large };
+  let peer = { error: { code: "context_length_exceeded", message: "PRIVATE_INPUT" } };
+  setup(t, async url => url.includes("openrouter")
+    ? Response.json({ error: { code: 400, message: "This model's maximum context length is 1000000 tokens. PRIVATE_INPUT" } }, { status: 400 })
+    : Response.json(peer));
+  process.env.TOKENHARBOR_API_KEY = "mock";
+  const res = response(), chunks = [];
+  res.write = chunk => chunks.push(chunk);
+  await handler(request(body, { accept: "application/x-ndjson" }), res);
+  const result = JSON.parse(chunks.at(-1)).data;
+  assert.equal(result.status, 413);
+  assert.equal(result.contextLengthExceeded, true);
+  assert.equal(result.receipt, undefined);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE_INPUT/);
+  const legacy = response();
+  await handler(request({ conversation: "x".repeat(600000), large: metadata }), legacy);
+  assert.equal(legacy.statusCode, 502);
+  assert.equal(legacy.body.contextLengthExceeded, undefined);
+  peer = { error: { code: 403 } };
+  const mixed = response();
+  await handler(request(body), mixed);
+  assert.equal(mixed.statusCode, 502);
+  assert.equal(mixed.body.contextLengthExceeded, undefined);
+  peer = { choices: [{ message: { content: usefulSummary }, finish_reason: "stop" }] };
+  const winner = response();
+  await handler(request(body), winner);
+  assert.equal(winner.statusCode, 200);
+  assert.ok(winner.body.receipt);
+});
+
 test("a transient peer failure still permits fast recovery during OpenRouter quota limits", async t => {
   setup(t, async url => new Response("", { status: String(url).includes("openrouter") ? 429 : 503 }));
   process.env.TOKENHARBOR_API_KEY = "transient";

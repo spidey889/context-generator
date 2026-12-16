@@ -69,6 +69,29 @@ test("a tiny trailing fragment shares the last two parts without losing whitespa
   assert.equal(parts.map(p => p.conversation).join(""), input);
 });
 
+test("above 4M, rebalance blank tails and small tails left by JSON byte limits", () => {
+  for (const [tail, expected] of [[" ".repeat(8001), 3], ["\x1b".repeat(451000), 4], ["\t".repeat(1166640), 3]]) {
+    const input = "x".repeat(4000000) + tail;
+    const parts = large.split(input);
+    assert.equal(parts.length, expected);
+    assert.equal(parts.map(part => part.conversation).join(""), input);
+    for (const { conversation } of parts) {
+      assert.ok(conversation.trim() && conversation.length > 8000 && conversation.length <= 2000000);
+      const payload = JSON.stringify({ conversation });
+      assert.ok(Buffer.byteLength(payload) <= 2700000);
+      assert.ok(Buffer.byteLength(JSON.stringify(payload)) <= 3500000);
+    }
+  }
+});
+
+test("above 4M, an unavoidable blank part stops the entire transfer before dispatch", async () => {
+  let requests = 0;
+  const conversation = "x".repeat(4000000) + " ".repeat(2000000);
+  await assert.rejects(large.summarize({ conversation, transferId,
+    async post() { requests++; } }), error => error.code === "request_too_large");
+  assert.equal(requests, 0);
+});
+
 test("large summaries wait for every bounded part and finalize in source order", async () => {
   const calls = [], progress = [];
   let active = 0, peak = 0;
@@ -168,6 +191,68 @@ function backgroundFixture(fetchImpl, consent = () => true) {
   return { run: (conversation = "x".repeat(2000001), deadlineAt = null) => sandbox.summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation),
     queued, checkpoints, localDebug, proofs, progress, sandbox, operation };
 }
+
+test("8M context overflow drains the first batch and merges only smaller, ordered replacement receipts", async () => {
+  const input = "A1".repeat(4000000), retry = [], first = [], stopped = [];
+  let offset = 0;
+  const state = backgroundFixture(async (_url, options) => {
+    const { large, conversation, parts } = JSON.parse(options.body);
+    if (large.phase === "final") {
+      assert.deepEqual(parts.map(p => p.receipt), retry.map((_, i) => "new-" + i));
+      return Response.json({ summary: "Complete handoff", summaryProof: "combined-proof" });
+    }
+    if (large.total === 4) {
+      first.push(large.index);
+      if (large.index === 0) return Response.json({ summary: "Discarded summary", receipt: "old" });
+      if (large.index === 1) return new Response(JSON.stringify({ type: "result", data: {
+        ok: false, status: 413, code: "summary_failed", contextLengthExceeded: true
+      } }) + "\n", { headers: { "content-type": "application/x-ndjson" } });
+      return new Promise((_, reject) => options.signal.addEventListener("abort", () => {
+        stopped.push(large.index); reject(options.signal.reason);
+      }, { once: true }));
+    }
+    assert.deepEqual(stopped.sort(), [2, 3]);
+    assert.ok(conversation.length <= 750000);
+    assert.equal(large.offset, offset);
+    offset += conversation.length;
+    retry.push(conversation);
+    return Response.json({ summary: "Smaller part", receipt: "new-" + large.index });
+  });
+  const result = await state.run(input);
+  assert.deepEqual(first, [0, 1, 2, 3]);
+  assert.equal(retry.length, 11);
+  assert.equal(retry.join(""), input);
+  assert.equal(result.summary, "Complete handoff");
+  assert.equal(state.queued.length, 1);
+});
+
+test("repeated context overflow stops after one repartition and never extends the part deadline", async () => {
+  const counts = new Set(), deadlines = new Set();
+  const input = "A1".repeat(4000000);
+  await assert.rejects(large.summarize({ conversation: input, transferId, async post(payload, { deadlineAt }) {
+    assert.equal(payload.large.phase, "part");
+    counts.add(payload.large.total);
+    deadlines.add(deadlineAt);
+    return { partError: Object.assign(new Error("Overflow"), { contextLengthExceeded: true }) };
+  } }), /Overflow/);
+  assert.deepEqual([...counts], [4, 11]);
+  assert.equal(deadlines.size, 1);
+});
+
+test("cancelling while overflow siblings drain prevents a replacement batch", async () => {
+  const controller = new AbortController(), seen = [];
+  const cancelled = Object.assign(new Error("Cancelled"), { code: "user_cancelled" });
+  await assert.rejects(large.summarize({ conversation: "A1".repeat(4000000), transferId, signal: controller.signal,
+    async post({ large }, { signal }) {
+      seen.push(large.total);
+      if (!large.index) return { partError: Object.assign(new Error("Overflow"), { contextLengthExceeded: true }) };
+      return new Promise((_, reject) => signal.addEventListener("abort", () => {
+        controller.abort(cancelled); reject(signal.reason);
+      }, { once: true }));
+    }
+  }), error => error === cancelled);
+  assert.deepEqual(seen, [4, 4, 4, 4]);
+});
 
 test("large requests use the verified input count when the optional telemetry snapshot predates capture", async () => {
   const requests = [], input = "x".repeat(2000001);

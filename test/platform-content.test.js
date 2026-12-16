@@ -8,10 +8,9 @@ const { webcrypto } = require("node:crypto");
 const SOURCE_PATH = path.join(__dirname, "..", "extension", "platform-content.js");
 const MANIFEST_PATH = path.join(__dirname, "..", "extension", "manifest.json");
 const PLATFORM_CONTENT_SOURCE = fs.readFileSync(SOURCE_PATH, "utf8");
-const COMPILED_PLATFORM_CONTENT_SCRIPT = new vm.Script(
-  fs.readFileSync(path.join(__dirname, "..", "extension", "transfer-diagnostics.js"), "utf8") + "\n" + PLATFORM_CONTENT_SOURCE,
-  { filename: SOURCE_PATH }
-);
+const TRANSFER_DIAGNOSTICS_SOURCE = fs.readFileSync(path.join(__dirname, "..", "extension", "transfer-diagnostics.js"), "utf8");
+const compilePlatformContent = source => new vm.Script(TRANSFER_DIAGNOSTICS_SOURCE + "\n" + source, { filename: SOURCE_PATH });
+const COMPILED_PLATFORM_CONTENT_SCRIPT = compilePlatformContent(PLATFORM_CONTENT_SOURCE);
 const virtualSweepTests = [];
 const loadedInstances = new Set();
 
@@ -355,7 +354,8 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
   clipboardWrite = null,
   online,
   storageSet = null,
-  remoteControls = false
+  remoteControls = false,
+  initialScript = COMPILED_PLATFORM_CONTENT_SCRIPT
 } = {}) {
   let hooks = null;
   const sessionValues = new Map();
@@ -532,7 +532,7 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
   };
 
   vm.createContext(sandbox);
-  COMPILED_PLATFORM_CONTENT_SCRIPT.runInContext(sandbox);
+  initialScript.runInContext(sandbox);
   const decorateHooks = () => {
     assert.ok(hooks, "platform-content test hooks were registered");
     loadedInstances.add(hooks);
@@ -568,7 +568,6 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
     hooks.registerElementId = (id, element) => elementsById.set(id, element);
     hooks.invalidateRuntime = () => { chrome.runtime.id = undefined; };
     hooks.reinject = () => {
-      window.__contextGeneratorPlatformLoaded = "previous-content-script-version";
       COMPILED_PLATFORM_CONTENT_SCRIPT.runInContext(sandbox);
       decorateHooks();
       return hooks;
@@ -935,6 +934,7 @@ test("reinjection tears down every resource owned by the previous content-script
   assert.ok(activeCounts.eventListeners > 0);
   assert.equal(previousHooks.runtimeMessageListeners.length, 1);
 
+  previousHooks.window.__contextGeneratorPlatformLoaded = "previous-content-script-version";
   const currentHooks = previousHooks.reinject();
 
   assert.notEqual(currentHooks, previousHooks);
@@ -949,6 +949,35 @@ test("reinjection tears down every resource owned by the previous content-script
   assert.ok(previousHooks.resizeObservers.every((observer) => observer.observed.length === 0));
   assert.equal(previousHooks.runtimeMessageListeners.length, 1);
   assert.equal(currentHooks.window.__contextGeneratorPlatformTeardown, currentHooks.teardownContextGeneratorInstance);
+});
+
+test("an open tab upgrades from the v248 four-million-character content script", async () => {
+  // Model the old runtime's exact guard and cap without assuming Git history
+  // is present in CI. Reinjection must keep that existing marker intact.
+  const previousSource = PLATFORM_CONTENT_SOURCE
+    .replace(/const CONTENT_SCRIPT_LOAD_ID = "[^"]+";/, 'const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-11-02-notice-dismiss-v248";')
+    .replace(/const MAX_TRANSFER_CONVERSATION_CHARS = \d+;/, "const MAX_TRANSFER_CONVERSATION_CHARS = 4000000;");
+  const summaryRequests = [];
+  const previous = loadPlatformContent([], "chatgpt.com", {
+    initialScript: compilePlatformContent(previousSource),
+    runtimeSendMessage: async (message) => {
+      if (message.type === "SUMMARIZE_WITH_BACKEND") summaryRequests.push(message);
+      return { ok: true, summary: "Verified large-chat summary" };
+    }
+  });
+  const source = "x".repeat(8000000);
+  await assert.rejects(previous.summarizeWithBackend(source), { code: "conversation_too_large" });
+  assert.equal(summaryRequests.length, 0);
+  const oldListener = previous.runtimeMessageListeners[0];
+
+  const current = previous.reinject();
+  assert.notEqual(current, previous, "reinjection must replace the v248 runtime");
+  assert.equal(current.runtimeMessageListeners.length, 1);
+  assert.notEqual(current.runtimeMessageListeners[0], oldListener);
+  assert.equal(await current.summarizeWithBackend(source), "Verified large-chat summary");
+  await assert.rejects(current.summarizeWithBackend(source + "x"), { code: "conversation_too_large" });
+  assert.deepEqual(summaryRequests.map(({ conversation }) => conversation.length), [8000000]);
+  assert.equal(current.reinject(), current, "reinjecting the same build must not restart it");
 });
 
 clockTest("invalidated page worlds retire on callbacks without deleting replacement UI", (t) => {
