@@ -137,6 +137,25 @@ test("live evaluation preserves a failed quality result when its retry has a ser
   assert.equal(result.attemptResults[1].error, "retry 502");
 });
 
+test("Pinecone authentication is forbidden only when asserted", async () => {
+  const product = fixture.cases.find(item => item.id === "small-product-handoff");
+  const label = "Pinecone for authentication";
+  for (const [summary, expected] of [
+    ["Do not use Pinecone for authentication.", []],
+    ["Don’t use Pinecone for authentication.", []],
+    ["Never use Pinecone for authentication.", []],
+    ["Avoid using Pinecone for authentication.", []],
+    ["Use Pinecone for authentication.", [label]],
+    ["Not only search. Use Pinecone for authentication.", [label]],
+    ["Do not use Pinecone for authentication. Use Pinecone for authentication.", [label]]
+  ]) {
+    const result = await evaluateCase(product, {
+      fetchImpl: async () => ({ ok: true, json: async () => ({ summary }) })
+    });
+    assert.deepEqual(result.incorrectFacts, expected, summary);
+  }
+});
+
 test("live evaluation rejects critical contradictions even when every required phrase is present", async () => {
   const cases = [
     ["small-product-handoff", "The production branch is not master.", "production branch denies master"],
