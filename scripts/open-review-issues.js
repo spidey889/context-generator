@@ -21,6 +21,11 @@ function normalizeText(value) {
   return String(value || "").replace(/\s+/g, " ").trim();
 }
 
+function isCleanVerdict(text) {
+  const normalized = normalizeText(text).toLowerCase();
+  return /^(?:no (?:issues?|problems?|findings?|bugs?)\b|lgtm\b|no actionable comments?\b|actionable comments posted:\s*0\b)/.test(normalized);
+}
+
 function cleanTitle(value, maxLength = 180) {
   let title = normalizeText(value)
     .replace(/^[`*_]+|[`*_]+$/g, "")
@@ -140,7 +145,7 @@ function parseCodeRabbitComment(body, meta = {}) {
         break;
       }
     }
-    if (!title) continue;
+    if (!title || isCleanVerdict(title)) continue;
     const titlePriority = normalizeText(title).match(/^P([0-4])\b/);
     const finalPriority = priority || (titlePriority ? `P${titlePriority[1]}` : "Info");
 
@@ -175,7 +180,7 @@ function parseCodeRabbitReviewBody(body, meta = {}) {
     const text = normalizeText(
       (block.match(/<div>([\s\S]*?)<\/div>/i) || [, block])[1].replace(/<[^>]+>/g, " ")
     );
-    if (!text) continue;
+    if (!text || isCleanVerdict(text)) continue;
     const firstSentence = text.split(/(?<=[.!?])\s/)[0] || text;
     findings.push({
       priority,

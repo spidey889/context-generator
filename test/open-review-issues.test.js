@@ -118,6 +118,24 @@ test("CodeRabbit architecture findings in the review body keep every severity", 
   assert.equal(all.length, 3);
 });
 
+test("Clean reviews without problems never become issues", () => {
+  assert.deepEqual(parseCodeRabbitReviewBody(`<!-- coderabbit-ai-generated:v1 -->
+
+## Walkthrough
+
+No actionable comments were generated in the recent review.
+
+<summary><strong>Pre-merge checks</strong></summary>
+
+| Check | Status |
+| Description | Passed |`), []);
+  assert.deepEqual(
+    parseCodeRabbitComment("**No issues found in this PR.**\n\n<!-- cr-comment:v1:abcdef123456 -->", { path: "a.js", line: 1 }),
+    []
+  );
+  assert.deepEqual(parseCodeRabbitComment("<!-- coderabbit-ai-generated:v1 -->\n\nLooks good to me.", { path: "a.js", line: 1 }), []);
+});
+
 test("issue titles and bodies are signed like Instinct", () => {
   const [finding] = parseOpenCodeFindings(openCodeBody);
   const issue = buildIssue({
@@ -191,6 +209,26 @@ test("issues are created once per finding per PR and reruns only skip", async ()
   });
   assert.equal(rerun.created.length, 0);
   assert.equal(rerun.skipped.length, 2);
+});
+
+test("OpenCode mode creates no issues when the review finds no problems", async () => {
+  const calls = [];
+  const request = async args => {
+    calls.push(args.path);
+    if (args.path.startsWith("/repos/o/r/issues/32/comments")) {
+      return [
+        {
+          user: { login: "github-actions[bot]" },
+          body: "OpenCode review abc1234\n\nNo issues found in this PR.\n\n[github run](/o/r/actions/runs/777)",
+          issue_url: "https://api.github.com/repos/o/r/issues/32"
+        }
+      ];
+    }
+    throw new Error(`unexpected request ${args.method || "GET"} ${args.path}`);
+  };
+  const result = await runOpenCode({ request, repo: "o/r", prNumber: 32, runId: "777" });
+  assert.deepEqual(result, { created: [], skipped: [] });
+  assert.equal(calls.length, 1);
 });
 
 test("OpenCode mode finds its own run comment and opens findings from it", async () => {
