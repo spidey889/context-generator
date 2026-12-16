@@ -7,7 +7,7 @@ A navigation guide to the source in this checkout. Cap Context carries chats bet
 - [AGENTS.md](AGENTS.md): working rules, commits, browser testing and documentation requirements.
 - [LOGIC.md](LOGIC.md): current behavior, architecture contracts, limits and verification commands. Use it for details this map deliberately leaves with their owners.
 - [CHANGELOG.md](CHANGELOG.md): decisions, investigations and replaced approaches. [README.md](README.md) is the user-facing introduction.
-- `To-do.md`: local, Git-ignored pending work. Read it when present; do not publish it or treat its contents as authorization.
+- [Open GitHub issues](https://github.com/spidey889/context-generator/issues?q=is%3Aissue+is%3Aopen) track pending work.
 
 ## Where things live
 
