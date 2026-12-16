@@ -172,7 +172,7 @@ Use `createSummaryWithFallback` for route selection and `fetchWithRetry` for an 
 
 | Input and available routes | Maximum provider time | What can retry |
 | --- | --- | --- |
-| Through 350k, both gateways | 270 s chain. With one OpenRouter model, start TokenHarbor at 45 s if still pending, or immediately on failure. The first complete accepted result cancels its peer. Both share 90 s. Multiple OpenRouter candidates retain their sequential 45 s allocation. TokenHarbor keys share 45 s. | A temporary failure gets at most one same-model retry after 450 ms inside its existing slice. |
+| Through 350k, both gateways | 270 s chain. With one OpenRouter model, start TokenHarbor at 45 s if still pending, or immediately on failure. The first complete accepted result cancels its peer. If neither completes, return the first useful token-limited answer before funded fallback. Both share 90 s including request setup. Overlap preserves the preview without resetting it or mixing deltas. Multiple OpenRouter candidates retain their sequential 45 s allocation. TokenHarbor keys share 45 s. | A temporary failure gets at most one same-model retry after 450 ms inside its existing slice. |
 | Through 350k, one gateway missing | TokenHarbor alone gets up to 90 s. Without TokenHarbor the first configured route gets up to 90 s. Remaining routes divide 180 s, at most 90 s each. | Enabling a candidate or switching keys does not extend the chain. |
 | 350,001 through 1M | One NVIDIA attempt and one TokenHarbor attempt, up to 90 s each. | No same-model retry. A configured backup key can stand in for an absent primary. No second TokenHarbor attempt. |
 
