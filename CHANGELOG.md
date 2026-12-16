@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-16
 
+- **ChatGPT personal agents.** A populated `/dots/` thread could show “Chat is empty” because its transcript is unsupported. The orb and toolbar now explain that limitation before transfer. The Brave regression visits an agent route and returns to a regular ChatGPT chat.
+
 - **Gemini missed real messages mentioning welcome prompts.** While investigating #29 and #30, we reproduced a false empty chat on the page capture path.
   The filter discarded short messages containing labels like “new chat” anywhere in a sentence.
   Gemini now ignores standalone prompts and retains sentences mentioning them.
