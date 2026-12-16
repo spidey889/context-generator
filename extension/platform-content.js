@@ -1171,6 +1171,7 @@
       recordTransientComposerPlacement,
       retainTransientComposerPlacement,
       checkInlinePlacementPathname,
+      showErrorOverlay,
       prepareSourceForCapture,
       isSourceReplyInProgress,
       getSourceScrollStableTimeout,
@@ -1903,6 +1904,7 @@
     // Repeated picker/toolbar clicks belong to the running attempt. Allocating
     // another receipt here fabricated failures and replaced Latest Run.
     if (isRunning) return null;
+    if (activeCopyNotice?.contextGeneratorPasteBackup) hideErrorOverlay(activeCopyNotice, { immediate: true });
     const trace = createTransferTrace(destinationId, source);
     isRunning = true;
     clearRunningResetTimer();
@@ -8111,7 +8113,8 @@
       return;
     }
     traceChatGptCapture("picker_open");
-    hideErrorOverlay(undefined, { immediate: true });
+    // Opening and cancelling the picker must leave the backup available.
+    if (!activeCopyNotice?.contextGeneratorPasteBackup) hideErrorOverlay(undefined, { immediate: true });
     hideOnboardingNudge();
     hideClaudeLimitNudge();
     const existingSheet = document.getElementById(DESTINATION_SHEET_ID);
@@ -10435,7 +10438,8 @@
     const message = userNotice ? String(error) : getUserFacingTransferErrorMessage(error);
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     // Keep recovery until copying succeeds; allow a short read before its exit.
-    const noticeDurationMs = userNotice ? 10000 : copiedContext?.signInRequired ? (copiedContext.pendingCopy ? null : 2500) : copiedContext ? 16000 : 8000;
+    const noticeDurationMs = userNotice ? 10000 : copiedContext?.pasteBackup ? null
+      : copiedContext?.signInRequired ? (copiedContext.pendingCopy ? null : 2500) : copiedContext ? 16000 : 8000;
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
     const handoff = document.getElementById(OVERLAY_ID);
     const sourceSurface = isDestinationSheetOpen() ? sheet : isHandoffOverlayVisible() ? handoff : null;
@@ -10604,6 +10608,23 @@
       if (copiedContext && !userNotice) {
         const owner = errorDiv.contextGeneratorCopyNoticeOwner = {};
         activeCopyNotice = errorDiv;
+        if (copiedContext.pasteBackup) {
+          const path = window.location.pathname;
+          const clearBackup = () => hideErrorOverlay(errorDiv, { immediate: true });
+          const checkChat = () => {
+            if (window.location.pathname !== path) clearBackup();
+          };
+          addOwnedEventListener(window, "pagehide", clearBackup);
+          addOwnedEventListener(window.navigation, "currententrychange", checkChat);
+          addOwnedEventListener(window, "popstate", checkChat);
+          const poll = window.navigation ? null : setInterval(checkChat, INLINE_PATHNAME_POLL_MS);
+          errorDiv.contextGeneratorStopBackupWatch = () => {
+            removeOwnedEventListener(window, "pagehide", clearBackup);
+            removeOwnedEventListener(window.navigation, "currententrychange", checkChat);
+            removeOwnedEventListener(window, "popstate", checkChat);
+            if (poll !== null) clearInterval(poll);
+          };
+        }
         const ownsNotice = () => ensureLiveExtensionInstance() && errorDiv.isConnected && errorDiv.contextGeneratorCopyNoticeOwner === owner;
         copyAgain.onclick = async () => {
           if (!ownsNotice()) return;
@@ -10759,6 +10780,8 @@
   }
 
   function releaseCopyNotice(errorDiv) {
+    errorDiv.contextGeneratorStopBackupWatch?.();
+    errorDiv.contextGeneratorStopBackupWatch = null;
     errorDiv.contextGeneratorPageBlur?.remove();
     errorDiv.contextGeneratorPageBlur = null;
     // Release the local carry when this notice expires or another notice wins.
