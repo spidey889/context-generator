@@ -10,8 +10,9 @@ permissions:
   issues: write
 
 concurrency:
-  group: coderabbit-issues-${{ github.event.pull_request.number }}
-  cancel-in-progress: false
+  # Serialize the repository-wide marker lookup and write across PRs.
+  group: coderabbit-issues
+  queue: max
 
 jobs:
   issues:
