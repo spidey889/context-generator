@@ -12,4 +12,4 @@
 
 **Example**
 
-<!-- Give one concrete example of what happens now. -->
+<!-- Give one realistic example in two or three short sentences. Set the scene, show what happened before, and explain what happens now. Use numbers when they help. -->
