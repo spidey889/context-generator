@@ -5,9 +5,8 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
-const { spawn } = require("node:child_process");
 const { createHandler, noticeForUser } = require("../backend/user-notices");
-const { CdpSession, findBraveExecutable, createSmokeExtension, readDevToolsPort, getTargets, waitFor,
+const { CdpSession, createSmokeExtension, startBrave, getTargets, waitFor,
   waitForProcessExit, dispatchTrustedFixtureInput } = require("./run-extension-smoke");
 
 async function run() {
@@ -41,10 +40,11 @@ async function run() {
   try {
     const extension = await createSmokeExtension(temp, origin);
     const profile = path.join(temp, "profile");
-    child = spawn(findBraveExecutable(), [`--user-data-dir=${profile}`, `--disable-extensions-except=${extension}`,
+    const started = await startBrave(profile, [`--disable-extensions-except=${extension}`,
       `--load-extension=${extension}`, "--remote-debugging-port=0", "--remote-allow-origins=*", "--no-first-run",
-      "--no-default-browser-check", "--disable-background-networking", "--new-window", "about:blank"], { stdio: "ignore" });
-    const port = await readDevToolsPort(profile);
+      "--no-default-browser-check", "--disable-background-networking", "--new-window", "about:blank"]);
+    child = started.child;
+    const port = started.port;
     const workerTarget = await waitFor(async () => (await getTargets(port)).find(t => t.type === "service_worker"
       && t.url.startsWith("chrome-extension://") && t.url.endsWith("/background.js")), "notice worker");
     worker = await CdpSession.connect(workerTarget.webSocketDebuggerUrl); await worker.call("Runtime.enable");

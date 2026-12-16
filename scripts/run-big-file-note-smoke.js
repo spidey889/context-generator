@@ -8,9 +8,8 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
-const { spawn } = require("node:child_process");
 const { fixtures } = require("../test/network-json-fixtures");
-const { CdpSession, waitForProcessExit, findBraveExecutable, createSmokeExtension, readDevToolsPort,
+const { CdpSession, waitForProcessExit, createSmokeExtension, startBrave,
   getTargets, waitFor, serveEmptyUserNotice } = require("./run-extension-smoke");
 const greeting = 'Reply only: "Context loaded. Let\'s pick up right where you left off." Then wait for the user.';
 const localTransfer = process.env.CAP_CONTEXT_LOCAL_TRANSFER_SMOKE === "1";
@@ -79,10 +78,11 @@ async function run() {
     const content = await fs.readFile(contentPath, "utf8");
     await fs.writeFile(contentPath, content.replace('startDestinationTransfer("claude"); return true;', 'startDestinationTransfer("chatgpt"); return true;'));
     const url = `${origin}/a/chat/s/smoke?__cap_context_smoke_platform=deepseek`;
-    child = spawn(findBraveExecutable(), [`--user-data-dir=${profile}`, `--disable-extensions-except=${extension}`,
+    const started = await startBrave(profile, [`--disable-extensions-except=${extension}`,
       `--load-extension=${extension}`, "--remote-debugging-port=0", "--remote-allow-origins=*", "--no-first-run",
-      "--no-default-browser-check", "--disable-component-update", "--disable-background-networking", "--new-window", url], { stdio: "ignore" });
-    const port = await readDevToolsPort(profile);
+      "--no-default-browser-check", "--disable-component-update", "--disable-background-networking", "--new-window", url]);
+    child = started.child;
+    const port = started.port;
     const target = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page" && t.url === url), "source tab");
     source = await CdpSession.connect(target.webSocketDebuggerUrl); await source.call("Runtime.enable");
     const context = await waitFor(() => source.getExtensionContextId(), "source extension");

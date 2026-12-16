@@ -1265,14 +1265,52 @@ async function waitForProcessExit(child, timeoutMs) {
   });
 }
 
-async function readDevToolsPort(profileRoot) {
-  const activePortPath = path.join(profileRoot, "DevToolsActivePort");
-  return waitFor(async () => {
-    if (!fs.existsSync(activePortPath)) return null;
-    const [portLine] = (await fs.promises.readFile(activePortPath, "utf8")).trim().split(/\r?\n/);
-    const port = Number(portLine);
-    return Number.isInteger(port) && port > 0 ? port : null;
-  }, "Brave DevTools startup", 15000);
+// Retry only before the fixture gets control. A fresh profile prevents a late
+// DevToolsActivePort from the abandoned launch pointing at the wrong browser.
+async function startBrave(profileRoot, args, { onOutput, windowsHide = false,
+  executable = findBraveExecutable(), launch = spawn, timeoutMs = 15000 } = {}) {
+  for (const profile of [profileRoot, profileRoot + "-retry"]) {
+    const child = launch(executable, ["--user-data-dir=" + profile, ...args], {
+      stdio: onOutput ? ["ignore", "pipe", "pipe"] : "ignore", windowsHide
+    });
+    if (onOutput) {
+      child.stdout.on("data", onOutput);
+      child.stderr.on("data", onOutput);
+    }
+    let launchError;
+    child.once("error", error => { launchError = error; });
+    const exited = () => child.exitCode != null || child.signalCode != null;
+    const portFile = path.join(profile, "DevToolsActivePort");
+    const deadline = Date.now() + timeoutMs;
+    let ready = false;
+    try {
+      while (!exited() && !launchError && Date.now() < deadline) {
+        let contents = "";
+        try { contents = fs.readFileSync(portFile, "utf8"); }
+        catch (error) {
+          if (!["ENOENT", "EBUSY", "EACCES"].includes(error.code)) throw error;
+        }
+        // Wait for a complete first line, even if Brave is still writing it.
+        const port = Number(/^(\d+)\r?\n/.exec(contents)?.[1]);
+        if (port > 0 && port <= 65535) {
+          ready = true;
+          return { child, port };
+        }
+        await new Promise(resolve => setTimeout(resolve, 120));
+      }
+      if (launchError) throw launchError;
+      const reason = exited() ? "Brave exited before DevTools startup: " + (child.signalCode ?? child.exitCode)
+        : "Timed out waiting for Brave DevTools startup after " + timeoutMs + " ms";
+      if (profile !== profileRoot) throw new Error(reason + " (second launch)");
+      console.warn(reason + ". Retrying once with a fresh profile.");
+    } finally {
+      if (!ready && !exited() && child.pid) {
+        child.kill("SIGKILL");
+        await waitForProcessExit(child, 5000);
+        if (!exited()) throw new Error("Brave did not stop after startup timeout");
+      }
+    }
+  }
 }
 
 async function getTargets(devToolsPort) {
@@ -2785,8 +2823,7 @@ async function run() {
     const extensionRoot = await createSmokeExtension(tempRoot, origin);
     const sourcePath = JSON_SOURCE === "gemini" ? "/app/smoke" : JSON_SOURCE === "deepseek" ? "/a/chat/s/smoke" : JSON_SOURCE === "grok" || JSON_SOURCE === "chatgpt" ? "/c/smoke" : JSON_SOURCE === "claude" ? "/chat/smoke" : "/source";
     const sourceUrl = `${origin}${sourcePath}?${SMOKE_PLATFORM_QUERY}=${JSON_SOURCE || "chatgpt"}`;
-    braveProcess = spawn(braveExecutable, [
-      `--user-data-dir=${profileRoot}`,
+    const started = await startBrave(profileRoot, [
       ...(JSON_RELOAD_SMOKE ? [] : [`--disable-extensions-except=${extensionRoot}`, `--load-extension=${extensionRoot}`]),
       "--remote-debugging-port=0",
       "--remote-allow-origins=*",
@@ -2798,11 +2835,9 @@ async function run() {
       "--new-window",
       "--window-size=1180,820",
       sourceUrl
-    ], { stdio: ["ignore", "pipe", "pipe"], windowsHide: false });
-    braveProcess.stdout.on("data", (chunk) => { browserOutput = appendProcessOutput(browserOutput, chunk); });
-    braveProcess.stderr.on("data", (chunk) => { browserOutput = appendProcessOutput(browserOutput, chunk); });
-
-    const devToolsPort = await readDevToolsPort(profileRoot);
+    ], { executable: braveExecutable, onOutput: chunk => { browserOutput = appendProcessOutput(browserOutput, chunk); } });
+    braveProcess = started.child;
+    const devToolsPort = started.port;
     browserSession = await CdpSession.connect(await getBrowserWebSocketUrl(devToolsPort));
     if (JSON_RELOAD_SMOKE) await browserSession.call("Extensions.loadUnpacked", { path: extensionRoot });
     // MV3 workers may suspend before DevTools enumerates them. The injected
@@ -4329,5 +4364,5 @@ if (require.main === module) {
   });
 }
 
-module.exports = { CdpSession, dispatchTrustedFixtureInput, waitForProcessExit, findBraveExecutable, createSmokeExtension, readDevToolsPort, getTargets, waitFor,
+module.exports = { CdpSession, dispatchTrustedFixtureInput, waitForProcessExit, findBraveExecutable, createSmokeExtension, startBrave, getTargets, waitFor,
   startFixtureServer, serveEmptyUserNotice, providerPlacementFixture, expectedChatGptConversation, SUMMARY_TEXT };
