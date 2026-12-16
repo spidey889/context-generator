@@ -5304,7 +5304,10 @@
     const cleaned = cleanText(text).toLowerCase().replace(/\u2019/g, "'");
     if (!cleaned) return true;
 
-    // Real ChatGPT turns can mention a UI label such as "new chat".
+    // Real turns can mention a UI label such as "new chat".
+    if (currentPlatform.id === "gemini") {
+      return EMPTY_START_SCREEN_TEXTS.includes(cleaned.replace(/[.!?…]+$/u, "").trim());
+    }
     if (currentPlatform.id === "chatgpt") {
       return EMPTY_START_SCREEN_TEXTS.includes(cleaned.replace(/[.!?…]+$/u, "").trim());
     }
