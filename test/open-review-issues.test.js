@@ -139,7 +139,7 @@ No actionable comments were generated in the recent review.
   assert.deepEqual(parseCodeRabbitComment("<!-- coderabbit-ai-generated:v1 -->\n\nLooks good to me.", { path: "a.js", line: 1 }), []);
 });
 
-test("issue titles and bodies are signed like Instinct", () => {
+test("both issue titles identify the source PR and reviewer", () => {
   const [finding] = parseOpenCodeFindings(openCodeBody);
   const issue = buildIssue({
     reviewer: "opencode",
@@ -148,7 +148,7 @@ test("issue titles and bodies are signed like Instinct", () => {
     prUrl: "https://github.com/spidey889/context-generator/pull/32",
     commitSha: "67080d9d2f533a703010a6bef0b84d228fa20661"
   });
-  assert.equal(issue.title, "P1: Wrong negation check (by OpenCode)");
+  assert.equal(issue.title, "P1: [PR #32] Wrong negation check (by OpenCode)");
   assert.match(issue.body, /Found by OpenCode while reviewing \[#32\]/);
   assert.match(issue.body, /Opened automatically by OpenCode\.$/);
   assert.match(issue.body, new RegExp(issue.marker.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
@@ -160,7 +160,7 @@ test("issue titles and bodies are signed like Instinct", () => {
     prUrl: "https://github.com/spidey889/context-generator/pull/31",
     commitSha: "2a8905c2381b042749dc6bb24b798e46f7bc5349"
   });
-  assert.equal(coderabbit.title, "P2: Long runs of trailing punctuation can freeze the page (by CodeRabbit)");
+  assert.equal(coderabbit.title, "P2: [PR #31] Long runs of trailing punctuation can freeze the page (by CodeRabbit)");
   assert.match(coderabbit.body, /Opened automatically by CodeRabbit\.$/);
 });
 
@@ -265,10 +265,10 @@ test("OpenCode mode finds its own run comment and opens findings from it", async
   assert.equal(result.created.length, 2);
   assert.equal(result.skipped.length, 1);
   assert.equal(posts.length, 2);
-  assert.equal(posts[0].title, "P2: Double negatives pass silently (by OpenCode)");
+  assert.equal(posts[0].title, "P2: [PR #32] Double negatives pass silently (by OpenCode)");
   assert.match(posts[0].body, /Found by OpenCode while reviewing \[#32\]\(https:\/\/github\.com\/o\/r\/pull\/32\)/);
   assert.doesNotMatch(posts[0].body, /api\.github\.com\/repos\/o\/r\/pull\/32/);
-  assert.match(posts[1].title, /^P3: Optional wording cleanup \(by OpenCode\)$/);
+  assert.match(posts[1].title, /^P3: \[PR #32\] Optional wording cleanup \(by OpenCode\)$/);
   assert.match(posts[1].body, /Opened automatically by OpenCode\.$/);
 });
 
@@ -409,7 +409,7 @@ test("OpenCode mode reads review comments beyond the first 500 PR comments", asy
   const result = await runOpenCode({ request, repo: "o/r", prNumber: 32 });
   assert.equal(result.created.length, 1);
   assert.equal(posts.length, 1);
-  assert.match(posts[0].title, /^P1: Bug on old PR \(by OpenCode\)$/);
+  assert.match(posts[0].title, /^P1: \[PR #32\] Bug on old PR \(by OpenCode\)$/);
 });
 
 test("CodeRabbit mode sweeps every prior review and links to the PR page", async () => {

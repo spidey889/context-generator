@@ -290,7 +290,7 @@ function reviewerName(reviewer) {
 function buildIssue({ reviewer, finding, prNumber, prUrl, commitSha }) {
   const name = reviewerName(reviewer);
   const key = findingKey(reviewer, finding);
-  const title = `${finding.priority ? `${finding.priority}: ` : ""}${cleanTitle(finding.title)} (by ${name})`;
+  const title = `${finding.priority ? `${finding.priority}: ` : ""}[PR #${prNumber}] ${cleanTitle(finding.title)} (by ${name})`;
   const metadata = [];
   if (finding.priority) metadata.push(`**Priority:** ${finding.priority}`);
   if (finding.location) metadata.push(`**Location:** \`${finding.location}\``);
