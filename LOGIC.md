@@ -192,7 +192,7 @@ With both gateways and all three funded routes available, the funded routes get 
 
 [Partition and assemble](extension/large-transfer.js) · [Worker retries](extension/background.js) · [Provider race](api/large-summary.js) · [Receipts](api/large-summary-protocol.js)
 
-- Split at up to 260,000 units, reducing for wire size and preserving surrogate pairs and CRLF. Maximum 16 parts, eight in flight. Results retain source order. The worker reserves time for final assembly and delivery.
+- Split at up to 260,000 units, reducing for wire size and preserving surrogate pairs and CRLF. Dispatch all parts together (up to 16). Each warm backend instance has 16 large-request slots separate from eight ordinary slots. Browser connections and provider quotas can still queue work. Results retain source order. The worker reserves time for final assembly and delivery.
 - Each part and final merge runs OpenRouter and TokenHarbor **concurrently** under one 75-second server deadline. The first valid answer wins. Cancellation of the losing request is expected. Provider durations overlap.
 - TokenHarbor **429** can rotate once to a distinct backup within that deadline. Warm instances respect cooldowns. **403** ends that route without rotation. A peer can still succeed. If quota is the only recoverable failure, the worker honors the returned wait within its deadline.
 - Inspect the final stream result even after HTTP 200. Match `large_summary_requests` and `provider_failures` by phase and zero-based index. A quick 403 and a later timeout can belong to the same part. A missing provider error cannot identify the timeout cause.

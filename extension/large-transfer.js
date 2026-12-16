@@ -5,7 +5,7 @@
   // Dense 500k inputs exhausted the real free endpoint's primary/backup budgets;
   // 250k trials completed. 260k also keeps exact 4M Unicode
   // input within sixteen parts after avoiding split surrogates/CRLF.
-  const MAX_CHARS = 4000000, MAX_BYTES = 16000000, PART_CHARS = 260000, MAX_PARTS = 16, MAX_PARALLEL_PARTS = 8;
+  const MAX_CHARS = 4000000, MAX_BYTES = 16000000, PART_CHARS = 260000, MAX_PARTS = 16;
   const failure = code => Object.assign(new Error("Large-chat summarization could not finish. The full conversation is available to copy."),
     { code, diagnosticCode: code });
   const wireBytes = value => encoder.encode(JSON.stringify(value)).length;
@@ -44,9 +44,7 @@
     const cancelled = () => controller.abort(signal.reason);
     signal?.addEventListener("abort", cancelled, { once: true });
     if (signal?.aborted) cancelled();
-    // Leave the existing transfer enough room for final delivery/manual recovery.
-    // More, smaller pieces need more batches. Stay below MV3's five-minute
-    // message-event limit and retain the existing delivery/final reservations.
+    // Stay below MV3's five-minute message limit and reserve time for merge and delivery.
     const expiresAt = Math.min(Date.now() + 290000, deadlineAt - 65000);
     const timer = setTimeout(() => controller.abort(failure("summary_timeout")), Math.max(0, expiresAt - Date.now()));
     const partDeadline = Math.min(expiresAt - 80000, Date.now() + 210000);
@@ -56,31 +54,28 @@
     };
     const notify = (completed, phase) => { try { onProgress({ completed, total: parts.length, phase }); } catch {} };
     const results = [];
-    let cursor = 0, completed = 0, firstFailure, firstPartError, rawParts = 0;
-    const worker = async () => {
+    let completed = 0, firstFailure, firstPartError, rawParts = 0;
+    const summarizePart = async (part, index) => {
       try {
-        while (cursor < parts.length) {
-          check();
-          const index = cursor++, part = parts[index];
-          if (Date.now() >= partDeadline) throw firstPartError || failure("summary_timeout");
-          const result = await post({ conversation: part.conversation, large: { version: 1, phase: "part", transferId,
-            index, total: parts.length, totalChars: conversation.length, offset: part.offset } },
-          { signal: controller.signal, deadlineAt: partDeadline });
-          check();
-          // A failed request counts once, after the worker exhausts its retries.
-          if (result?.partError) {
-            firstPartError ||= result.partError;
-            if (++rawParts * 4 > parts.length) throw firstPartError;
-            results[index] = null;
-            notify(++completed, "parts");
-            continue;
-          }
-          if (typeof result?.summary !== "string" || !result.summary.trim() || result.summary.length > 60000
-              || typeof result.receipt !== "string" || !result.receipt || result.receipt.length > 4000)
-            throw failure("summary_invalid_response");
-          results[index] = { summary: result.summary, receipt: result.receipt };
+        check();
+        if (Date.now() >= partDeadline) throw firstPartError || failure("summary_timeout");
+        const result = await post({ conversation: part.conversation, large: { version: 1, phase: "part", transferId,
+          index, total: parts.length, totalChars: conversation.length, offset: part.offset } },
+        { signal: controller.signal, deadlineAt: partDeadline });
+        check();
+        // A failed request counts once, after the worker exhausts its retries.
+        if (result?.partError) {
+          firstPartError ||= result.partError;
+          if (++rawParts * 4 > parts.length) throw firstPartError;
+          results[index] = null;
           notify(++completed, "parts");
+          return;
         }
+        if (typeof result?.summary !== "string" || !result.summary.trim() || result.summary.length > 60000
+            || typeof result.receipt !== "string" || !result.receipt || result.receipt.length > 4000)
+          throw failure("summary_invalid_response");
+        results[index] = { summary: result.summary, receipt: result.receipt };
+        notify(++completed, "parts");
       } catch (error) {
         firstFailure ||= error;
         controller.abort(error); // Stop sibling requests before falling back.
@@ -97,7 +92,8 @@
         check();
       }
       notify(0, "parts");
-      await Promise.all(Array.from({ length: Math.min(MAX_PARALLEL_PARTS, parts.length) }, worker));
+      // Partitioning caps the fan-out at 16. Drain cancelled siblings before recovery.
+      await Promise.all(parts.map(summarizePart));
       if (firstFailure) throw firstFailure;
       check();
       if (rawParts) {

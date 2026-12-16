@@ -12,6 +12,7 @@ const RATE_LIMIT_HOUR_MS = 60 * 60 * 1000;
 const RATE_LIMIT_MAX_PER_MINUTE = 8;
 const RATE_LIMIT_MAX_PER_HOUR = 40;
 const RATE_LIMIT_MAX_CONCURRENT = 8;
+const LARGE_MAX_CONCURRENT = 16;
 const RATE_LIMIT_ENTRY_TTL_MS = 2 * RATE_LIMIT_HOUR_MS;
 const RATE_LIMIT_MAX_ENTRIES = 5000;
 const RATE_LIMIT_STATE_KEY = Symbol.for("cap-context.request-security.v1");
@@ -199,12 +200,13 @@ function consumeRateLimit(req, now = Date.now()) {
   return { allowed: true, remainingMinute: RATE_LIMIT_MAX_PER_MINUTE - entry.minuteCount };
 }
 
-// Each endpoint has its own bounded capacity. A single eight-part transfer
+// Each endpoint has its own bounded capacity. A full 16-part transfer
 // must leave ordinary summaries available on the same warm instance.
 function acquireRequestSlot({ large = false } = {}) {
   const counter = large ? "activeLargeRequests" : "activeRequests";
   const state = getRateLimitState();
-  if (state[counter] >= RATE_LIMIT_MAX_CONCURRENT) return null;
+  const limit = large ? LARGE_MAX_CONCURRENT : RATE_LIMIT_MAX_CONCURRENT;
+  if (state[counter] >= limit) return null;
 
   state[counter] += 1;
   let released = false;

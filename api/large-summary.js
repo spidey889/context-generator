@@ -32,7 +32,7 @@ function tokenHarborCredentials() {
 }
 
 // Chunk requests must not consume the ordinary summary endpoint's 8/minute
-// allowance. Parts and final merges share the large endpoint’s eight slots.
+// allowance. Parts and final merges share the large endpoint’s 16 slots.
 function consumeRateLimit(req, now = Date.now()) {
   const clients = globalThis[LIMIT_KEY] ||= new Map();
   const key = getHeader(req, "x-forwarded-for").split(",")[0]?.trim() || req.socket?.remoteAddress || "unknown-client";

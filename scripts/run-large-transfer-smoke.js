@@ -66,7 +66,7 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
         assert.equal(options.headers.Authorization, "Bearer synthetic-working-key");
         backupKeyCalls++;
       }
-      // Finish the first batch, then let the real primary/backup deadlines
+      // Let the first eight succeed and the remaining provider deadlines
       // expire. No worker debugger or synthetic client-side timeout is used.
       const inputPart = lateTimeoutSmoke ? JSON.parse(JSON.parse(options.body).messages[1].content).conversation : null;
       if (lateTimeoutSmoke && upstreamPartIndices.get(inputPart) >= 8) return new Promise((_resolve, reject) => {
@@ -210,7 +210,7 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
       let offset = 0; for (const part of parts) { assert.equal(part.large.offset, offset); offset += part.conversation.length; }
       if (backupKeySmoke) {
         assert.equal(backupKeyCalls, parts.length + 1);
-        assert.ok(primaryKeyCalls >= 1 && primaryKeyCalls <= 8, "Only the initial concurrent batch may encounter primary quota.");
+        assert.ok(primaryKeyCalls >= 1 && primaryKeyCalls <= parts.length, "Only the initial concurrent batch may encounter primary quota.");
         assert.equal(providerCalls, 2 * (parts.length + 1) + primaryKeyCalls);
       } else assert.equal(providerCalls, parts.length + 1);
       assert.ok(destination, "Successful summary opens the destination.");

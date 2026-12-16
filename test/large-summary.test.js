@@ -95,29 +95,29 @@ test("part receipts reject forgery, changed summaries, reordered, gapped, missin
     "ordinary progress does not change original identity");
 });
 
-test("eight large jobs leave all ordinary slots free and release capacity after completion", async t => {
+test("sixteen large jobs leave all ordinary slots free and release capacity after completion", async t => {
   let finish;
   const pending = new Promise(resolve => { finish = resolve; });
   let calls = 0;
   setup(t, async () => {
     calls++;
-    if (calls <= 8) await pending;
+    if (calls <= 16) await pending;
     return new Response(JSON.stringify({ choices: [{ message: { content: usefulSummary }, finish_reason: "stop" }] }));
   });
   const run = async index => {
     const res = response();
-    await handler(request({ conversation: "a".repeat(150000), large: { ...metadata, total: 8, index, offset: index * 150000 } }), res);
+    await handler(request({ conversation: "a".repeat(150000), large: { ...metadata, total: 16, totalChars: 2400000, index, offset: index * 150000 } }), res);
     return res.statusCode;
   };
-  const jobs = Array.from({ length: 8 }, (_, i) => run(i));
+  const jobs = Array.from({ length: 16 }, (_, i) => run(i));
   const ordinary = Array.from({ length: 8 }, () => acquireRequestSlot());
   try {
     assert.ok(ordinary.every(Boolean));
     assert.equal(acquireRequestSlot(), null);
     assert.equal(await run(0), 503);
-    assert.equal(calls, 8);
+    assert.equal(calls, 16);
     finish();
-    assert.deepEqual(await Promise.all(jobs), Array(8).fill(200));
+    assert.deepEqual(await Promise.all(jobs), Array(16).fill(200));
     assert.equal(await run(0), 200);
     assert.equal(acquireRequestSlot(), null, "Large completions cannot release ordinary slots.");
   } finally {
