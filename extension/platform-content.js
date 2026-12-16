@@ -131,9 +131,9 @@
   const CHATGPT_LOGGED_OUT_ERROR_MESSAGE = "Log in to ChatGPT, then try again.";
   const SUMMARY_RETRY_ERROR_TITLE = "Try again";
   const SUMMARY_RETRY_ERROR_MESSAGE = "Try again right now. We might have made a mistake. It almost never happens the second time.";
-  // Preserve ordinary routing through 1M; larger chats use the worker's bounded part requests.
+  // Preserve ordinary routing through 2M; larger chats use the worker's bounded part requests.
   const MIN_BACKEND_CONVERSATION_CHARS = 10000;
-  const MAX_BACKEND_CONVERSATION_CHARS = 1000000;
+  const MAX_BACKEND_CONVERSATION_CHARS = 2000000;
   const MAX_TRANSFER_CONVERSATION_CHARS = 4000000;
   // Claude, ChatGPT, Gemini and Grok need focus before composer hydration/verification.
   // Their source-side completion cue must finish before the background performs the focused paste.

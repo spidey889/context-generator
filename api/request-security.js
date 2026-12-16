@@ -1,4 +1,4 @@
-const MAX_CONVERSATION_CHARS = 1000000;
+const MAX_CONVERSATION_CHARS = 2000000;
 const MAX_CONVERSATION_BYTES = 4000000;
 // JSON escaping can make the request body larger than the UTF-8 transcript.
 // Keep enough headroom for the full conversation while staying below Vercel's 4.5 MB body limit.

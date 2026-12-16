@@ -45,7 +45,7 @@ function streamAnswer(firstMs, endMs, signal) {
 
 test("350k keeps its profile and prompt; only larger input gains output headroom", () => {
   const old = getSummaryProfile("x".repeat(350000));
-  for (const length of [350001, 500000, 1000000]) {
+  for (const length of [350001, 500000, 1000000, 2000000]) {
     const large = getSummaryProfile("x".repeat(length));
     assert.equal(large.maxTokens, 10000);
     assert.deepEqual({ ...large, maxTokens: 7000 }, old);
@@ -130,17 +130,18 @@ clockTest("a stalled 90-second NVIDIA completion leaves TokenHarbor its own full
     assert.ok(result.tokenharborMs >= 85000 && result.tokenharborMs < 85500);
   });
 
-test("the endpoint accepts a million-character structured Unicode conversation without changing turns", async t => {
+test("the endpoint accepts a two-million-character structured Unicode conversation without changing turns", async t => {
   configure(t);
   resetRequestSecurityForTests();
   const overhead = "ChatGPT conversation:\n\nUser: ".length;
-  const messages = [{ role: "user", text: "漢".repeat(1000000 - overhead) }];
+  const messages = [{ role: "user", text: "é".repeat(2000000 - overhead) }];
   let calls = 0;
   global.fetch = async (_url, options) => {
     calls++;
     const body = JSON.parse(options.body);
     assert.equal(body.model, NVIDIA);
     assert.equal(body.max_tokens, 10000);
+    assert.equal(body.reasoning.enabled, false);
     assert.deepEqual(JSON.parse(body.messages[1].content).messages, messages);
     return jsonAnswer();
   };
@@ -148,7 +149,7 @@ test("the endpoint accepts a million-character structured Unicode conversation w
   await handler({ method: "POST", headers: { origin: `chrome-extension://${"a".repeat(32)}`, "content-type": "application/json" },
     body: JSON.stringify({ platform: "ChatGPT", messages }) }, response);
   assert.equal(response.statusCode, 200);
-  assert.equal(response.payload.timing.inputChars, 1000000);
+  assert.equal(response.payload.timing.inputChars, 2000000);
   assert.equal(response.payload.timing.model, NVIDIA);
   assert.equal(calls, 1);
 });

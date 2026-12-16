@@ -4,7 +4,7 @@ This is the detailed reference for the summary provider chain, settings, deadlin
 
 ## Changing a model
 
-1. Edit the relevant slot under `summary` or `largeSummary` in `config/summary-models.json`. These routes are independent; changing the ordinary primary does not change the above-1M route. Keep the existing environment switch name unless an operational rename is intended.
+1. Edit the relevant slot under `summary` or `largeSummary` in `config/summary-models.json`. These routes are independent; changing the ordinary primary does not change the above-2M route. Keep the existing environment switch name unless an operational rename is intended.
 2. If the ID is new, add a `models` entry with its provider and display `label`; include required thinking/reasoning settings there. Keep previous entries so queued receipts and historical reports remain valid. A new provider/API shape still needs an adapter; this config supports the existing four provider APIs.
 3. Run `npm run models:sync`, then `npm run models:check` and `node --test --test-timeout=30000 test/summary-models.test.js` plus affected provider checks. Generated blocks and `config/summary-models-db.json` are maintained by the command. Update documentation of the active order when selections change.
 4. New IDs produce a SQL migration automatically. Deploy that migration and the Edge validator before enabling the matching backend route; release matching extension worker catalogs separately. A config edit cannot update already-installed extensions. Review availability, quality and the provider's terms before selecting a replacement; data-collection exceptions need owner approval.
@@ -13,7 +13,7 @@ The NVIDIA primary retains the existing OPENROUTER_DOTS_ENABLED switch. No datab
 
 ## When providers are used
 
-The extension uses the captured transcript's untrimmed JavaScript `String.length`, including role and platform labels. Below 10,000 characters it builds an exact local carry without a backend request. From 10,000 through 1,000,000 characters it requests an AI summary; above 1,000,000 it uses the separate large-chat route through 4,000,000 characters. Both routes permit collection only for the pinned NVIDIA Nemotron 3.5 Super VL free model. The serialized backend request has a separate 4,400,000-byte limit, so JSON escaping and message-array overhead can cause rejection even when the transcript is within its character limit. Backend profiles include a tiny local path for older clients. Capture and file-download limits are separate; see [LOGIC.md](../LOGIC.md#capture).
+The extension uses the captured transcript's untrimmed JavaScript `String.length`, including role and platform labels. Below 10,000 characters it builds an exact local carry without a backend request. From 10,000 through 2,000,000 characters it requests an AI summary; above 2,000,000 it uses the separate large-chat route through 4,000,000 characters. Above 1M the worker also uses parts for text or payloads too large for ordinary transport. Both routes permit collection only for the pinned NVIDIA Nemotron 3.5 Super VL free model. The serialized backend request has a separate 4,400,000-byte limit, so JSON escaping and message-array overhead can cause rejection even when the transcript is within its character limit. Backend profiles include a tiny local path for older clients. Capture and file-download limits are separate; see [LOGIC.md](../LOGIC.md#capture).
 
 The captured text is untrusted input to the shared summary prompt. Useful output is accepted even if it is short, token-limited or has imperfect headings; refusals and substantively empty output advance the fallback chain. The checks cannot verify that all facts or constraints survived. See [summary validation](summary-validation.md) and the current prompt contract in [LOGIC.md](../LOGIC.md#prompt-and-output-policy).
 
@@ -26,7 +26,7 @@ Backend profiles determine output allowances, not provider priority. Word target
 | Medium | 8,001–60,000 | 700 | 1,900 | 3,000 + 6,000 |
 | Large | 60,001–210,000 | 1,200 | 4,200 | 6,000 + 8,000 |
 | Extra-large | 210,001–350,000 | 1,800 | 7,000 | 10,000 + 10,000 |
-| Larger chats | 350,001–1,000,000 | 1,800 | 10,000 | Not routed to Gemini |
+| Larger chats | 350,001–2,000,000 | 1,800 | 10,000 | Not routed to Gemini |
 
 DeepSeek's 8,192 additional reasoning tokens are added to its listed cap. Limits describe the requested generation allowance, not a guarantee that a provider will produce a particular length or faithful summary.
 
@@ -46,9 +46,9 @@ For generated summaries of up to 350,000 characters, routes run in this order. M
 
 `OPENROUTER_ENABLED=false` bypasses every OpenRouter model. Enabling a paused candidate requires the exact value `true`; check its availability and data policy first. The main TokenHarbor key uses the first enabled `TOKENHARBOR_MODELS` entry, currently DeepSeek. The backup uses the pinned DeepSeek model, including if the main key is absent; blank or duplicate keys are skipped. A failed main key may fall back to the second key only while shared time remains. There is no picker setting, random model selection, paid substitute or automatic provider model list. Ling and Apodex are retired from current routing; historical Ling/Space Bunny 2 receipts remain valid.
 
-For **350,001–1,000,000 characters**, use only enabled OpenRouter NVIDIA once, then the first configured TokenHarbor key once. No Qwen, Gemma, second TokenHarbor attempt, Google or Mistral route runs for these larger inputs. A backup key may be the first configured key when the main key is absent. If neither attempt succeeds, return the exact local carry.
+For **350,001–2,000,000 characters**, use only enabled OpenRouter NVIDIA once, then the first configured TokenHarbor key once. No Qwen, Gemma, second TokenHarbor attempt, Google or Mistral route runs for these larger inputs. A backup key may be the first configured key when the main key is absent. If neither attempt succeeds, return the exact local carry.
 
-The optional `OPENROUTER_MAIN_API_KEY` selects the main account for this ordinary endpoint through 1M characters. An absent/blank setting keeps the existing `OPENROUTER_API_KEY`; provider errors do not switch between these OpenRouter keys. Above-1M part requests and final consolidation keep using `OPENROUTER_API_KEY` through `/api/large-summary`, even though each individual part is smaller than 1M. Configure the new key server-side and deploy the backend to activate the split.
+The optional `OPENROUTER_MAIN_API_KEY` selects the main account for this ordinary endpoint through 2M characters. An absent/blank setting keeps the existing `OPENROUTER_API_KEY`; provider errors do not switch between these OpenRouter keys. Multipart requests and final consolidation keep using `OPENROUTER_API_KEY` through `/api/large-summary`, even though each individual part is smaller than 1M. Configure the new key server-side and deploy the backend to activate the split.
 
 ## Time budgets and retry rules
 

@@ -127,7 +127,7 @@ During eligible DOM recovery, a fresh native measurement runs alongside scrollin
 | Native history response | 32,000,000 bytes | Includes metadata and unselected branches |
 | Supported text file | 4,100,000 bytes | Eligibility and decoding are separate checks |
 | Verified transcript | 4,000,000 JS string units and 16,000,000 UTF-8 bytes | Includes role labels and captured file text |
-| Ordinary API | 1,000,000 units, 4,000,000 text bytes, 4,400,000 request bytes | JSON escaping and metadata add bytes |
+| Ordinary API | 2,000,000 units, 4,000,000 text bytes, 4,400,000 request bytes | JSON escaping and metadata add bytes |
 | Large API | 3,000,000 request bytes per call | The provider wraps the content again |
 
 Claude pasted cards, ChatGPT large pastes and DeepSeek supported files can produce `skippedFiles`. Keep readable content. Names alone cannot make an empty capture usable. DeepSeek → ChatGPT also uses `omittedFiles` for oversized files. The source combines both lists **after** carry assembly and quotes filenames as data in a re-upload request. Exclude unsupported bodies such as PDFs. Never upload files automatically.
@@ -154,9 +154,11 @@ Route on the untrimmed captured JavaScript `String.length` before JSON escaping.
 | --- | --- | --- |
 | Below 10,000 | Exact local carry. No summary request. | Paste recovery still applies |
 | 10,000–350,000 | `/api/summarize` · ordinary provider chain | Eligible failures retain the verified transcript for delivery |
-| 350,001–1,000,000 | Same endpoint · primary OpenRouter model then one available TokenHarbor key | Same ordinary recovery |
-| 1,000,001–4,000,000 | `/api/large-summary` · parallel parts | Mixed carry or manual copy as described below |
+| 350,001–2,000,000 | Same endpoint · primary OpenRouter model then one available TokenHarbor key | Same ordinary recovery |
+| 2,000,001–4,000,000 | `/api/large-summary` · parallel parts | Mixed carry or manual copy as described below |
 | Above 4,000,000 | Reject at capture | Never truncate to fit |
+
+For chats above 1M through 2M, the worker uses parts if the transcript exceeds 4,000,000 UTF-8 bytes or the serialized request exceeds 4,400,000 bytes. The server still accepts multipart requests above 1M from older extensions. OpenRouter reasoning stays disabled.
 
 An ordinary request can fail before reaching a provider. Check payload bytes, cancellation and extension reload first. The worker can reuse an ordinary summary from its two-minute memory cache. Check `summary_cache_hit`, `summary_mode` and `summary_fallback` before attributing a result to a model.
 
@@ -174,7 +176,7 @@ Use `createSummaryWithFallback` for route selection and `fetchWithRetry` for an 
 | --- | --- | --- |
 | Through 350k, both gateways | 270 s chain. With one OpenRouter model, start TokenHarbor at 45 s if still pending, or immediately on failure. The first complete accepted result cancels its peer. If neither completes, return the first useful token-limited answer before funded fallback. Both share 90 s including request setup. Overlap preserves the preview without resetting it or mixing deltas. Multiple OpenRouter candidates retain their sequential 45 s allocation. TokenHarbor keys share 45 s. | A temporary failure gets at most one same-model retry after 450 ms inside its existing slice. |
 | Through 350k, one gateway missing | TokenHarbor alone gets up to 90 s. Without TokenHarbor the first configured route gets up to 90 s. Remaining routes divide 180 s, at most 90 s each. | Enabling a candidate or switching keys does not extend the chain. |
-| 350,001 through 1M | One NVIDIA attempt and one TokenHarbor attempt, up to 90 s each. | No same-model retry. A configured backup key can stand in for an absent primary. No second TokenHarbor attempt. |
+| 350,001 through 2M | One NVIDIA attempt and one TokenHarbor attempt, up to 90 s each. | No same-model retry. A configured backup key can stand in for an absent primary. No second TokenHarbor attempt. |
 
 With both gateways and all three funded routes available, the funded routes get up to 60 s each. A reservation in [funded-summary-budget.js](api/funded-summary-budget.js) precedes every Gemini or Mistral attempt, including retries. Shared IP and global UTC-day budgets must succeed before dispatch. A disconnected caller cancels pending work.
 
@@ -192,11 +194,11 @@ With both gateways and all three funded routes available, the funded routes get 
 
 [Partition and assemble](extension/large-transfer.js) · [Worker retries](extension/background.js) · [Provider race](api/large-summary.js) · [Receipts](api/large-summary-protocol.js)
 
-- Split at up to 260,000 units, reducing for wire size and preserving surrogate pairs and CRLF. Dispatch all parts together (up to 16). Each warm backend instance has 16 large-request slots separate from eight ordinary slots. Browser connections and provider quotas can still queue work. Results retain source order. The worker reserves time for final assembly and delivery.
+- Split at up to 500,000 units. Reduce for wire size, preserve surrogate pairs and CRLF, and share a tail of 8,000 units or less across the final two parts. Dispatch all parts together (up to 16). Each warm backend instance has 16 large-request slots separate from eight ordinary slots. Browser connections and provider quotas can still queue work. Results retain source order. The worker reserves time for final assembly and delivery.
 - Each part and final merge runs OpenRouter and TokenHarbor **concurrently** under one 75-second server deadline. The first valid answer wins. Cancellation of the losing request is expected. Provider durations overlap.
 - TokenHarbor **429** can rotate once to a distinct backup within that deadline. Warm instances respect cooldowns. **403** ends that route without rotation. A peer can still succeed. If quota is the only recoverable failure, the worker honors the returned wait within its deadline.
 - Inspect the final stream result even after HTTP 200. Match `large_summary_requests` and `provider_failures` by phase and zero-based index. A quick 403 and a later timeout can belong to the same part. A missing provider error cannot identify the timeout cause.
-- All parts succeeded → verify the ordered receipt chain and request a final summary. Only the final merge can authenticate the combined AI result.
+- All parts succeeded → verify the ordered receipt chain and request a final summary. Only the final merge can authenticate the combined AI result. The merge gets 16,000 output tokens regardless of how short the intermediate summaries are. Parts keep their usual profiles. A token-limited answer cannot win either phase.
 - Eligible transient failures after retries → keep original text for at most one quarter of parts, label each section and assemble locally. For 15 parts, three failures qualify and four exceed the limit. No final merge or combined proof for this path.
 - Too many failures or an unusable final result → offer the full verified transcript for manual copy. Never substitute a missing receipt, access denial or cancellation with an invented successful part.
 
@@ -210,7 +212,7 @@ With both gateways and all three funded routes available, the funded routes get 
 
 `summarizeLargeWithBackend` records a part as failed after its retry opportunity. Distinguish `failed` from `cancelled` siblings. The first failure can abort others. A part with 50 s left can hit the worker deadline before a fresh 75 s provider race finishes.
 
-[verifyParts](api/large-summary-protocol.js) checks the signed identity, ordered indexes, offsets, lengths, summary hashes and receipt lifetime (10 minutes). Coverage must start at zero and end exactly at `totalChars`. Never trim parts independently or splice receipts from different attempts. The client normally partitions at 260k, below the protocol's 750k per-part ceiling. The smaller limit protects provider capacity and the extra encoding layer.
+[verifyParts](api/large-summary-protocol.js) checks the signed identity, ordered indexes, offsets, lengths, summary hashes and receipt lifetime (10 minutes). Coverage must start at zero and end exactly at `totalChars`. Never trim parts independently or splice receipts from different attempts. The client normally partitions at 500k, below the protocol's 750k per-part ceiling. The smaller limit protects provider capacity and the extra encoding layer.
 
 ### Prompt and output policy
 

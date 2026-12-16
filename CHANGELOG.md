@@ -6,6 +6,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-16
 
+- **Larger single summaries and fewer parallel parts.** Use one summary request through 2M characters when the payload fits, then dispatch up to 500k characters per part through 4M. Keep OpenRouter reasoning disabled. In synthetic tests, one request finished faster through 2M, and 500k parts beat 250k at 3.5M under test-key pacing. These runs do not guarantee production latency or accuracy.
+  Give the final merge 16,000 output tokens instead of 10,000. Keep rejecting truncated answers. The benchmark reported a cut-off merge but did not identify the production cap as its cause.
+  Preserve multipart compatibility above 1M for older clients and byte-heavy chats. Raise only the existing provider failure input-count validator to 2M in SQL and Edge.
+
 - **Routine PR auto-merge.** #71 passed required checks but stayed open because the agent stopped after creating it. The shared CLI command now opens a PR and verifies squash auto-merge in one step. Sensitive changes retain their separate review process.
 
 - **Reviewer findings become GitHub issues.** OpenCode and CodeRabbit now open one issue per finding, including P3/Trivial and Info notes, with titles ending "(by OpenCode)" or "(by CodeRabbit)" and an "Opened automatically by ..." footer like Instinct. OpenCode findings are published by a workflow triggered by review completion from the trusted default branch, and a second workflow checks out the PR base commit to handle CodeRabbit reviews because its repository config cannot create issues automatically. Both workflows sweep every review on the PR, read all API pages, use real PR links, and dedupe repo-wide with line-number-insensitive finding identities verified against automation-authored issues. Clean reviews never open an issue, existing markers in user-authored issues or PRs are ignored, and both reviewers remain advisory with unchanged merge gates.

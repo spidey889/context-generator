@@ -1708,9 +1708,9 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
   await checkRemoteControls("transfers", getPlatformFromUrl(sourceTab?.url));
   checkTransferDeadline(deadlineAt);
   await checkTransferSource(operation);
-  // Keep the established <=1M transport/cache/retry path intact. Larger chats
+  // Keep the established <=2M transport/cache/retry path intact. Larger chats
   // have their own bounded part protocol and never share partial cache entries.
-  if (typeof conversation === "string" && conversation.length > 1000000)
+  if (typeof conversation === "string" && conversation.length > 2000000)
     return summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation);
   const conversationText = conversation?.trim();
   if (!conversationText) {
@@ -1721,6 +1721,9 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
   // Identical flattened text can represent different native message boundaries.
   // Cache and share only requests with the same complete model input.
   const cacheKey = JSON.stringify(payload);
+  // Byte-heavy chats that previously used parts must still fit the transport.
+  if (conversation.length > 1000000 && new TextEncoder().encode(conversation).length > 4000000)
+    return summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation);
   const cachedEntry = getCachedSummaryEntry(cacheKey);
   if (cachedEntry) {
     const cachedResult = createCacheHitSummaryResult(cachedEntry);
@@ -1778,6 +1781,10 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
   } catch (error) {
     checkTransferOperation(operation);
     checkTransferDeadline(deadlineAt);
+    // Escaping, message boundaries and telemetry can push the final JSON over
+    // the wire limit. Each waiter needs its own signed part chain.
+    if (conversation.length > 1000000 && error?.code === "request_too_large")
+      return summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation);
     throw error;
   } finally {
     clearTimeout(timeout);

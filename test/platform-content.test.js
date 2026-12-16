@@ -1296,7 +1296,7 @@ clockTest("summary label lineup cannot affect local carries or replace real part
   hooks.setHandoffProgress("summary", "active");
   t.mock.timers.tick(60000);
   assert.equal(label.textContent, "Summarizing", "A slow local destination must never start the AI label lineup.");
-  hooks.setHandoffProgress("summary", "active", "Claude", 1000001);
+  hooks.setHandoffProgress("summary", "active", "Claude", 2000001);
   t.mock.timers.tick(60000);
   assert.equal(label.textContent, "Summarizing", "Large chats keep their dedicated part/combine presentation.");
   hooks.setHandoffProgress("summary", "active", "Claude", 20000);
@@ -3055,12 +3055,12 @@ test("direct and AI ranges use exact captured character boundaries on every plat
       assert.equal(stats.summary.fallback.used, false);
     }
     assert.equal(summaryRequests, 0, hostname);
-    for (const transcript of ["x".repeat(10000), "x".repeat(350000), "x".repeat(350001), "x".repeat(500000), "x".repeat(1000000), `${" ".repeat(9999)}x`]) {
+    for (const transcript of ["x".repeat(10000), "x".repeat(350000), "x".repeat(350001), "x".repeat(500000), "x".repeat(2000000), `${" ".repeat(9999)}x`]) {
       assert.equal(await hooks.summarizeWithBackend(transcript), "AI must never replace this tiny transcript.");
     }
     assert.equal(summaryRequests, 6, `${hostname}: both inclusive AI boundaries and untrimmed length use the backend`);
     const requestsBeforeRejectedTransfers = runtimeRequests;
-    for (const length of [1000001, 4000000]) {
+    for (const length of [2000001, 4000000]) {
       assert.equal(await hooks.summarizeWithBackend("x".repeat(length)), "AI must never replace this tiny transcript.");
     }
     const requestsBeforeOversize = runtimeRequests;
@@ -3084,7 +3084,7 @@ test("large summary transport keeps the exact flat source without duplicating st
   } });
   const trace = hooks.createTransferTrace("gemini", "test");
   trace.conversationMessages = [{ role: "user", text: "already present in captured text" }];
-  for (const length of [1000000, 1000001]) {
+  for (const length of [2000000, 2000001]) {
     const source = "x".repeat(length - 5) + "\r\n  z";
     assert.equal(await hooks.summarizeWithBackend(source, trace), "Verified AI summary");
     assert.equal(requests.at(-1).conversation, source);
@@ -3121,7 +3121,7 @@ test("large local recovery offers the full transcript before destination waits a
   const flowStart = PLATFORM_CONTENT_SOURCE.indexOf("  async function runContextFlow(");
   const flowEnd = PLATFORM_CONTENT_SOURCE.indexOf("  function showContextTransferFailure(", flowStart);
   const code = new vm.Script(PLATFORM_CONTENT_SOURCE.slice(flowStart, flowEnd) + "\nglobalThis.runFlow = runContextFlow;");
-  const transcript = " \r\nUser: Original source\r\n" + "z".repeat(1000000) + "\r\n End \r\n ";
+  const transcript = " \r\nUser: Original source\r\n" + "z".repeat(2000000) + "\r\n End \r\n ";
   for (const failure of ["summary_failed", "request_too_large"]) {
     const messages = [];
     let shown = null;
@@ -3196,7 +3196,7 @@ test("a large local recovery cannot reopen a copy box over a newer source attemp
     resetRunningFlag: () => { staleActions++; }, notifyBackground: () => { staleActions++; }
   });
   new vm.Script(PLATFORM_CONTENT_SOURCE.slice(start, end) + "\nglobalThis.runFlow = runContextFlow;").runInContext(context);
-  await context.runFlow("gemini", new Promise(() => {}), "x".repeat(1000001), trace);
+  await context.runFlow("gemini", new Promise(() => {}), "x".repeat(2000001), trace);
   assert.equal(staleActions, 0, "The old attempt cannot show feedback or unlock the new attempt.");
 });
 
@@ -3207,7 +3207,7 @@ test("large summary progress belongs only to its pending live source attempt", a
   const label = new FakeElement({ text: "Summarizing" });
   hooks.registerElementId("context-generator-text-label", label);
   const trace = hooks.beginTransferAttempt("gemini", "test");
-  const pending = hooks.summarizeWithBackend("x".repeat(1000001), trace);
+  const pending = hooks.summarizeWithBackend("x".repeat(2000001), trace);
   const progress = (fields = {}) => hooks.runtimeMessageListeners[0]({
     type: "LARGE_SUMMARY_PROGRESS", transferId: trace.id, completed: 1, total: 3, phase: "parts", ...fields
   }, {}, () => {});
