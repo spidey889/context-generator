@@ -5980,3 +5980,44 @@ clockTest("a deferred paste backup stays hidden after its destination identity c
   assert.equal(notice["copy-again"].onclick, null);
   assert.equal((await paste).code, "conversation_changed");
 });
+
+clockTest("the paste backup survives same-landing redirects before and after being shown", async () => {
+  const hooks = loadPlatformContent([], "claude.ai", { visibilityState: "hidden" });
+  const notice = registerPasteBackupNotice(hooks);
+  const paste = new Promise(resolve => hooks.runtimeMessageListeners[0]({
+    type: "PASTE_CONTEXT", destination: "claude", text: "Synthetic summary",
+    transferId: "same-landing", deadlineAt: Date.now() + 10000
+  }, {}, resolve));
+  hooks.popstate("/new/");
+  hooks.setVisibility("visible");
+  const copy = notice["copy-again"].onclick;
+  assert.equal(typeof copy, "function");
+  hooks.popstate("/new");
+  assert.equal(notice["copy-again"].onclick, copy);
+  hooks.popstate("/chat/different-chat");
+  assert.equal(notice["copy-again"].onclick, null);
+  assert.equal((await paste).code, "conversation_changed");
+});
+
+clockTest("a source-loss cancellation can keep the backup but not the paste", async () => {
+  for (const visibilityState of ["visible", "hidden"]) {
+    const hooks = loadPlatformContent([], "chatgpt.com", { visibilityState });
+    const notice = registerPasteBackupNotice(hooks);
+    const listener = hooks.runtimeMessageListeners[0];
+    const transferId = "settled-destination";
+    const paste = new Promise(resolve => listener({
+      type: "PASTE_CONTEXT", destination: "chatgpt", text: "Synthetic summary",
+      transferId, deadlineAt: Date.now() + 10000
+    }, {}, resolve));
+    const cancel = (preservePasteBackup) => listener({ type: "CANCEL_TRANSFER", transferId, preservePasteBackup },
+      { id: "cap-context-test" }, () => {});
+    cancel(true);
+    hooks.setVisibility("visible");
+    assert.equal((await paste).code, "user_cancelled");
+    assert.equal(typeof notice["copy-again"].onclick, "function");
+    cancel(false);
+    cancel(true);
+    assert.equal(notice["copy-again"].onclick, null);
+    hooks.teardownContextGeneratorInstance();
+  }
+});
