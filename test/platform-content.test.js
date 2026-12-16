@@ -5890,3 +5890,29 @@ test("active DOM capture keeps scrolling past 480 advances and captures the last
     assert.notEqual(trace.diagnostics.sweep_exit, "max-advances-reached");
   } finally { hooks.teardownContextGeneratorInstance(); t.mock.timers.reset(); }
 });
+
+test("paste backup survives time and tab switches but clears on navigation and the next transfer", async () => {
+  const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/" });
+  const notice = {};
+  for (const id of ["overlay", "title", "text", "mark", "dismiss", "copy-again"]) {
+    notice[id] = new FakeElement();
+    notice[id].style.setProperty = function (name, value) { this[name] = value; };
+    hooks.registerElementId(`context-generator-error-${id}`, notice[id]);
+  }
+  notice.overlay.querySelector = selector => selector.endsWith("copy-again") ? notice["copy-again"] : null;
+  const show = () => hooks.showErrorOverlay("Copy manually", { text: "summary", pasteBackup: true, pendingCopy: true });
+  show();
+  hooks.setVisibility("hidden");
+  await hooks.delay(1); // Check the timer directly instead of sleeping for 16 seconds.
+  hooks.setVisibility("visible");
+  assert.equal(notice.overlay.contextGeneratorHideTimer, null);
+  assert.equal(typeof notice["copy-again"].onclick, "function");
+  hooks.popstate("/c/another");
+  assert.equal(notice["copy-again"].onclick, null);
+  show();
+  hooks.dispatchWindowEvent("pagehide");
+  assert.equal(notice["copy-again"].onclick, null);
+  show();
+  hooks.beginTransferAttempt("claude", "destination tile");
+  assert.equal(notice["copy-again"].onclick, null);
+});
