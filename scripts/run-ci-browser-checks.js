@@ -81,9 +81,9 @@ async function runCheck(check, index, { artifactRoot = ARTIFACT_ROOT, signal } =
     let reason = "";
     let forceTimer;
     const kill = signalName => {
+      if (!child.pid) return; // A failed spawn has no process group.
       try {
-        // Kill the entire Linux process group, including Xvfb and Brave, so a
-        // timeout/cancellation cannot leave a browser running beside later cases.
+        // On Linux the fixture group includes Xvfb and Brave.
         if (process.platform === "win32") child.kill(signalName);
         else process.kill(-child.pid, signalName);
       } catch (error) { if (error.code !== "ESRCH") reason ||= error.message; }
@@ -102,14 +102,12 @@ async function runCheck(check, index, { artifactRoot = ARTIFACT_ROOT, signal } =
     child.on("close", (code, terminationSignal) => {
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
-      // The wrapper can close before Brave. Finish stopping the group before
-      // releasing this slot, rather than leaving orphaned browsers behind.
-      if (forceTimer) {
-        kill("SIGKILL");
-        clearTimeout(forceTimer);
-      }
-      resolve({ id: check.id, name: check.name, passed: code === 0 && !reason,
-        reason: reason || (code === 0 ? "" : "Exit " + code + (terminationSignal ? " (" + terminationSignal + ")" : "")),
+      if (code !== 0) reason ||= "Exit " + code + (terminationSignal ? " (" + terminationSignal + ")" : "");
+      // Even an early failure can leave Brave in the wrapper's process group.
+      // Attempt cleanup before releasing the slot, preserving the original error.
+      clearTimeout(forceTimer);
+      if (forceTimer || (reason && process.platform !== "win32")) kill("SIGKILL");
+      resolve({ id: check.id, name: check.name, passed: !reason, reason,
         durationMs: Math.round(performance.now() - started), logPath });
     });
   });
