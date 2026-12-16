@@ -8105,6 +8105,11 @@
       showErrorOverlay(remoteDisabledError());
       return;
     }
+    // Personal agents use a separate transcript that the ChatGPT reader cannot capture.
+    if (currentPlatform.id === "chatgpt" && /^\/dots(?:\/|$)/.test(window.location.pathname)) {
+      showErrorOverlay("Cap Context doesn’t support personal AI agents yet.", { userNotice: true });
+      return;
+    }
     traceChatGptCapture("picker_open");
     hideErrorOverlay(undefined, { immediate: true });
     hideOnboardingNudge();
