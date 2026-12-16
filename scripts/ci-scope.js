@@ -3,7 +3,7 @@ const { execFileSync } = require("node:child_process");
 const { isDeepStrictEqual } = require("node:util");
 
 const PUBLIC_PAGES = new Set(["privacy.html"]);
-const DOCUMENTS = new Set(["README.md", "LOGIC.md", "CHANGELOG.md", "PRIVACY.md", "LICENSE", "CNAME"]);
+const DOCUMENTS = new Set(["README.md", "LOGIC.md", "CHANGELOG.md", "PRIVACY.md", "LICENSE", "CNAME", ".github/pull_request_template.md"]);
 const SHA = /^[0-9a-f]{40}$/;
 
 function git(args, cwd) {

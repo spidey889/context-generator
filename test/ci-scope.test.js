@@ -9,11 +9,11 @@ const { classifyChanges, getScope } = require("../scripts/ci-scope");
 const changed = path => ({ path, oldMode: "100644", newMode: "100644" });
 
 test("CI light scope admits public media and docs while mixed/runtime/config changes stay full", () => {
-  const light = ["README.md", "LOGIC.md", "CHANGELOG.md", "PRIVACY.md", "LICENSE", "CNAME", "docs/usage.md", "brag/brag.jpg", "brag/brag.mp4"];
+  const light = ["README.md", "LOGIC.md", "CHANGELOG.md", "PRIVACY.md", "LICENSE", "CNAME", ".github/pull_request_template.md", "docs/usage.md", "brag/brag.jpg", "brag/brag.mp4"];
   assert.equal(classifyChanges(light.map(changed)), "light");
   for (const file of ["extension/icon128.png", "extension/manifest.json", "extension/platform-content.js", "api/summarize.js",
     "supabase/migrations/change.sql", "package-lock.json", ".github/workflows/regression-gate.yml", "scripts/ci-scope.js",
-    "test/ci-scope.test.js", "analysis/index.html", "tools/helper.js", "_config.yml", "unknown.txt", "brag/unsafe.svg"]) {
+    ".github/other.md", "test/ci-scope.test.js", "analysis/index.html", "tools/helper.js", "_config.yml", "unknown.txt", "brag/unsafe.svg"]) {
     assert.equal(classifyChanges([...light.map(changed), changed(file)]), "full", file);
   }
   for (const mode of ["120000", "160000", "100755"]) {
