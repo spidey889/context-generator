@@ -49,6 +49,42 @@ test("Brave startup fails after two timeouts and never retries a missing executa
   assert.equal(attempts, 1);
 });
 
+test("Brave startup releases an unconfirmed shutdown without launching another browser", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const captureOutput of [false, true]) {
+    const calls = [];
+    const onOutput = captureOutput ? () => {} : undefined;
+    const pipe = name => Object.assign(new EventEmitter(), {
+      destroy() { calls.push(name + " destroyed"); }
+    });
+    const child = Object.assign(new EventEmitter(), {
+      pid: 123,
+      exitCode: null,
+      signalCode: null,
+      stdout: captureOutput ? pipe("stdout") : null,
+      stderr: captureOutput ? pipe("stderr") : null,
+      kill(signal) { calls.push(signal); return true; },
+      unref() { calls.push("unref"); }
+    });
+    const rejected = assert.rejects(startBrave("unused", [], {
+      executable: "fake", onOutput, timeoutMs: 0,
+      launch() { calls.push("launch"); return child; }
+    }), error => {
+      assert.deepEqual(calls, ["launch", "SIGKILL",
+        ...(captureOutput ? ["stdout destroyed", "stderr destroyed"] : []), "unref"]);
+      assert.match(error.message, /Brave did not stop after startup timeout \(PID 123\)/);
+      return true;
+    });
+
+    t.mock.timers.tick(4999);
+    await Promise.resolve();
+    assert.deepEqual(calls, ["launch", "SIGKILL"]);
+    t.mock.timers.tick(1);
+    await rejected;
+    assert.equal(child.listenerCount("exit"), 0);
+  }
+});
+
 function nativeInputPage(deliveries, { obscured = false, closeOnInput = false } = {}) {
   const listeners = new Map();
   const calls = [];

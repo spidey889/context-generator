@@ -114,6 +114,22 @@ test("CI child processes preserve nonzero exits and separate complete stdout/std
   });
 });
 
+test("CI attempts group cleanup before returning an early fixture failure", { skip: process.platform === "win32" }, async t => {
+  const artifactRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cap-ci-cleanup-"));
+  t.after(() => fs.rmSync(artifactRoot, { recursive: true, force: true }));
+  const signals = [];
+  t.mock.method(process, "kill", (pid, signal) => { signals.push([pid, signal]); });
+  for (const code of [0, 17]) {
+    const result = await runCheck({
+      id: "exit-" + code, name: "Early exit", timeoutMs: 10000, command: process.execPath,
+      args: ["-e", "console.log(process.pid); process.exitCode = " + code], env: {}
+    }, code, { artifactRoot });
+    const pid = Number(fs.readFileSync(result.logPath, "utf8").trim());
+    assert.deepEqual(signals, code === 0 ? [] : [[-pid, "SIGKILL"]]);
+    assert.equal(result.reason, code === 0 ? "" : "Exit 17");
+  }
+});
+
 test("CI timeouts and cancellation fail the case and release its process", async t => {
   const artifactRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cap-ci-deadline-"));
   t.after(() => fs.rmSync(artifactRoot, { recursive: true, force: true }));
