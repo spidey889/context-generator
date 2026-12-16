@@ -1283,6 +1283,7 @@ async function startBrave(profileRoot, args, { onOutput, windowsHide = false,
     const portFile = path.join(profile, "DevToolsActivePort");
     const deadline = Date.now() + timeoutMs;
     let ready = false;
+    let reason;
     try {
       while (!exited() && !launchError && Date.now() < deadline) {
         let contents = "";
@@ -1299,17 +1300,27 @@ async function startBrave(profileRoot, args, { onOutput, windowsHide = false,
         await new Promise(resolve => setTimeout(resolve, 120));
       }
       if (launchError) throw launchError;
-      const reason = exited() ? "Brave exited before DevTools startup: " + (child.signalCode ?? child.exitCode)
+      reason = exited() ? "Brave exited before DevTools startup: " + (child.signalCode ?? child.exitCode)
         : "Timed out waiting for Brave DevTools startup after " + timeoutMs + " ms";
       if (profile !== profileRoot) throw new Error(reason + " (second launch)");
-      console.warn(reason + ". Retrying once with a fresh profile.");
     } finally {
       if (!ready && !exited() && child.pid) {
-        child.kill("SIGKILL");
-        await waitForProcessExit(child, 5000);
-        if (!exited()) throw new Error("Brave did not stop after startup timeout");
+        try {
+          child.kill("SIGKILL");
+          await waitForProcessExit(child, 5000);
+          if (!exited()) throw new Error(`Brave did not stop after startup timeout (PID ${child.pid})`);
+        } finally {
+          if (!exited()) {
+            // Startup never handed off this child. Release the pipes as well as
+            // the process handle so an unconfirmed exit cannot keep Node alive.
+            child.stdout?.destroy();
+            child.stderr?.destroy();
+            child.unref();
+          }
+        }
       }
     }
+    console.warn(reason + ". Retrying once with a fresh profile.");
   }
 }
 
