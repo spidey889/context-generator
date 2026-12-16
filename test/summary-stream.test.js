@@ -113,6 +113,54 @@ for (const provider of ["tokenharbor", "openrouter", "gemini", "mistral"]) {
   });
 }
 
+for (const outcome of ["primary", "backup", "invalid backup", "truncated backup", "cancel", "timeout"]) {
+  clockTest("45s overlapping gateways: " + outcome, { tickMs: 1000, maxElapsedMs: 95000 }, async t => {
+    configure(t);
+    const calls = [], deltas = [], failures = [], start = Date.now();
+    const caller = new AbortController();
+    global.fetch = async (url, { signal }) => {
+      const primary = url.includes("openrouter");
+      calls.push({ at: Date.now() - start, signal });
+      if (url.includes("googleapis")) return responseFrom(answerStream("gemini"));
+      if (!primary && outcome === "cancel") caller.abort();
+      if (!primary && outcome === "invalid backup") return responseFrom(answerStream("tokenharbor", ""));
+      if (!primary && outcome === "truncated backup") return responseFrom(frame(chatChunk("Only half the project", "length")) + "data: [DONE]\n\n");
+      const wins = primary ? ["primary", "invalid backup", "truncated backup"].includes(outcome) : outcome === "backup";
+      return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(encoder.encode(frame(chatChunk(primary ? "Primary " : "Backup "))));
+        signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+        if (wins) setTimeout(() => {
+          controller.enqueue(encoder.encode(answerStream("openrouter", "completed the project handoff.")));
+          controller.close();
+        }, primary ? 50000 : 1000);
+      }}), { headers: { "content-type": "text/event-stream" } });
+    };
+    const pending = createSummaryWithFallback({ conversation, profile: getSummaryProfile(conversation),
+      openrouterApiKey: "test", tokenharborApiKey: "test", geminiApiKey: "test",
+      requestContext: { signal: caller.signal, onDelta: delta => deltas.push(delta), onProviderFailure: event => failures.push(event) } });
+    if (outcome === "cancel") {
+      await assert.rejects(pending, { name: "AbortError" });
+      assert.ok(calls.every(call => call.signal.aborted));
+    } else {
+      const result = await pending;
+      if (outcome === "timeout") {
+        assert.equal(result.provider, "gemini");
+        assert.equal(calls[2].at, 90000);
+      } else {
+        const backup = outcome === "backup";
+        assert.equal(result.provider, backup ? "tokenharbor" : "openrouter");
+        assert.match(result.summary, backup ? /Backup completed/ : /Primary completed/);
+        assert.equal(result.fallback.used, backup);
+        assert.equal(calls[backup ? 0 : 1].signal.aborted, true);
+        assert.equal(calls[backup ? 1 : 0].signal.aborted, false);
+        assert.deepEqual(deltas, ["Primary "]);
+        assert.equal(failures.length, outcome.endsWith(" backup") ? 1 : 0);
+      }
+    }
+    assert.deepEqual(calls.map(call => call.at), outcome === "timeout" ? [0, 45000, 90000] : [0, 45000]);
+  });
+}
+
 clockTest("silent OpenRouter advances at 30s, then DeepSeek gets its own 45s before Gemini", { tickMs: 1000, maxElapsedMs: 90000 }, async t => {
   configure(t);
   const requests = [];

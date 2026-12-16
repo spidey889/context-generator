@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-16
 
+- **Keep a slow primary summary running when the backup starts.** A 323,660-character transfer lost an active answer at 45 seconds. The default ordinary chain now starts DeepSeek then and lets the first complete accepted answer win within the original 90-second free window. Early failures still advance immediately. Overlapping requests can consume both providers’ quotas.
+
 - **Launch all large-chat parts together.** A 3,903,674-character transfer peaked at three overlapping requests. The repository already allowed eight.
   The extension now dispatches up to 16 parts together and the large endpoint admits 16 per warm instance. Ordinary capacity and rate limits stay unchanged.
   Each part can race two providers, so provider quotas and connection limits still affect completion time. Tests cover dispatch, ordered merge, cancellation and capacity isolation.

@@ -181,7 +181,7 @@ clockTest("after OpenRouter rejection both TokenHarbor keys and retries share on
   };
   const result = await run({ tokenharborBackupApiKey: "TEST_ONLY_BACKUP" });
   assert.deepEqual(credentials, [`Bearer ${keys.openrouterApiKey}`, `Bearer ${keys.tokenharborApiKey}`, `Bearer ${keys.tokenharborApiKey}`, "Bearer TEST_ONLY_BACKUP", undefined]);
-  assert.deepEqual(budgets, [45000, 45000, 34550, 24550, 60000]);
+  assert.deepEqual(budgets, [45000, 90000, 45000, 34550, 24550, 60000]);
   assert.equal(result.tokenharborMs, 45000);
   assert.equal(result.provider, "gemini");
   assert.deepEqual(result.modelsTried, [NVIDIA, MODEL, DEEPSEEK, "gemini-3.6-flash"]);
@@ -200,7 +200,7 @@ clockTest("backup success includes primary time and cancellation never sends the
     return answer();
   };
   const result = await run({ tokenharborBackupApiKey: "TEST_ONLY_BACKUP" });
-  assert.deepEqual(budgets, [45000, 45000, 35000]);
+  assert.deepEqual(budgets, [45000, 90000, 45000, 35000]);
   assert.equal(result.tokenharborMs, 11000);
   assert.equal(result.providerMs, 1000);
   assert.equal(result.initialMs, 1000);
@@ -226,7 +226,7 @@ clockTest("a primary exhausting the full TokenHarbor slice skips backup without 
   };
   const result = await run({ tokenharborBackupApiKey: "TEST_ONLY_BACKUP" });
   assert.deepEqual(credentials, [`Bearer ${keys.openrouterApiKey}`, `Bearer ${keys.tokenharborApiKey}`, undefined]);
-  assert.deepEqual(budgets, [45000, 45000, 60000]);
+  assert.deepEqual(budgets, [45000, 90000, 45000, 60000]);
   assert.equal(result.provider, "gemini");
   assert.equal(result.tokenharborMs, 45000);
 });
@@ -290,7 +290,7 @@ clockTest("TokenHarbor and enabled OpenRouter candidates share exactly 90s; fund
   assert.match(result.summary, /Windows passed\. Linux is pending\. Do not deploy\./);
 });
 
-clockTest("OpenRouter retries cannot renew 45s or consume TokenHarbor's own stage", async t => {
+clockTest("OpenRouter retry keeps the original hedge time and completion deadline", async t => {
   configure(t);
   const budgets = watchBudgets(t);
   let attempts = 0;
@@ -299,13 +299,12 @@ clockTest("OpenRouter retries cannot renew 45s or consume TokenHarbor's own stag
     requests.push({ url, signal: options.signal });
     if (url.includes("openrouter")) {
       if (++attempts === 1) { t.mock.timers.tick(10000); return new Response("", { status: 503 }); }
-      t.mock.timers.tick(budgets.at(-1));
-      return answer("EXPIRED_PRIMARY");
+      return new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(options.signal.reason)));
     }
     return answer();
   };
   const result = await run();
-  assert.deepEqual(budgets, [45000, 34550, 45000]);
+  assert.deepEqual(budgets, [45000, 90000, 79550, 45000]);
   assert.equal(result.openrouterMs, 45000);
   assert.equal(requests[1].signal.aborted, true);
   assert.equal(requests.length, 3);
@@ -322,7 +321,7 @@ clockTest("early OpenRouter rejection advances immediately without enlarging the
     return answer();
   };
   const result = await run();
-  assert.deepEqual(budgets, [45000, 45000]);
+  assert.deepEqual(budgets, [45000, 90000, 45000]);
   assert.equal(result.provider, "tokenharbor");
   assert.deepEqual(result.modelsTried, [NVIDIA, MODEL]);
   assert.equal(result.failureDiagnostics.summary_failed_provider, "openrouter");
@@ -351,7 +350,7 @@ clockTest("a temporary TokenHarbor failure gets one 450ms retry in the same 45s 
   };
   const result = await run();
   assert.equal(attempts, 2);
-  assert.deepEqual(budgets, [45000, 45000, 34550]);
+  assert.deepEqual(budgets, [45000, 90000, 45000, 34550]);
   assert.deepEqual(result.modelsTried, [NVIDIA, MODEL]);
   assert.equal(result.provider, "tokenharbor");
 });

@@ -548,8 +548,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     ...(!largeInput ? [{ provider: SUMMARY_PROVIDERS.gemini, model: GEMINI_PRIMARY_MODEL },
       { provider: SUMMARY_PROVIDERS.mistral, model: MISTRAL_PRIMARY_MODEL, disabled: process.env.MISTRAL_ENABLED === "false" }] : [])
   ];
-  // Visit unavailable providers only when fallback reaches their place. Keep
-  // the configured route indices and every existing time slice unchanged.
+  // Report unavailable providers only when fallback reaches their place.
   const plannedRoutes = inventory.flatMap(item => {
     const configured = routes.flatMap((route, index) => route.provider.id === item.provider.id ? [{ ...route, index }] : []);
     return configured.length ? configured : [{ ...item, skipReason: item.disabled ? "disabled" : "missing_key" }];
@@ -583,77 +582,133 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     : PROVIDER_ATTEMPT_TIMEOUT_MS;
   let lastProviderFailure = null;
 
-  for (const [plannedIndex, route] of plannedRoutes.entries()) {
-    requestContext.signal?.throwIfAborted();
-    const index = route.index ?? 0;
-    if (route.skipReason || unavailableProviders.has(route.provider.id)) {
-      recordSkip(route.provider.id, route.model, route.skipReason || "account_unavailable", index + 1);
-      continue;
-    }
-    const { provider, model, apiKey } = route;
-    const remainingMs = deadline - Date.now();
-    if (remainingMs <= 0) { skipRemaining(plannedIndex, "route_budget_exhausted"); break; }
-    let routeBudgetMs = index === 0 ? PROVIDER_ATTEMPT_TIMEOUT_MS : fallbackBudgetMs;
-    if (sharedFreeWindow && ["tokenharbor", "openrouter"].includes(provider.id)) {
-      const freeRemainingMs = freeDeadline - Date.now();
-      if (freeRemainingMs <= 0) { recordSkip(provider.id, model, "route_budget_exhausted", index + 1); continue; }
-      const remainingOpenRouterRoutes = routes.slice(index).filter(item => item.provider.id === "openrouter" && !unavailableProviders.has(item.provider.id)).length;
-      if (provider.id === "tokenharbor") {
-        tokenharborDeadline ??= Math.min(freeDeadline, Date.now() + (bothGatewaysConfigured
-          ? TOKENHARBOR_SHARED_SLICE_MS : PROVIDER_ATTEMPT_TIMEOUT_MS));
-        routeBudgetMs = Math.min(tokenharborDeadline - Date.now(), freeRemainingMs);
-      } else {
-        routeBudgetMs = Math.floor(Math.min(openrouterDeadline - Date.now(), freeRemainingMs)
-          / Math.max(1, remainingOpenRouterRoutes));
+  let racing = false, nextRoute = 0;
+  async function runRoutes(start, end, context) {
+    for (let plannedIndex = start; plannedIndex < end; plannedIndex++) {
+      const route = plannedRoutes[plannedIndex];
+      context.signal?.throwIfAborted();
+      const index = route.index ?? 0;
+      if (route.skipReason || unavailableProviders.has(route.provider.id)) {
+        recordSkip(route.provider.id, route.model, route.skipReason || "account_unavailable", index + 1);
+        continue;
       }
-    }
-    const requestBudgetMs = Math.min(routeBudgetMs, remainingMs);
-    if (requestBudgetMs <= 0) { recordSkip(provider.id, model, "route_budget_exhausted", index + 1); continue; }
-    const startedAt = Date.now();
-    modelsTried.push(model);
-    if (provider.id === "tokenharbor") tokenharborModelsTried.push(model);
-    if (provider.id === "openrouter") openrouterModelsTried.push(model);
-    if (provider.id === "mistral") mistralModelsTried.push(model);
-    try {
-      const result = await createSummaryWithProvider({
-        provider, apiKey, profile, model, requestBudgetMs,
-        initialMessages: provider.id === "gemini" ? geminiMessages : fallbackMessages,
-        requestContext: { ...requestContext, inputChars: conversation.length, routeIndex: index + 1,
-          ...(largeInput ? { maxAttempts: 1, firstAnswerTimeoutMs: PROVIDER_ATTEMPT_TIMEOUT_MS } : {}),
-          ...(provider.id === "tokenharbor" ? { keySlot: typeof tokenharborBackupApiKey === "string"
-            && apiKey === tokenharborBackupApiKey.trim() && apiKey !== tokenharborApiKey?.trim() ? "backup" : "primary" } : {}) }
-      });
-      timings[`${provider.id}Ms`] += result.providerMs;
-      const failedModels = modelsTried.slice(0, -1);
-      const modelReason = failedModels.length
-        ? `${failedModels.join(" -> ")} failed; fell back to ${model}`
-        : `${model} served as the first model in the configured chain`;
-      console.info("[Context Generator] Summary served:", { provider: provider.id, model, reason: modelReason });
-      return {
-        ...result, ...timings, modelReason, modelsTried, tokenharborModelsTried, mistralModelsTried, openrouterModelsTried,
-        failureDiagnostics: lastProviderFailure ? providerFailureDiagnostics(lastProviderFailure) : undefined,
-        fallback: failedModels.length ? createFallbackMetadata({
-          attempted: true, used: true, servedBy: provider.id, model,
-          reason: getProviderFailureReason(lastProviderFailure)
-        }) : createFallbackMetadata()
-      };
-    } catch (error) {
-      requestContext.signal?.throwIfAborted();
-      timings[`${provider.id}Ms`] += Date.now() - startedAt;
-      // Only fixed diagnostics are allowed in receipts/logs, never upstream bodies.
-      lastProviderFailure = error?.publicMessage ? error : createProviderError(provider,
-        error?.name === "AbortError" ? `${provider.label} request timed out` : `${provider.label} request failed`, 502, null,
-        error?.code === "funded_budget_unavailable" ? "funded_budget_unavailable" : error?.name === "AbortError" ? "provider_timeout" : "provider_request_failed");
-      // All OpenRouter models share this key/account. Another model cannot fix
-      // rejected credentials or an exhausted credit balance. Model-specific
-      // failures and 429s still retain the ordinary configured fallback order.
-      if (provider.id === "openrouter" && [401, 402].includes(lastProviderFailure.providerStatus)) {
-        unavailableProviders.add(provider.id);
+      const { provider, model, apiKey } = route;
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) { skipRemaining(plannedIndex, "route_budget_exhausted"); break; }
+      let routeBudgetMs = index === 0 ? PROVIDER_ATTEMPT_TIMEOUT_MS : fallbackBudgetMs;
+      if (sharedFreeWindow && ["tokenharbor", "openrouter"].includes(provider.id)) {
+        const freeRemainingMs = freeDeadline - Date.now();
+        if (freeRemainingMs <= 0) { recordSkip(provider.id, model, "route_budget_exhausted", index + 1); continue; }
+        const remainingOpenRouterRoutes = routes.slice(index).filter(item => item.provider.id === "openrouter" && !unavailableProviders.has(item.provider.id)).length;
+        if (provider.id === "tokenharbor") {
+          tokenharborDeadline ??= Math.min(freeDeadline, Date.now() + (bothGatewaysConfigured
+            ? TOKENHARBOR_SHARED_SLICE_MS : PROVIDER_ATTEMPT_TIMEOUT_MS));
+          routeBudgetMs = Math.min(tokenharborDeadline - Date.now(), freeRemainingMs);
+        } else {
+          routeBudgetMs = Math.floor(Math.min(openrouterDeadline - Date.now(), freeRemainingMs)
+            / Math.max(1, remainingOpenRouterRoutes));
+        }
       }
-      console.error(`[Context Generator] ${model} failed:`, getProviderFailureLog(lastProviderFailure));
-      if (error?.code === "funded_budget_unavailable") { skipRemaining(plannedIndex, "funded_budget_refused"); break; }
+      const requestBudgetMs = Math.min(context.hedgePrimary ? freeDeadline - Date.now() : routeBudgetMs, remainingMs);
+      if (requestBudgetMs <= 0) { recordSkip(provider.id, model, "route_budget_exhausted", index + 1); continue; }
+      const startedAt = Date.now();
+      const earlierModels = modelsTried.slice();
+      modelsTried.push(model);
+      if (provider.id === "tokenharbor") tokenharborModelsTried.push(model);
+      if (provider.id === "openrouter") openrouterModelsTried.push(model);
+      if (provider.id === "mistral") mistralModelsTried.push(model);
+      try {
+        const result = await createSummaryWithProvider({
+          provider, apiKey, profile, model, requestBudgetMs,
+          initialMessages: provider.id === "gemini" ? geminiMessages : fallbackMessages,
+          requestContext: { ...context, inputChars: conversation.length, routeIndex: index + 1,
+            ...(largeInput ? { maxAttempts: 1, firstAnswerTimeoutMs: PROVIDER_ATTEMPT_TIMEOUT_MS } : {}),
+            ...(provider.id === "tokenharbor" ? { keySlot: typeof tokenharborBackupApiKey === "string"
+              && apiKey === tokenharborBackupApiKey.trim() && apiKey !== tokenharborApiKey?.trim() ? "backup" : "primary" } : {}) }
+        });
+        context.signal?.throwIfAborted();
+        timings[`${provider.id}Ms`] += result.providerMs;
+        const modelReason = racing ? model + " won the overlapping provider requests" : earlierModels.length
+          ? `${earlierModels.join(" -> ")} failed; fell back to ${model}`
+          : `${model} served as the first model in the configured chain`;
+        console.info("[Context Generator] Summary served:", { provider: provider.id, model, reason: modelReason });
+        return {
+          ...result, ...timings, modelReason, modelsTried, tokenharborModelsTried, mistralModelsTried, openrouterModelsTried,
+          failureDiagnostics: lastProviderFailure ? providerFailureDiagnostics(lastProviderFailure) : undefined,
+          fallback: earlierModels.length ? createFallbackMetadata({
+            attempted: true, used: true, servedBy: provider.id, model,
+            reason: racing ? "Earlier provider still pending at 45 seconds" : getProviderFailureReason(lastProviderFailure)
+          }) : createFallbackMetadata()
+        };
+      } catch (error) {
+        requestContext.signal?.throwIfAborted();
+        if (context.signal?.aborted) return;
+        timings[`${provider.id}Ms`] += Date.now() - startedAt;
+        // Only fixed diagnostics are allowed in receipts/logs, never upstream bodies.
+        lastProviderFailure = error?.publicMessage ? error : createProviderError(provider,
+          error?.name === "AbortError" ? `${provider.label} request timed out` : `${provider.label} request failed`, 502, null,
+          error?.code === "funded_budget_unavailable" ? "funded_budget_unavailable" : error?.name === "AbortError" ? "provider_timeout" : "provider_request_failed");
+        // All OpenRouter models share this key/account. Another model cannot fix
+        // rejected credentials or an exhausted credit balance. Model-specific
+        // failures and 429s still retain the ordinary configured fallback order.
+        if (provider.id === "openrouter" && [401, 402].includes(lastProviderFailure.providerStatus)) {
+          unavailableProviders.add(provider.id);
+        }
+        console.error(`[Context Generator] ${model} failed:`, getProviderFailureLog(lastProviderFailure));
+        if (error?.code === "funded_budget_unavailable") { skipRemaining(plannedIndex, "funded_budget_refused"); break; }
+      }
     }
   }
+
+  // Keep opt-in multi-model rotation on its existing divided budget.
+  const hedge = bothGatewaysConfigured && routes.filter(route => route.provider.id === "openrouter").length === 1;
+  if (hedge) {
+    const primary = new AbortController(), backup = new AbortController();
+    const withSignal = controller => requestContext.signal
+      ? AbortSignal.any([requestContext.signal, controller.signal]) : controller.signal;
+    const hedgeAt = openrouterDeadline;
+    const rejectTruncated = result => racing && result.qualityFlags.includes("token_limit") ? "large_token_limit" : null;
+    let timer;
+    const startBackup = new Promise(resolve => {
+      timer = setTimeout(() => resolve(true), Math.max(0, hedgeAt - Date.now()));
+    });
+    const first = runRoutes(0, 1, { ...requestContext, signal: withSignal(primary),
+      hedgePrimary: true, retryBefore: hedgeAt, rejectResult: rejectTruncated,
+      // The worker uses deltas only for progress. Never mix two providers' text.
+      onDelta: requestContext.onDelta && (text => { if (!racing) requestContext.onDelta(text); }) });
+    let early;
+    try {
+      early = await Promise.race([first, startBackup]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (early !== true) {
+      if (early) return early;
+      nextRoute = 1;
+    } else {
+      racing = true;
+      const second = runRoutes(1, freeRouteCount, { ...requestContext, signal: withSignal(backup), rejectResult: rejectTruncated,
+        onDelta: requestContext.onDelta && (() => {}) });
+      // A rejected answer cannot defeat a slower valid one. Both lanes share
+      // the original 90s deadline and only a validated result cancels its peer.
+      const winner = await Promise.race([
+        first.then(result => result || second),
+        second.then(result => result || first)
+      ]);
+      requestContext.signal?.throwIfAborted();
+      if (winner) {
+        const primaryWon = winner.provider === "openrouter";
+        (primaryWon ? backup : primary).abort();
+        const other = primaryWon ? "tokenharborMs" : "openrouterMs";
+        winner[other] ||= Date.now() - (primaryWon ? hedgeAt : chainStartedAt);
+        return winner;
+      }
+      racing = false;
+      nextRoute = freeRouteCount;
+    }
+  }
+  const result = await runRoutes(nextRoute, plannedRoutes.length, requestContext);
+  if (result) return result;
   return createEmergencyDirectCarryResult({
     conversation, modelsTried, tokenharborModelsTried, mistralModelsTried, openrouterModelsTried,
     ...timings, lastProviderFailure
@@ -806,7 +861,7 @@ async function createSummaryWithProvider({ provider, apiKey, profile, model, ini
   const rejection = requestContext?.rejectResult?.(result);
   if (rejection) {
     initialResponse.recordFailure?.("provider_output_rejected", rejection);
-    throw Object.assign(createProviderError(provider, "Incomplete large summary result", 502, null, "provider_output_rejected"),
+    throw Object.assign(createProviderError(provider, "Incomplete summary result", 502, null, "provider_output_rejected"),
       { failure_detail: rejection });
   }
   return result;
@@ -853,6 +908,7 @@ function requestProviderSummary(provider, apiKey, messages, profile, model, opti
     keySlot: options.keySlot,
     requestBytes: Buffer.byteLength(serializedBody, "utf8"),
     maxOutputTokens: body.max_tokens ?? body.generationConfig.maxOutputTokens,
+    retryBefore: options.retryBefore,
     maxAttempts: options.maxAttempts,
     firstAnswerTimeoutMs: options.firstAnswerTimeoutMs,
     // Both gateways are pinned to explicit never-billed free IDs. Gemini and
@@ -1170,7 +1226,7 @@ async function fetchWithRetry(url, options, requestBudgetMs, context = {}) {
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     context.signal?.throwIfAborted();
-    if (Date.now() >= deadline) break;
+    if (Date.now() >= deadline || (context.retryBefore != null && attempt > 1 && Date.now() >= context.retryBefore)) break;
     if (context.reserveFunded && !await context.reserveFunded()) {
       const error = new Error("Funded summary budget exhausted or unavailable");
       error.code = "funded_budget_unavailable";
@@ -1337,7 +1393,8 @@ async function fetchWithRetry(url, options, requestBudgetMs, context = {}) {
       PROVIDER_RETRY_INTERVAL_MS * attempt,
       Math.max(0, deadline - Date.now())
     );
-    if (retryDelayMs <= 0) break;
+    // Do not start another primary attempt once the backup is due.
+    if (retryDelayMs <= 0 || (context.retryBefore != null && Date.now() + retryDelayMs >= context.retryBefore)) break;
     await delay(retryDelayMs, context.signal);
   }
 
