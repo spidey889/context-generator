@@ -171,7 +171,7 @@ function loadBackgroundForTransferTest({
 } = {}) {
   let messageListener = null;
   let toolbarClickListener = null;
-  let tabRemovedListener;
+  let tabRemovedListener, tabUpdatedListener;
   const lifecycle = {};
   const closedTabs = new Set();
   let nextCreatedTabId = firstCreatedTabId;
@@ -238,6 +238,7 @@ function loadBackgroundForTransferTest({
       },
       tabs: {
         onRemoved: { addListener: listener => { tabRemovedListener = listener; } },
+        onUpdated: { addListener: listener => { tabUpdatedListener = listener; } },
         create: async (options) => {
           const tab = { id: nextCreatedTabId++, url: options.url, windowId: options.windowId ?? 1, status: "complete" };
           operations.created.push({ options, tab });
@@ -289,6 +290,7 @@ function loadBackgroundForTransferTest({
     getPlatformFromUrl: sandbox.__backgroundTestHooks.getPlatformFromUrl,
     sendMessageWhenReady: sandbox.__backgroundTestHooks.sendMessageWhenReady,
     closeTab(tabId, notify = true) { closedTabs.add(tabId); return notify ? tabRemovedListener(tabId) : undefined; },
+    reloadTab(tabId) { return tabUpdatedListener(tabId, { status: "loading" }); },
     prepare(destination, senderTab = null, deadlineAt = null, transferId = "transfer-test") {
       return new Promise(resolve => messageListener(
         { type: "PREPARE_DESTINATION", destination, deadlineAt, transferId },
@@ -334,6 +336,24 @@ function loadBackgroundForTransferTest({
     }
   };
 }
+
+test("only the settled destination keeps its backup when the source tab closes or reloads", async () => {
+  for (const action of ["closeTab", "reloadTab"]) {
+    for (const verified of [true, false]) {
+      const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
+      const worker = loadBackgroundForTransferTest({
+        sourceTab, preparedTab: { id: 41, url: "https://chat.deepseek.com/" },
+        sendMessageImpl: (_tabId, message) => message.type === "PASTE_CONTEXT" && !verified ? undefined : { ok: true }
+      });
+      const result = await worker.sendTransfer("deepseek", 41, true, null, sourceTab);
+      assert.equal(result.code, verified ? undefined : "paste_unconfirmed");
+      await worker[action](sourceTab.id);
+      const cancellations = worker.operations.sent.filter(({ message }) => message.type === "CANCEL_TRANSFER");
+      assert.deepEqual(cancellations.map(({ tabId, message }) => [tabId, message.preservePasteBackup]), [[5, undefined], [41, true]]);
+      assert.deepEqual(worker.operations.removed, []);
+    }
+  }
+});
 
 test("source closure while controls are pending cannot start preparation or direct delivery afterward", async () => {
   for (const stage of ["prepare", "delivery"]) {

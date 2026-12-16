@@ -192,7 +192,7 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
   // Only losing the source cancels. A closed destination uses fresh-tab recovery
   // once the carry is ready, without discarding capture or provider work.
   for (const operation of transferOperations.values()) {
-    if (operation.sourceTabId === tabId) cancelTransferOperation(operation);
+    if (operation.sourceTabId === tabId) cancelTransferOperation(operation, { sourceTabLost: true });
     else operation.tabIds.delete(tabId);
   }
   return recordUserCancelledTransfersForTab(tabId).catch(() => {});
@@ -204,7 +204,7 @@ chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
   // though its tab ID survives. Record the observed interruption in the worker.
   const interruptedAt = Date.now();
   for (const operation of transferOperations.values()) {
-    if (operation.sourceTabId === tabId) cancelTransferOperation(operation);
+    if (operation.sourceTabId === tabId) cancelTransferOperation(operation, { sourceTabLost: true });
   }
   return recordInterruptedTransfersForTab(tabId, "client_interrupted", "conversation_changed", interruptedAt).catch(() => {});
 });
@@ -238,7 +238,7 @@ function checkTransferOperation(operation) {
   if (operation && remoteFeatureDisabled("transfers", operation.sourcePlatform, operation.destinationId)) throw remoteDisabledError("transfers");
 }
 
-function cancelTransferOperation(operation, { closeDestinations = false, waitForDestinations = false } = {}) {
+function cancelTransferOperation(operation, { closeDestinations = false, waitForDestinations = false, sourceTabLost = false } = {}) {
   const newlyCancelled = !operation.controller.signal.aborted;
   if (newlyCancelled) operation.controller.abort(createTransferCancelledError());
   // Revoke ownership before touching browser tabs, then submit closure before
@@ -262,8 +262,12 @@ function cancelTransferOperation(operation, { closeDestinations = false, waitFor
     })).then(results => results.every(Boolean));
   }
   if (newlyCancelled) {
+    // Source loss still stops work. Only the settled destination may retain
+    // its manual backup, which remains scoped to the current chat.
+    const backupTabId = sourceTabLost ? (operation.verifiedPaste?.tabId ?? operation.unconfirmedPasteTabId) : null;
     for (const tabId of operation.tabIds) {
-      chrome.tabs.sendMessage(tabId, { type: "CANCEL_TRANSFER", transferId: operation.transferId }).catch(() => {});
+      chrome.tabs.sendMessage(tabId, { type: "CANCEL_TRANSFER", transferId: operation.transferId,
+        ...(tabId === backupTabId ? { preservePasteBackup: true } : {}) }).catch(() => {});
     }
   }
   return closing;
@@ -2361,6 +2365,9 @@ async function transferToDestination(destinationId, text, preparedTabId = null, 
     recordDeliveryDiagnostics(transferId, destinationId, sourceTab, trace.diagnostics);
     return { ...result, diagnostics: globalThis.CapTransferDiagnostics?.snapshot(trace.diagnostics) || null };
   } catch (error) {
+    if (error.code === "paste_unconfirmed" && trace.operation?.pasteCheckpoint) {
+      trace.operation.unconfirmedPasteTabId = trace.operation.pasteCheckpoint.tabId;
+    }
     globalThis.CapTransferDiagnostics?.update(trace.diagnostics, { delivery_ms: Math.round(nowMs() - trace.startedAt) });
     if (!trace.diagnostics.error_code) globalThis.CapTransferDiagnostics?.failure(trace.diagnostics, error, "background", nowMs() - trace.startedAt);
     error.diagnostics = globalThis.CapTransferDiagnostics?.snapshot(trace.diagnostics) || null;

@@ -595,7 +595,7 @@
   }
   let activeTransferTrace = null;
   const activePasteGuards = new Map();
-  const cancelledTransferIds = new Set();
+  const cancelledTransferIds = new Map();
   let runningResetTimer = null;
   let reservedActionCluster = null;
   let reservedComposerSurface = null;
@@ -918,7 +918,9 @@
       return false;
     }
     if (message?.type === "CANCEL_TRANSFER") {
-      cancelLocalTransfer(message.transferId);
+      cancelLocalTransfer(message.transferId, {
+        preservePasteBackup: _sender?.id === extensionRuntime.id && message.preservePasteBackup === true
+      });
       sendResponse({ ok: true });
       return false;
     }
@@ -1028,10 +1030,20 @@
       endDestinationWaitingStatus(message.transferId);
       finishDestinationWaitingStatus(destinationWaitingStatus?.transferId);
       const finishStatus = showDestinationPasteStatus() || (() => {});
+      const identifyBackupChat = location => getPasteLandingIdentity(location, currentPlatform.id);
+      const backupChat = identifyBackupChat(window.location);
+      let backupGuard;
+      const stopWaitingForBackup = () => {
+        backupGuard?.dispose();
+        removeOwnedEventListener(document, "visibilitychange", showCopyBackup);
+        removeOwnedEventListener(window, "pagehide", stopWaitingForBackup);
+      };
       const showCopyBackup = () => {
         if (document.visibilityState === "hidden") return;
-        removeOwnedEventListener(document, "visibilitychange", showCopyBackup);
-        if (!instanceActive || cancelledTransferIds.has(message.transferId) || message.destination !== currentPlatform.id
+        try { backupGuard?.check(); } catch { return; }
+        stopWaitingForBackup();
+        if (!instanceActive || cancelledTransferIds.get(message.transferId) === false || message.destination !== currentPlatform.id
+          || identifyBackupChat(window.location) !== backupChat
           || !DESTINATION_LANDING_PATHS[currentPlatform.id]?.includes(window.location.pathname.replace(/\/+$/, "") || "/")
           || typeof message.text !== "string" || !message.text.trim()) return;
         // Show on arrival, without waiting for paste verification or its reply.
@@ -1040,8 +1052,11 @@
             recovery: { transferId: message.transferId, destination: message.destination }, pasteBackup: true, pendingCopy: true });
         } catch {} // Optional backup UI must not interrupt pasting.
       };
-      if (document.visibilityState === "hidden") addOwnedEventListener(document, "visibilitychange", showCopyBackup);
-      else showCopyBackup();
+      if (document.visibilityState === "hidden") {
+        backupGuard = createConversationGuard("The destination conversation changed.", identifyBackupChat, stopWaitingForBackup);
+        addOwnedEventListener(window, "pagehide", stopWaitingForBackup);
+        addOwnedEventListener(document, "visibilitychange", showCopyBackup);
+      } else showCopyBackup();
       pasteIntoPlatform(message.text, message.destination, message.transferId, message.deadlineAt, message.sourceTabId)
         .then((timing) => {
           finishStatus(true);
@@ -1701,14 +1716,20 @@
     finishTransferTrace(trace, "user_cancelled");
   }
 
-  function cancelLocalTransfer(transferId, { notifyWorker = false } = {}) {
+  function cancelLocalTransfer(transferId, { notifyWorker = false, preservePasteBackup = false } = {}) {
     if (!transferId) return;
     const ownsStatus = activePasteGuards.has(transferId) || destinationWaitingStatus?.transferId === transferId;
     // Latch before cancelling guards: a queued paste can arrive after Escape
     // while the worker is still waking up to revoke the remote operation.
-    cancelledTransferIds.add(transferId);
-    if (cancelledTransferIds.size > 32) cancelledTransferIds.delete(cancelledTransferIds.values().next().value);
+    // An explicit cancellation always wins over a delayed source-loss notice.
+    preservePasteBackup &&= cancelledTransferIds.get(transferId) !== false;
+    cancelledTransferIds.set(transferId, preservePasteBackup);
+    if (cancelledTransferIds.size > 32) cancelledTransferIds.delete(cancelledTransferIds.keys().next().value);
     activePasteGuards.get(transferId)?.cancel();
+    if (!preservePasteBackup && activeCopyNotice?.contextGeneratorPasteBackup
+      && activeCopyNotice.contextGeneratorCopyNoticeOwner?.transferId === transferId) {
+      hideErrorOverlay(activeCopyNotice, { immediate: true });
+    }
     endDestinationWaitingStatus(transferId);
     if (ownsStatus) document.getElementById(DESTINATION_STATUS_ID)?.remove();
     cancelSourceTransfer(transferId, activeTransferTrace, { notifyWorker });
@@ -1729,7 +1750,18 @@
     for (const id of ids) cancelLocalTransfer(id, { notifyWorker: true });
   }
 
-  function createConversationGuard(message, identify = (location) => location.pathname + (location.search || ""), onChange = null) {
+  function getConversationIdentity(location) {
+    return location.pathname + (location.search || "");
+  }
+
+  function getPasteLandingIdentity(location, platformId) {
+    const path = location.pathname.replace(/\/+$/, "") || "/";
+    // Only known empty-chat landing paths are aliases. Query still belongs to
+    // the identity, and a saved chat never shares an identity with a landing.
+    return (DESTINATION_LANDING_PATHS[platformId]?.includes(path) ? "new-chat" : path) + (location.search || "");
+  }
+
+  function createConversationGuard(message, identify = getConversationIdentity, onChange = null) {
     let identity = identify(window.location);
     let changed = false;
     const onNavigate = (event) => {
@@ -1754,7 +1786,7 @@
       },
       pin() {
         this.check();
-        identify = (location) => location.pathname + (location.search || "");
+        identify = getConversationIdentity;
         identity = identify(window.location);
       },
       dispose() {
@@ -3462,11 +3494,9 @@
 
     const trimmedText = text.trim();
     const landingPaths = DESTINATION_LANDING_PATHS[destination.id] || [];
-    const routeGuard = createConversationGuard("The destination conversation changed. Use a new chat and try again.", (location) => {
-      const path = location.pathname.replace(/\/+$/, "") || "/";
-      // Allow the platform's initial landing redirect until its composer mounts.
-      return (landingPaths.includes(path) ? "new-chat" : path) + (location.search || "");
-    });
+    // Allow the platform's initial landing redirect until its composer mounts.
+    const routeGuard = createConversationGuard("The destination conversation changed. Use a new chat and try again.",
+      location => getPasteLandingIdentity(location, destination.id));
     const guard = createPasteRecoveryGuard(trimmedText, destination, routeGuard, transferId, sourceTabId, deadlineAt);
     guard.diagnostics = diagnostics;
     guard.diagnosticStartedAt = diagnosticStartedAt;
@@ -10606,26 +10636,32 @@
       copyAgain.disabled = false;
       if (copyAgain.parentElement) copyAgain.parentElement.style.display = "flex";
       if (copiedContext && !userNotice) {
-        const owner = errorDiv.contextGeneratorCopyNoticeOwner = {};
+        const owner = errorDiv.contextGeneratorCopyNoticeOwner = { transferId: copiedContext.recovery?.transferId };
         activeCopyNotice = errorDiv;
+        let checkBackupChat;
         if (copiedContext.pasteBackup) {
-          const path = window.location.pathname;
-          const clearBackup = () => hideErrorOverlay(errorDiv, { immediate: true });
-          const checkChat = () => {
-            if (window.location.pathname !== path) clearBackup();
+          const chat = getPasteLandingIdentity(window.location, currentPlatform.id);
+          const clearBackup = () => {
+            if (errorDiv.contextGeneratorCopyNoticeOwner === owner) hideErrorOverlay(errorDiv, { immediate: true });
+          };
+          checkBackupChat = () => {
+            if (getPasteLandingIdentity(window.location, currentPlatform.id) === chat) return true;
+            clearBackup();
+            return false;
           };
           addOwnedEventListener(window, "pagehide", clearBackup);
-          addOwnedEventListener(window.navigation, "currententrychange", checkChat);
-          addOwnedEventListener(window, "popstate", checkChat);
-          const poll = window.navigation ? null : setInterval(checkChat, INLINE_PATHNAME_POLL_MS);
+          addOwnedEventListener(window.navigation, "currententrychange", checkBackupChat);
+          addOwnedEventListener(window, "popstate", checkBackupChat);
+          const poll = window.navigation ? null : setInterval(checkBackupChat, INLINE_PATHNAME_POLL_MS);
           errorDiv.contextGeneratorStopBackupWatch = () => {
             removeOwnedEventListener(window, "pagehide", clearBackup);
-            removeOwnedEventListener(window.navigation, "currententrychange", checkChat);
-            removeOwnedEventListener(window, "popstate", checkChat);
+            removeOwnedEventListener(window.navigation, "currententrychange", checkBackupChat);
+            removeOwnedEventListener(window, "popstate", checkBackupChat);
             if (poll !== null) clearInterval(poll);
           };
         }
-        const ownsNotice = () => ensureLiveExtensionInstance() && errorDiv.isConnected && errorDiv.contextGeneratorCopyNoticeOwner === owner;
+        const ownsNotice = () => ensureLiveExtensionInstance() && errorDiv.isConnected
+          && errorDiv.contextGeneratorCopyNoticeOwner === owner && checkBackupChat?.() !== false;
         copyAgain.onclick = async () => {
           if (!ownsNotice()) return;
           copyAgain.disabled = true;
