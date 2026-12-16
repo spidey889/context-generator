@@ -30,6 +30,7 @@ function beforeRetentionRecovery(schema) {
 }
 function beforeProviderLogging(schema) {
   const result = structuredClone(schema);
+  result.input_chars.max = 1000000;
   // Model config sync may append new IDs long after these historical cutovers.
   const models = Object.values(historicalProviderModels()).flat();
   result.model.values = result.model.values.filter(model => models.includes(model));

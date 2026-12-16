@@ -107,6 +107,7 @@ function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], i
     { type: "CANCEL_TRANSFER", transferId: `summary-${id}` },
     { id: "cap-context-test", frameId: 0, tab: { id }, ...sender }, resolve));
   sendSummary.backendError = response => sandbox.createSummaryBackendError(response);
+  sendSummary.stubLargeSummary = fn => { sandbox.summarizeLargeWithBackend = fn; };
   sendSummary.seedTelemetry = value => { sandbox.getPreparedSummaryTelemetry = () => value; };
   return sendSummary;
 }
@@ -425,6 +426,21 @@ test("summary worker rejects oversized JSON before fetch and admits a full Unico
   const accepted = await send("漢".repeat(1000000));
   assert.equal(accepted.ok, true);
   assert.equal(calls, 1);
+});
+
+test("worker sends 2M in one request and partitions larger or byte-heavy chats", async () => {
+  const routes = [];
+  const send = loadBackgroundForSummaryTest(async (_url, request) => {
+    routes.push(["single", JSON.parse(request.body).conversation.length]);
+    return Response.json({ summary: "Ordinary summary" });
+  });
+  send.stubLargeSummary(async text => {
+    routes.push(["parts", text.length]);
+    return { summary: "Large summary" };
+  });
+  for (const text of ["x".repeat(2000000), "x".repeat(2000001), "漢".repeat(1500000), "\u0001".repeat(1100000)])
+    assert.equal((await send(text)).ok, true);
+  assert.deepEqual(routes, [["single", 2000000], ["parts", 2000001], ["parts", 1500000], ["parts", 1100000]]);
 });
 
 test("toolbar opens the picker on supported tabs without starting a transfer or RUN badge", async () => {

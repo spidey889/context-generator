@@ -139,6 +139,9 @@ async function handler(req, res) {
   // /summarize's profiles and routing remain unchanged.
   const profileInput = !part ? "x".repeat(350001) : conversation.length < 8001 ? "x".repeat(8001) : conversation;
   const profile = { ...getSummaryProfile(profileInput), directCarry: false };
+  // Multiple full part summaries can need more space than a single answer.
+  // Keep the same word target and reject truncated streams even with this headroom.
+  if (!part) profile.maxTokens = 16000;
   if (conversation.length > 1000000 || Buffer.byteLength(conversation, "utf8") > protocol.MAX_WIRE_BYTES
     || routes.some(route => providerBodyBytes(conversation, profile, route.provider, route.model) > 3800000))
     return res.status(413).json({ code: "request_too_large", error: "Conversation part needs a smaller encoded size" });

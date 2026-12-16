@@ -37,7 +37,7 @@ async function checkMillionCharacterLimits(db, sql) {
   equal((await validClient(file))[0].valid, true);
   for (const count of [350000, 350001, 1000000, 1000001]) {
     const sample = { ...event, input_chars: count };
-    equal((await validProvider(sample))[0].valid, provider.validate(sample) !== null);
+    equal((await validProvider(sample))[0].valid, count <= historicalProviderSchema.input_chars.max);
   }
   for (const count of [2100000, 2100001, 4100001]) {
     const sample = { version: 1, json_attempts: [{ outcome: "failed", mode: "fresh", failure_file_bytes: count }] };

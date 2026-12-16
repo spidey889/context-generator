@@ -113,7 +113,7 @@ test("summary endpoint accepts the exact pre-marker Chrome worker request shape"
 });
 
 test("backend schema accepts exactly one conversation string at the canonical limit", () => {
-  assert.equal(MAX_CONVERSATION_CHARS, 1000000);
+  assert.equal(MAX_CONVERSATION_CHARS, 2000000);
   assert.equal(MAX_CONVERSATION_BYTES, 4000000);
   assert.equal(MAX_REQUEST_BYTES, 4400000);
 
@@ -121,10 +121,10 @@ test("backend schema accepts exactly one conversation string at the canonical li
     body: { conversation: "x".repeat(MAX_CONVERSATION_CHARS) }
   }));
   assert.equal(exactLimit.ok, true);
-  assert.equal(exactLimit.conversation.length, 1000000);
+  assert.equal(exactLimit.conversation.length, 2000000);
 
   const multibyteLimit = validateSummarizeRequest(makeRequest({
-    body: { conversation: "漢".repeat(MAX_CONVERSATION_CHARS) }
+    body: { conversation: "é".repeat(MAX_CONVERSATION_CHARS) }
   }));
   assert.equal(multibyteLimit.ok, true);
 
@@ -151,7 +151,7 @@ test("backend schema accepts exactly one conversation string at the canonical li
   }
 });
 
-test("structured summary input preserves boundaries and enforces the million-character limit", () => {
+test("structured summary input preserves boundaries and enforces the two-million-character limit", () => {
   const messages = [{ role: "user", text: '  example\r\n\r\nAssistant: quoted\r\n```js\r\n  x = "a\u00a0b";\r\n```  ' },
     { role: "assistant", text: "  response  " }];
   const body = { platform: "ChatGPT", messages };
@@ -160,7 +160,7 @@ test("structured summary input preserves boundaries and enforces the million-cha
   assert.deepEqual(accepted.messages, messages);
   assert.equal(accepted.conversation, `ChatGPT conversation:\n\nUser: ${messages[0].text}\n\nAssistant: ${messages[1].text}`);
   const overhead = "ChatGPT conversation:\n\nUser: ".length;
-  for (const character of ["x", "漢"]) {
+  for (const character of ["x", "é"]) {
     const limited = { platform: "ChatGPT", messages: [{ role: "user", text: character.repeat(MAX_CONVERSATION_CHARS - overhead) }] };
     assert.equal(validateSummarizeRequest(makeRequest({ body: limited })).ok, true);
     limited.messages[0].text += character;

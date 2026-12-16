@@ -1,11 +1,10 @@
-// Separate orchestration for verified transcripts above the ordinary 1M path.
+// Separate orchestration for verified transcripts that need multiple requests.
 // Text/part receipts live only for this attempt; none enter persistent telemetry.
 (function (root) {
   const encoder = new TextEncoder();
-  // Dense 500k inputs exhausted the real free endpoint's primary/backup budgets;
-  // 250k trials completed. 260k also keeps exact 4M Unicode
-  // input within sixteen parts after avoiding split surrogates/CRLF.
-  const MAX_CHARS = 4000000, MAX_BYTES = 16000000, PART_CHARS = 260000, MAX_PARTS = 16;
+  // The protocol still accepts >1M chats from older clients and byte-heavy
+  // transcripts. Ordinary text needs at most eight concurrent 500k parts.
+  const MAX_CHARS = 4000000, MAX_BYTES = 16000000, PART_CHARS = 500000, MAX_PARTS = 16;
   const failure = code => Object.assign(new Error("Large-chat summarization could not finish. The full conversation is available to copy."),
     { code, diagnosticCode: code });
   const wireBytes = value => encoder.encode(JSON.stringify(value)).length;
@@ -16,6 +15,9 @@
     let count = 0;
     for (let offset = 0; offset < conversation.length;) {
       let end = Math.min(conversation.length, offset + PART_CHARS);
+      // A one-character tail can be whitespace or lack enough context to summarize.
+      if (end < conversation.length && conversation.length - end <= 8000)
+        end = offset + Math.floor((conversation.length - offset) / 2);
       for (;;) {
         // Do not cut a surrogate pair or CRLF between requests. Every original
         // code unit appears once; never trim or silently drop a difficult part.
@@ -27,7 +29,8 @@
         // both layers, leaving room for the prompt, metadata and receipt rules.
         if (wireBytes({ conversation: text }) <= 2700000
             && wireBytes(JSON.stringify({ conversation: text })) <= 3500000) break;
-        end = offset + Math.floor((end - offset) / 2);
+        // Leave room for boundary adjustments even with all-control input.
+        end = offset + Math.floor((end - offset) * 0.75);
         if (end <= offset) throw failure("request_too_large");
       }
       if (++count > MAX_PARTS) throw failure("request_too_large");

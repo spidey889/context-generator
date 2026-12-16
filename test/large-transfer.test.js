@@ -16,7 +16,7 @@ test("large partitions cover exact Unicode/CRLF input once and stay below both J
     for (const part of parts) {
       assert.equal(part.offset, offset);
       offset += part.conversation.length;
-      assert.ok(part.conversation.length <= 260000);
+      assert.ok(part.conversation.length <= 500000);
       assert.ok(Buffer.byteLength(JSON.stringify({ conversation: part.conversation })) <= 2700000);
       assert.ok(Buffer.byteLength(JSON.stringify(JSON.stringify({ conversation: part.conversation }))) <= 3500000);
       assert.doesNotMatch(part.conversation, /[\uD800-\uDBFF]$/);
@@ -25,6 +25,14 @@ test("large partitions cover exact Unicode/CRLF input once and stay below both J
   }
   for (const input of ["x".repeat(1000000), "x".repeat(4000001)])
     assert.throws(() => large.split(input), error => error.code === "conversation_too_large");
+});
+
+test("a tiny trailing fragment shares the last two parts without losing whitespace", () => {
+  const input = "x".repeat(2000000) + " ";
+  const parts = large.split(input);
+  assert.equal(parts.length, 5);
+  assert.ok(parts.every(p => p.conversation.trim().length > 8000));
+  assert.equal(parts.map(p => p.conversation).join(""), input);
 });
 
 test("large summaries wait for every bounded part and finalize in source order", async () => {
@@ -41,15 +49,15 @@ test("large summaries wait for every bounded part and finalize in source order",
         return { summary: `Part ${payload.large.index}`, receipt: `proof-${payload.large.index}` };
       }
       assert.equal(active, 0);
-      assert.deepEqual(payload.parts, Array.from({ length: 16 }, (_, index) => ({ summary: `Part ${index}`, receipt: `proof-${index}` })));
+      assert.deepEqual(payload.parts, Array.from({ length: 8 }, (_, index) => ({ summary: `Part ${index}`, receipt: `proof-${index}` })));
       return { summary: "Complete handoff", summaryProofV3: "a".repeat(64) };
     } });
-  assert.equal(result.partCount, 16);
+  assert.equal(result.partCount, 8);
   assert.equal(result.summary, "Complete handoff");
-  assert.equal(peak, 16);
+  assert.equal(peak, 8);
   assert.equal(calls.filter(call => call.large.phase === "final").length, 1);
   assert.equal(calls.filter(call => call.large.phase === "part").map(call => call.conversation).join(""), input);
-  assert.deepEqual(progress.at(-1), { completed: 16, total: 16, phase: "final" });
+  assert.deepEqual(progress.at(-1), { completed: 8, total: 8, phase: "final" });
 });
 
 test("a failed part cancels siblings and cannot finalize a partial handoff", async () => {
@@ -64,17 +72,17 @@ test("a failed part cancels siblings and cannot finalize a partial handoff", asy
         if (signal.aborted) { cancelled++; reject(signal.reason); }
       });
     } }), error => error.code === "summary_failed");
-  assert.equal(cancelled, 15);
+  assert.equal(cancelled, 7);
   assert.equal(phases.includes("final"), false);
 });
 
 test("large cancellation, malformed part receipts and expired work never reach finalization", async () => {
   const controller = new AbortController(); controller.abort();
-  await assert.rejects(large.summarize({ conversation: "x".repeat(1000001), transferId, signal: controller.signal,
+  await assert.rejects(large.summarize({ conversation: "x".repeat(2000001), transferId, signal: controller.signal,
     post() { assert.fail("cancelled input cannot submit"); } }));
-  await assert.rejects(large.summarize({ conversation: "x".repeat(1000001), transferId,
+  await assert.rejects(large.summarize({ conversation: "x".repeat(2000001), transferId,
     deadlineAt: Date.now() + 1000, post() { assert.fail("no summary budget remains"); } }));
-  await assert.rejects(large.summarize({ conversation: "x".repeat(1000001), transferId,
+  await assert.rejects(large.summarize({ conversation: "x".repeat(2000001), transferId,
     async post(payload) { assert.equal(payload.large.phase, "part"); return { summary: "partial", receipt: "" }; } }),
   error => error.code === "summary_invalid_response");
 });
@@ -101,7 +109,7 @@ function backgroundFixture(fetchImpl, consent = () => true) {
     source.slice(source.indexOf("async function createSummaryBackendError("), source.indexOf("function getCachedSummaryEntry(")) +
     source.slice(source.indexOf("async function summarizeLargeWithBackend("), source.indexOf("async function fetchSummaryFromBackend("));
   const active = { attemptId: transferId, status: "started", lastStage: "summary_request_started" };
-  const telemetry = { attempt_id: transferId, character_count: 1000001, status: "started", last_stage: "summary_request_started" };
+  const telemetry = { attempt_id: transferId, character_count: 2000001, status: "started", last_stage: "summary_request_started" };
   const queued = [], checkpoints = [], localDebug = {}, proofs = new Map(), progress = [];
   const operation = { sourceTabId: 42, controller: new AbortController() };
   const sandbox = { AbortController, TextEncoder, TextDecoder, Date, URL, setTimeout, clearTimeout,
@@ -123,12 +131,12 @@ function backgroundFixture(fetchImpl, consent = () => true) {
       tabs: { sendMessage: async (tabId, message) => progress.push({ tabId, message }) } }
   };
   vm.createContext(sandbox); new vm.Script(code).runInContext(sandbox);
-  return { run: (conversation = "x".repeat(1000001), deadlineAt = null) => sandbox.summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation),
+  return { run: (conversation = "x".repeat(2000001), deadlineAt = null) => sandbox.summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation),
     queued, checkpoints, localDebug, proofs, progress, sandbox, operation };
 }
 
 test("large requests use the verified input count when the optional telemetry snapshot predates capture", async () => {
-  const requests = [], input = "x".repeat(1000001);
+  const requests = [], input = "x".repeat(2000001);
   const state = backgroundFixture(async (_url, options) => {
     const payload = JSON.parse(options.body); requests.push(payload);
     assert.equal(payload.telemetry.character_count, input.length);
@@ -139,7 +147,7 @@ test("large requests use the verified input count when the optional telemetry sn
   const pendingCapture = { attempt_id: transferId, character_count: null, status: "started", last_stage: "capture_started" };
   state.sandbox.getPreparedSummaryTelemetry = () => pendingCapture;
   await state.run(input);
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, 6);
   assert.equal(pendingCapture.character_count, null, "Do not mutate a shared diagnostic snapshot.");
 });
 
@@ -149,7 +157,7 @@ test("background uses only the separate endpoint and persists only a complete fi
     assert.equal(url, "https://context-generator-five.vercel.app/api/large-summary");
     assert.equal(options.credentials, "omit"); assert.equal(options.redirect, "error");
     const payload = JSON.parse(options.body); requests.push(payload);
-    assert.equal(payload.telemetry.character_count, 1000001);
+    assert.equal(payload.telemetry.character_count, 2000001);
     if (payload.large.phase === "part") {
       assert.equal(state.queued.length, 0);
       return { ok: true, json: async () => ({ summary: "partial", receipt: `part-${payload.large.index}` }) };
@@ -159,7 +167,7 @@ test("background uses only the separate endpoint and persists only a complete fi
       summaryConfirmedAt: "2026-10-29T12:00:00Z", summaryModel: "nvidia/nemotron-3.5-super-vl:free", timing: { model: "nvidia/nemotron-3.5-super-vl:free" } }) };
   });
   const result = await state.run();
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, 6);
   assert.equal(result.summary, "final handoff");
   assert.equal(state.queued.length, 1);
   assert.equal(state.queued[0].last_stage, "summary_completed");
@@ -182,9 +190,9 @@ test("large checkpoints persist each concurrent part and final result without re
         private: "PRIVATE_PROVIDER_BODY" } }) };
   });
   await state.run("x".repeat(3903674));
-  assert.equal(atFirstResponse, 16, "Dispatch every part before receiving the first reply.");
+  assert.equal(atFirstResponse, 8, "Dispatch every part before receiving the first reply.");
   const records = state.checkpoints.at(-1).diagnostics.large_summary_requests;
-  assert.equal(records.length, 17);
+  assert.equal(records.length, 9);
   assert.ok(records.every(record => record.stage === "completed" && record.provider === "openrouter" && record.http_status === 200));
   assert.equal(records.at(-1).phase, "final");
   assert.ok(state.checkpoints.some(report => report.diagnostics.large_summary_requests.some(entry => entry.stage === "request")));
@@ -226,7 +234,7 @@ test("large Firefox transfers recheck consent for each part and the final reques
   assert.equal(requests.at(-2).large.index, requests[0].large.index);
   assert.equal(Object.hasOwn(requests.at(-2), "telemetry"), false);
   assert.equal(Object.hasOwn(requests.at(-1), "telemetry"), false);
-  assert.equal(requests.length, 11);
+  assert.equal(requests.length, 7);
 });
 
 test("large fetch failures retain safe dispatch evidence before local recovery and sibling cancellation", async () => {
@@ -246,7 +254,7 @@ test("large fetch failures retain safe dispatch evidence before local recovery a
   assert.doesNotMatch(JSON.stringify(state.checkpoints), /PRIVATE|https:|stack|headers|receipt/);
   const debug = state.localDebug["context-generator-summary-response-debug-v1"];
   assert.equal(debug.large_phase, "part");
-  assert.ok([0, 1, 2, 3].includes(debug.part_index), "The failed request belongs to this four-part transfer.");
+  assert.ok([0, 1, 2, 3, 4].includes(debug.part_index), "The failed request belongs to this five-part transfer.");
 });
 
 clockTest("over-limit sibling abort preserves the original transport failure", { tickMs: 100 }, async () => {
@@ -298,14 +306,14 @@ for (const phase of ["part", "final"]) test(`large interrupted ${phase} response
     if (payload.large.phase === phase && (phase === "final" || payload.large.index === 3) && tries.get(key) === 1)
       return interruptedBody();
     if (payload.large.phase === "final") {
-      assert.equal(payload.parts.length, 4);
-      assert.deepEqual(payload.parts.map(part => part.receipt), ["proof-0", "proof-1", "proof-2", "proof-3"]);
+      assert.equal(payload.parts.length, 5);
+      assert.deepEqual(payload.parts.map(part => part.receipt), ["proof-0", "proof-1", "proof-2", "proof-3", "proof-4"]);
     }
     return new Response(JSON.stringify({ summary: "Complete accepted result", receipt: `proof-${payload.large.index}`,
       summaryProofV3: "a".repeat(64), summaryConfirmedAt: "2026-10-31T00:00:00Z", summaryModel: "nvidia/nemotron-3.5-super-vl:free" }));
   });
   assert.equal((await state.run()).summary, "Complete accepted result");
-  assert.equal(requests.length, 6, "Do not repeat completed parts or restart the whole transfer.");
+  assert.equal(requests.length, 7, "Do not repeat completed parts or restart the whole transfer.");
   assert.ok([...tries.values()].every(count => count <= 2));
   const repeated = requests.filter(payload => payload.large.phase === phase && (phase === "final" || payload.large.index === 3));
   assert.deepEqual(repeated[0], repeated[1], "The retry preserves the exact request and receipt chain.");
@@ -347,7 +355,7 @@ test("large cancellation during an interrupted body never starts a retry", async
     return response;
   });
   await assert.rejects(state.run());
-  assert.ok(calls <= 4, "Already concurrent requests may exist, but no retry is submitted.");
+  assert.ok(calls <= 5, "Already concurrent requests may exist, but no retry is submitted.");
 });
 
 clockTest("large body retries share the original absolute request budget", { tickMs: 1000, maxElapsedMs: 116000 }, async () => {
@@ -398,7 +406,7 @@ for (const phase of ["part", "final"]) clockTest(`large ${phase} retries transie
   assert.equal(repeated.length, 2);
   assert.ok(repeated[1].at - repeated[0].at >= 2000);
   assert.deepEqual(repeated[0].payload, repeated[1].payload);
-  assert.equal(calls.length, 6, "Completed parts are not repeated.");
+  assert.equal(calls.length, 7, "Completed parts are not repeated.");
   assert.ok(state.checkpoints.at(-1).diagnostics.large_summary_requests.every(entry => entry.stage === "completed"));
 });
 
@@ -433,7 +441,7 @@ clockTest(`large ${phase} honors 429 Retry-After (${header ?? "missing"})`, { ti
   assert.ok(elapsed >= expectedDelay, "Do not retry before the server permits it.");
   assert.ok(elapsed < expectedDelay + 1000, "Dispatch promptly after the requested wait.");
   assert.deepEqual(repeated[0].payload, repeated[1].payload);
-  assert.equal(calls.length, 6, "Completed parts are not repeated.");
+  assert.equal(calls.length, 7, "Completed parts are not repeated.");
 });
 
 for (const phase of ["part", "final"])
@@ -443,7 +451,7 @@ clockTest(`large ${phase} stops immediately when the 429 wait cannot fit its dea
   const state = backgroundFixture(async (_url, options) => {
     const payload = JSON.parse(options.body); calls.push(payload.large);
     await new Promise(resolve => setTimeout(resolve, payload.large.phase === "part" ? 80000 : 90000));
-    if (payload.large.phase === phase && (phase === "final" || payload.large.index === 8)) {
+    if (payload.large.phase === phase && (phase === "final" || payload.large.index === 4)) {
       rejectedAt = Date.now();
       return new Response(JSON.stringify({ code: "rate_limited" }), { status: 429, headers: { "Retry-After": "60" } });
     }
@@ -454,7 +462,7 @@ clockTest(`large ${phase} stops immediately when the 429 wait cannot fit its dea
   const run = state.run("x".repeat(2200000), Date.now() + 275000);
   if (phase === "part") assert.equal((await run).timing.backend.largeChat.rawParts, 1);
   else await assert.rejects(run, error => error.code === "rate_limited");
-  assert.equal(calls.filter(call => call.phase === phase && (phase === "final" || call.index === 8)).length, 1);
+  assert.equal(calls.filter(call => call.phase === phase && (phase === "final" || call.index === 4)).length, 1);
   assert.ok(Date.now() - rejectedAt < 1000, "Stop without waiting or submitting another request.");
   if (phase === "part") assert.equal(calls.some(call => call.phase === "final"), false);
   assert.equal(state.proofs.size, 0);
@@ -486,7 +494,7 @@ clockTest("a timed-out large request retries with time left in its phase", { tic
 });
 
 for (const total of [7, 8]) clockTest(`two exhausted parts out of ${total} respect the quarter limit`, { tickMs: 100 }, async () => {
-  const input = Array.from({ length: total }, (_, i) => ("  原文 " + i + "\r\n").padEnd(260000, String(i))).join("");
+  const input = Array.from({ length: total }, (_, i) => ("  原文 " + i + "\r\n").padEnd(500000, String(i))).join("");
   const calls = [];
   const state = backgroundFixture(async (_url, options) => {
     const { large: { phase, index } } = JSON.parse(options.body);
@@ -531,7 +539,7 @@ for (const status of [503, 429]) clockTest(`cancellation during large ${status} 
     return new Response(JSON.stringify({ code: status === 429 ? "rate_limited" : "service_busy" }), { status, headers: { "Retry-After": "60" } });
   });
   await assert.rejects(state.run());
-  assert.equal(calls, 4, "Only the already concurrent first requests were sent.");
+  assert.equal(calls, 5, "Only the already concurrent first requests were sent.");
 });
 
 clockTest("large request transit can finish after 85 seconds without aborting accepted work", { tickMs: 1000, maxElapsedMs: 105000 }, async () => {
