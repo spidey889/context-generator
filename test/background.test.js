@@ -355,6 +355,22 @@ test("only the settled destination keeps its backup when the source tab closes o
   }
 });
 
+test("a settled backup survives when source lookup notices closure before the tab event", async () => {
+  const sourceTab = { id: 9, url: "https://grok.com/c/source", windowId: 1 };
+  const preparedTab = { id: 41, url: "https://chat.deepseek.com/", windowId: 1 };
+  const harness = loadBackgroundForTransferTest({ sourceTab, preparedTab });
+  assert.equal((await harness.sendTransfer("deepseek", 41, true, null, sourceTab)).ok, true);
+
+  harness.closeTab(sourceTab.id, false);
+  const activation = await harness.activateDestination("deepseek", preparedTab.id, null, sourceTab);
+
+  assert.equal(activation.ok, false, "source loss must still stop deferred activation");
+  const cancelled = harness.operations.sent.filter(({ message }) => message.type === "CANCEL_TRANSFER");
+  assert.deepEqual(cancelled.map(({ tabId, message }) => [tabId, message.preservePasteBackup]),
+    [[sourceTab.id, undefined], [preparedTab.id, true]]);
+  assert.equal(harness.operations.updated.length, 0);
+});
+
 test("source closure while controls are pending cannot start preparation or direct delivery afterward", async () => {
   for (const stage of ["prepare", "delivery"]) {
     let release;
