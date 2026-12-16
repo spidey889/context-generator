@@ -461,8 +461,35 @@ test("both pre-54 marker formats prevent duplicate publication", async () => {
     reviewer: "opencode", findings: parseOpenCodeFindings(openCodeBody).slice(0, 2), prNumber: 39, repo: "o/r",
     request: async ({ method }) => {
       assert.notEqual(method, "POST");
-      return keys.map(key => ({ user: { login: "github-actions[bot]" }, body: "<!-- review-issue:v1 opencode " + key + " -->" }));
+      return keys.map((key, i) => ({ user: { login: "github-actions[bot]" },
+        body: "Found by OpenCode while reviewing [#39](url)\n\n" + parseOpenCodeFindings(openCodeBody)[i].detail + "\n\n<!-- review-issue:v1 opencode " + key + " -->" }));
     }
   });
   assert.equal(result.skipped.length, 2);
+});
+
+test("legacy OpenCode location markers cannot suppress a different finding on the same line", async () => {
+  const old = parseOpenCodeFindings(openCodeBody)[1];
+  const key = require("node:crypto").createHash("sha256").update("opencode|39|evaluation/cases.json:39|evaluation/cases.json:39").digest("hex").slice(0, 24);
+  const body = "Found by OpenCode while reviewing [#39](url)\n\n" + old.detail + "\n\n<!-- review-issue:v1 opencode " + key + " -->";
+  const other = parseOpenCodeFindings(old.detail.replace("Double negatives", "Empty items"))[0];
+  const result = await createReviewIssues({ reviewer: "opencode", findings: [old, other], prNumber: 39, repo: "o/r",
+    request: async ({ method }) => method === "POST" ? {} : [{ user: { login: "github-actions[bot]" }, body }]
+  });
+  assert.equal(result.created.length, 1);
+  assert.match(result.created[0].title, /Empty items/);
+});
+
+test("CodeRabbit issue 47 still matches the same source on a later PR", async () => {
+  const body = "Found by CodeRabbit while reviewing [#39](url)\n\n<!-- review-issue:v1 coderabbit cd71283d037a91ca60000a6d -->";
+  const result = await createReviewIssues({ reviewer: "coderabbit", prNumber: 66, repo: "o/r",
+    findings: [{ sourceId: "3df70311bf4330bff275dd6d", title: "Moved review", location: "workflow.yml:55" }],
+    request: async ({ method }) => method === "POST" ? {} : [{ user: { login: "github-actions[bot]" }, body }]
+  });
+  assert.equal(result.skipped.length, 1);
+});
+
+test("a run title alone cannot redirect OpenCode publication", async () => {
+  const request = async () => [{ user: { login: "github-actions[bot]" }, body: openCodeBody }];
+  await assert.rejects(runOpenCode({ request, repo: "o/r", prNumber: 88, verifyRunId: "123" }), /run link/);
 });

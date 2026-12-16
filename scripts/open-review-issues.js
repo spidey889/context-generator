@@ -345,13 +345,20 @@ async function createReviewIssues({ reviewer, findings, prNumber, prUrl, commitS
   const results = { created: [], skipped: [] };
   if (!findings.length) return results;
   const existing = new Set();
+  const rabbitPRs = new Set();
   const issues = await listAll(request, `/repos/${repo}/issues?state=all&sort=created&direction=desc`);
   for (const issue of issues) {
     if (!issue || issue.pull_request) continue;
     if (issue.user?.login !== "github-actions[bot]") continue;
-    const match = String(issue.body || "").match(/<!-- review-issue:v1 (\S+) ([a-f0-9]+) -->/);
+    const match = String(issue.body || "").match(/<!-- review-issue:v1 (\S+) ([a-f0-9]+) -->\s*(?:Opened automatically by (?:OpenCode|CodeRabbit)\.)?\s*$/);
     if (!match || match[1] !== reviewer) continue;
     existing.add(match[2]);
+    // Old CodeRabbit source IDs survive only inside a PR-scoped hash.
+    // Check the incoming ID against the original PR, even on later reviews.
+    if (reviewer === "coderabbit") {
+      const original = issue.body.match(/^Found by CodeRabbit while reviewing \[#(\d+)\]/);
+      if (original) rabbitPRs.add(original[1]);
+    }
     // Old OpenCode issues include the original bullet. Rebuild its current
     // identity so a line move or a different PR still matches the old issue.
     if (reviewer === "opencode") {
@@ -364,8 +371,16 @@ async function createReviewIssues({ reviewer, findings, prNumber, prUrl, commitS
   }
   const seen = new Set();
   for (const finding of findings) {
-    const { title, body, marker, key } = buildIssue({ reviewer, finding, prNumber, prUrl, commitSha });
-    if (existing.has(key) || seen.has(key) || legacyFindingKeys(reviewer, prNumber, finding).some(old => existing.has(old))) {
+    const { title, body, key } = buildIssue({ reviewer, finding, prNumber, prUrl, commitSha });
+    // Never compare a location-only OpenCode hash directly: it could have
+    // belonged to any other finding on the same line. Use the rebuilt key.
+    const trackedByRabbit = () => {
+      for (const number of rabbitPRs) {
+        if (legacyFindingKeys(reviewer, number, finding).some(old => existing.has(old))) return true;
+      }
+      return false;
+    };
+    if (existing.has(key) || seen.has(key) || trackedByRabbit()) {
       seen.add(key);
       results.skipped.push({ title, key });
       continue;
@@ -382,7 +397,7 @@ async function createReviewIssues({ reviewer, findings, prNumber, prUrl, commitS
   return results;
 }
 
-async function runOpenCode({ request, repo, prNumber, serverUrl = "https://github.com" }) {
+async function runOpenCode({ request, repo, prNumber, verifyRunId, serverUrl = "https://github.com" }) {
   const comments = await listAll(request, `/repos/${repo}/issues/${prNumber}/comments`);
   const reviews = comments.filter(
     comment =>
@@ -392,6 +407,14 @@ async function runOpenCode({ request, repo, prNumber, serverUrl = "https://githu
   if (!reviews.length) {
     console.log("No OpenCode review comment found; no issues opened.");
     return { created: [], skipped: [] };
+  }
+  // A branch can change its run name. Require the bot's own run footer
+  // before using a title-derived PR number to sweep earlier reviews.
+  if (verifyRunId) {
+    const path = "/" + repo + "/actions/runs/" + verifyRunId;
+    const linked = reviews.some(({ body }) => [path, serverUrl + path].some(url =>
+      body.trimEnd().endsWith("[github run](" + url + ")")));
+    if (!linked) throw new Error("No matching OpenCode run link on the selected PR");
   }
   const prUrl = pullRequestUrl(serverUrl, repo, prNumber);
   // Sweep every OpenCode review comment on the PR, not only the triggering one,
@@ -456,11 +479,13 @@ async function main(argv = process.argv.slice(2)) {
   const prNumber = Number(process.env.PR_NUMBER || process.env.REVIEW_RUN_NAME?.match(/^OpenCode PR review #([0-9]+)$/)?.[1]);
   const apiUrl = process.env.GITHUB_API_URL || "https://api.github.com";
   const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
-  if (!token || !repo || !prNumber) throw new Error("GITHUB_TOKEN, GITHUB_REPOSITORY and PR_NUMBER are required");
+  if (!token || !repo || !Number.isSafeInteger(prNumber) || prNumber < 1) throw new Error("GITHUB_TOKEN, GITHUB_REPOSITORY and PR_NUMBER are required");
   const request = args => githubRequest({ apiUrl, token, ...args });
   let result;
   if (mode === "opencode") {
-    result = await runOpenCode({ request, repo, prNumber, serverUrl });
+    const verifyRunId = process.env.PR_NUMBER ? undefined : process.env.REVIEW_RUN_ID;
+    if (!process.env.PR_NUMBER && !verifyRunId) throw new Error("Missing review run ID");
+    result = await runOpenCode({ request, repo, prNumber, serverUrl, verifyRunId });
   } else if (mode === "coderabbit") {
     result = await runCodeRabbit({ request, repo, prNumber, serverUrl });
   } else {
