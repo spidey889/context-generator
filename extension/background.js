@@ -278,7 +278,7 @@ async function checkTransferSource(operation) {
   if (!operation) return;
   let source;
   try { source = await chrome.tabs.get(operation.sourceTabId); }
-  catch { cancelTransferOperation(operation); }
+  catch { cancelTransferOperation(operation, { sourceTabLost: true }); }
   checkTransferOperation(operation);
   return source;
 }
