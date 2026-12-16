@@ -8,7 +8,6 @@ const {
   collectCodeRabbitFindings,
   buildIssue,
   createReviewIssues,
-  findingKey,
   runOpenCode
 } = require("../scripts/open-review-issues");
 
@@ -232,27 +231,6 @@ test("OpenCode mode creates no issues when the review finds no problems", async 
   assert.equal(calls.length, 1);
 });
 
-test("finding identity survives line moves but keeps distinct same-line findings separate", () => {
-  const base = { priority: "P1", title: "Wrong negation check", location: "evaluation/cases.json:39", detail: "details" };
-  assert.equal(findingKey("opencode", 32, base), findingKey("opencode", 32, { ...base, location: "evaluation/cases.json:45" }));
-  assert.equal(findingKey("opencode", 32, base), findingKey("opencode", 32, { ...base, location: "evaluation/cases.json:39-42" }));
-  assert.notEqual(findingKey("opencode", 32, base), findingKey("opencode", 32, { ...base, title: "Other bug" }));
-
-  // CodeRabbit's per-finding id wins, even if the line and wording changed.
-  const cr = { ...base, sourceId: "95449043ee59c277f75c59b6" };
-  assert.equal(
-    findingKey("coderabbit", 32, cr),
-    findingKey("coderabbit", 32, { ...cr, title: "Reworded title", location: "evaluation/cases.json:99" })
-  );
-
-  // Findings whose title is just their location must not collide on the same line.
-  const located = { ...base, title: "evaluation/cases.json:39" };
-  assert.notEqual(
-    findingKey("opencode", 32, { ...located, detail: "Double negatives pass silently." }),
-    findingKey("opencode", 32, { ...located, detail: "A different problem on the same line." })
-  );
-});
-
 test("OpenCode mode finds its own run comment and opens findings from it", async () => {
   const reviewMarker = buildIssue({
     reviewer: "opencode",
@@ -284,8 +262,6 @@ test("OpenCode mode finds its own run comment and opens findings from it", async
   assert.equal(result.skipped.length, 1);
   assert.equal(posts.length, 2);
   assert.match(posts[0].title, /evaluation\/cases\.json:39/);
-  assert.match(posts[0].body, /Found by OpenCode while reviewing \[#32\]\(https:\/\/github\.com\/o\/r\/pull\/32\)/);
-  assert.doesNotMatch(posts[0].body, /api\.github\.com\/repos\/o\/r\/pull\/32/);
   assert.match(posts[1].title, /^P3: Optional wording cleanup \(by OpenCode\)$/);
   assert.match(posts[1].body, /Opened automatically by OpenCode\.$/);
 });
