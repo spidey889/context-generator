@@ -23,8 +23,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      # Run the publisher from the trusted base commit, never from PR head code.
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -33,6 +35,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          REVIEW_ID: ${{ github.event.review.id }}
-          COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/open-review-issues.js coderabbit

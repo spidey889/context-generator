@@ -6,9 +6,11 @@ const {
   parseCodeRabbitComment,
   parseCodeRabbitReviewBody,
   collectCodeRabbitFindings,
+  findingKey,
   buildIssue,
   createReviewIssues,
-  runOpenCode
+  runOpenCode,
+  runCodeRabbit
 } = require("../scripts/open-review-issues");
 
 const openCodeBody = `OpenCode review 67080d9
@@ -78,6 +80,7 @@ test("OpenCode review parsing keeps every priority including P3 notes", () => {
   assert.equal(findings[0].title, "Wrong negation check");
   assert.equal(findings[0].location, "evaluation/cases.json:39");
   assert.equal(findings[1].priority, "P2");
+  assert.equal(findings[1].title, "Double negatives pass silently");
   assert.equal(findings[1].location, "evaluation/cases.json:39");
   assert.equal(findings[2].priority, "P3");
   assert.equal(findings[2].title, "Optional wording cleanup");
@@ -161,7 +164,7 @@ test("issue titles and bodies are signed like Instinct", () => {
   assert.match(coderabbit.body, /Opened automatically by CodeRabbit\.$/);
 });
 
-test("issues are created once per finding per PR and reruns only skip", async () => {
+test("issues are created once per finding and reruns only skip", async () => {
   const [finding] = parseOpenCodeFindings(openCodeBody);
   const markerFor = find =>
     buildIssue({
@@ -179,9 +182,10 @@ test("issues are created once per finding per PR and reruns only skip", async ()
       return { number: 40 + created.length, html_url: `https://example.test/issues/${40 + created.length}` };
     }
     if (path.startsWith("/repos/o/r/issues?")) {
+      const bot = { login: "github-actions[bot]" };
       return created.length === 0
-        ? [{ number: 39, body: `old\n${existingMarker}\n` }]
-        : [{ number: 39, body: existingMarker }, { number: 40, body: created[0].body }];
+        ? [{ number: 39, user: bot, body: `old\n${existingMarker}\n` }]
+        : [{ number: 39, user: bot, body: existingMarker }, { number: 40, user: bot, body: created[0].body }];
     }
     throw new Error(`unexpected request ${method} ${path}`);
   };
@@ -249,7 +253,7 @@ test("OpenCode mode finds its own run comment and opens findings from it", async
       ];
     }
     if (path.startsWith("/repos/o/r/issues?")) {
-      return [{ number: 39, body: reviewMarker.marker }];
+      return [{ number: 39, user: { login: "github-actions[bot]" }, body: reviewMarker.marker }];
     }
     if (method === "POST" && path === "/repos/o/r/issues") {
       posts.push(body);
@@ -257,11 +261,189 @@ test("OpenCode mode finds its own run comment and opens findings from it", async
     }
     throw new Error(`unexpected request ${method} ${path}`);
   };
-  const result = await runOpenCode({ request, repo: "o/r", prNumber: 32, runId: "49750865563" });
+  const result = await runOpenCode({ request, repo: "o/r", prNumber: 32 });
   assert.equal(result.created.length, 2);
   assert.equal(result.skipped.length, 1);
   assert.equal(posts.length, 2);
-  assert.match(posts[0].title, /evaluation\/cases\.json:39/);
+  assert.equal(posts[0].title, "P2: Double negatives pass silently (by OpenCode)");
+  assert.match(posts[0].body, /Found by OpenCode while reviewing \[#32\]\(https:\/\/github\.com\/o\/r\/pull\/32\)/);
+  assert.doesNotMatch(posts[0].body, /api\.github\.com\/repos\/o\/r\/pull\/32/);
   assert.match(posts[1].title, /^P3: Optional wording cleanup \(by OpenCode\)$/);
   assert.match(posts[1].body, /Opened automatically by OpenCode\.$/);
+});
+
+test("finding identity ignores PR and line moves while separating same-line findings", () => {
+  const base = {
+    priority: "P1",
+    title: "Wrong negation check",
+    location: "evaluation/cases.json:39",
+    detail: "- **P1 — Wrong negation check** (`evaluation/cases.json:39`): Warnings are flagged."
+  };
+  assert.equal(
+    findingKey("opencode", base),
+    findingKey("opencode", {
+      ...base,
+      location: "evaluation/cases.json:45",
+      detail: base.detail.replace(":39", ":45-47")
+    })
+  );
+  assert.notEqual(findingKey("opencode", base), findingKey("opencode", { ...base, title: "Other bug" }));
+
+  const located = { ...base, title: "evaluation/cases.json:39" };
+  const sameLineA = { ...located, detail: "Double negatives pass silently at evaluation/cases.json:39." };
+  const sameLineB = { ...located, detail: "A different problem on evaluation/cases.json:39." };
+  assert.notEqual(findingKey("opencode", sameLineA), findingKey("opencode", sameLineB));
+  assert.equal(
+    findingKey("opencode", sameLineA),
+    findingKey("opencode", { ...sameLineA, location: "evaluation/cases.json:99", detail: sameLineA.detail.replace(":39", ":99") })
+  );
+
+  const cr = { ...base, sourceId: "95449043ee59c277f75c59b6" };
+  assert.equal(
+    findingKey("coderabbit", cr),
+    findingKey("coderabbit", { ...cr, title: "Reworded title", location: "evaluation/cases.json:99" })
+  );
+});
+
+test("pagination reads past the first 500 items for issues and comments", async () => {
+  const [finding] = parseOpenCodeFindings(openCodeBody);
+  const existing = buildIssue({
+    reviewer: "opencode",
+    finding,
+    prNumber: 32,
+    prUrl: "https://github.com/o/r/pull/32",
+    commitSha: "67080d9"
+  });
+  const requestedPages = [];
+  const request = async ({ method = "GET", path }) => {
+    requestedPages.push(path);
+    if (path.startsWith("/repos/o/r/issues?")) {
+      const page = Number(path.match(/[?&]page=(\d+)/)[1]);
+      if (page < 6) {
+        return Array.from({ length: 100 }, (_, i) => ({ number: i, body: "filler" }));
+      }
+      if (page === 6) {
+        return [{ number: 39, user: { login: "github-actions[bot]" }, body: existing.marker }];
+      }
+      return [];
+    }
+    throw new Error(`unexpected request ${method} ${path}`);
+  };
+  const result = await createReviewIssues({
+    reviewer: "opencode",
+    findings: [finding],
+    prNumber: 32,
+    prUrl: "https://github.com/o/r/pull/32",
+    commitSha: "67080d9",
+    repo: "o/r",
+    request
+  });
+  assert.equal(result.created.length, 0);
+  assert.equal(result.skipped.length, 1);
+  assert.ok(requestedPages.some(path => path.endsWith("page=6")));
+});
+
+test("markers in user-authored issues or pull requests do not suppress publication", async () => {
+  const [finding] = parseOpenCodeFindings(openCodeBody);
+  const marker = buildIssue({
+    reviewer: "opencode",
+    finding,
+    prNumber: 32,
+    prUrl: "https://github.com/o/r/pull/32",
+    commitSha: "67080d9"
+  }).marker;
+  const posts = [];
+  const request = async ({ method = "GET", path, body }) => {
+    if (path.startsWith("/repos/o/r/issues?")) {
+      return [
+        { number: 1, user: { login: "spidey889" }, body: marker },
+        { number: 2, user: { login: "github-actions[bot]" }, pull_request: {}, body: marker },
+        { number: 3, user: { login: "github-actions[bot]" }, body: marker.replace("opencode", "coderabbit") }
+      ];
+    }
+    if (method === "POST" && path === "/repos/o/r/issues") {
+      posts.push(body);
+      return { number: 42, html_url: "https://example.test/issues/42" };
+    }
+    throw new Error(`unexpected request ${method} ${path}`);
+  };
+  const result = await createReviewIssues({
+    reviewer: "opencode",
+    findings: [finding],
+    prNumber: 32,
+    prUrl: "https://github.com/o/r/pull/32",
+    commitSha: "67080d9",
+    repo: "o/r",
+    request
+  });
+  assert.equal(result.created.length, 1);
+  assert.equal(result.skipped.length, 0);
+  assert.equal(posts.length, 1);
+});
+
+test("OpenCode mode reads review comments beyond the first 500 PR comments", async () => {
+  const posts = [];
+  const request = async ({ method = "GET", path, body }) => {
+    if (path.startsWith("/repos/o/r/issues/32/comments?")) {
+      const page = Number(path.match(/[?&]page=(\d+)/)[1]);
+      if (page < 6) {
+        return Array.from({ length: 100 }, (_, i) => ({ user: { login: "someone" }, body: `filler ${i}` }));
+      }
+      if (page === 6) {
+        return [
+          {
+            user: { login: "github-actions[bot]" },
+            body: "OpenCode review abc1234\n\n- **P1 — Bug on old PR** (`a.js:1`): Details.\n\n[github run](x)"
+          }
+        ];
+      }
+      return [];
+    }
+    if (path.startsWith("/repos/o/r/issues?")) return [];
+    if (method === "POST" && path === "/repos/o/r/issues") {
+      posts.push(body);
+      return { number: 60, html_url: "https://example.test/issues/60" };
+    }
+    throw new Error(`unexpected request ${method} ${path}`);
+  };
+  const result = await runOpenCode({ request, repo: "o/r", prNumber: 32 });
+  assert.equal(result.created.length, 1);
+  assert.equal(posts.length, 1);
+  assert.match(posts[0].title, /^P1: Bug on old PR \(by OpenCode\)$/);
+});
+
+test("CodeRabbit mode sweeps every prior review and links to the PR page", async () => {
+  const posts = [];
+  const request = async ({ method = "GET", path, body }) => {
+    if (path.startsWith("/repos/o/r/pulls/31/reviews?") && path.includes("reviews?per_page")) {
+      return [
+        { id: 1, user: { login: "coderabbitai[bot]" }, body: reviewBody, commit_id: "2a8905c", html_url: "https://github.com/o/r/pull/31#pullrequestreview-1" },
+        { id: 2, user: { login: "coderabbitai[bot]" }, body: "", commit_id: "2a8905c", html_url: "https://github.com/o/r/pull/31#pullrequestreview-2" },
+        { id: 3, user: { login: "someone" }, body: "", commit_id: "2a8905c" }
+      ];
+    }
+    if (path.startsWith("/repos/o/r/pulls/31/reviews/1/comments")) return [];
+    if (path.startsWith("/repos/o/r/pulls/31/reviews/2/comments")) {
+      return [
+        {
+          user: { login: "coderabbitai[bot]" },
+          path: "a.js",
+          line: 2,
+          body: codeRabbitComment,
+          html_url: "https://github.com/o/r/pull/31#discussion_r1"
+        }
+      ];
+    }
+    if (path.startsWith("/repos/o/r/issues?")) return [];
+    if (method === "POST" && path === "/repos/o/r/issues") {
+      posts.push(body);
+      return { number: 50 + posts.length, html_url: `https://example.test/issues/${50 + posts.length}` };
+    }
+    throw new Error(`unexpected request ${method} ${path}`);
+  };
+  const result = await runCodeRabbit({ request, repo: "o/r", prNumber: 31 });
+  assert.equal(result.created.length, 3);
+  assert.equal(posts.length, 3);
+  assert.match(posts[0].body, /Found by CodeRabbit while reviewing \[#31\]\(https:\/\/github\.com\/o\/r\/pull\/31\)/);
+  assert.doesNotMatch(posts[0].body, /api\.github\.com/);
 });
