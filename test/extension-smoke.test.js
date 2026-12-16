@@ -2,7 +2,52 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { EventEmitter } = require("node:events");
 const vm = require("node:vm");
-const { CdpSession, dispatchTrustedFixtureInput, waitForProcessExit } = require("../scripts/run-extension-smoke.js");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { CdpSession, dispatchTrustedFixtureInput, waitForProcessExit, startBrave } = require("../scripts/run-extension-smoke.js");
+
+test("Brave startup abandons a stalled profile before retrying, even if its port arrives late", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cap-startup-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const profiles = [];
+  const stopped = [];
+  function launch(_, [flag]) {
+    const profile = flag.slice("--user-data-dir=".length);
+    assert.deepEqual(stopped, profiles);
+    profiles.push(profile);
+    fs.mkdirSync(profile);
+    const publish = port => fs.writeFileSync(path.join(profile, "DevToolsActivePort"), port + "\n/browser");
+    if (profiles.length === 2) publish(9123);
+    return Object.assign(new EventEmitter(), { pid: 1, exitCode: null, signalCode: null,
+      kill(signal) {
+        publish(9122);
+        setImmediate(() => { stopped.push(profile); this.signalCode = signal; this.emit("exit"); });
+      }
+    });
+  }
+  const result = await startBrave(path.join(root, "profile"), [], { executable: "fake", launch, timeoutMs: 50 });
+  assert.equal(result.port, 9123);
+  assert.equal(new Set(profiles).size, 2);
+  assert.deepEqual(stopped, [profiles[0]]);
+});
+
+test("Brave startup fails after two timeouts and never retries a missing executable", async () => {
+  let kills = 0;
+  const launch = () => Object.assign(new EventEmitter(), { pid: 1, exitCode: null, signalCode: null,
+    kill(signal) { kills++; this.signalCode = signal; }
+  });
+  await assert.rejects(startBrave("unused", [], { executable: "fake", launch, timeoutMs: 0 }), /second launch/);
+  assert.equal(kills, 2);
+  let attempts = 0;
+  await assert.rejects(startBrave("unused", [], { executable: "fake", launch() {
+    attempts++;
+    const child = new EventEmitter();
+    process.nextTick(() => child.emit("error", new Error("ENOENT")));
+    return child;
+  } }), /ENOENT/);
+  assert.equal(attempts, 1);
+});
 
 function nativeInputPage(deliveries, { obscured = false, closeOnInput = false } = {}) {
   const listeners = new Map();

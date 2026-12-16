@@ -6,9 +6,8 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
-const { spawn } = require("node:child_process");
 const { fixtures } = require("../test/network-json-fixtures");
-const { CdpSession, waitForProcessExit, findBraveExecutable, createSmokeExtension, readDevToolsPort,
+const { CdpSession, waitForProcessExit, createSmokeExtension, startBrave,
   getTargets, waitFor, serveEmptyUserNotice } = require("./run-extension-smoke");
 
 async function run() {
@@ -58,10 +57,11 @@ async function run() {
     worker += '\nchrome.runtime.onMessage.addListener((message,sender,reply)=>{if(message.type!=="__CAP_SIGN_IN_ACTIVE")return;chrome.tabs.query({active:true}).then(tabs=>reply(tabs.some(tab=>tab.id===sender.tab?.id)));return true;});\n';
     await fs.writeFile(workerPath, worker);
     const url = `${origin}/a/chat/s/sign-in?__cap_context_smoke_platform=deepseek`;
-    child = spawn(findBraveExecutable(), [`--user-data-dir=${profile}`, `--disable-extensions-except=${extension}`,
+    const started = await startBrave(profile, [`--disable-extensions-except=${extension}`,
       `--load-extension=${extension}`, "--remote-debugging-port=0", "--remote-allow-origins=*", "--no-first-run",
-      "--no-default-browser-check", "--disable-background-networking", "--new-window", url], { stdio: "ignore" });
-    const port = await readDevToolsPort(profile);
+      "--no-default-browser-check", "--disable-background-networking", "--new-window", url]);
+    child = started.child;
+    const port = started.port;
     const target = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page" && t.url === url), "source");
     source = await CdpSession.connect(target.webSocketDebuggerUrl); await source.call("Runtime.enable");
     const context = await waitFor(() => source.getExtensionContextId(), "source content script");

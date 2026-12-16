@@ -5,8 +5,7 @@ const fs = require("node:fs/promises");
 const http = require("node:http");
 const os = require("node:os");
 const path = require("node:path");
-const { spawn } = require("node:child_process");
-const { CdpSession, waitForProcessExit, findBraveExecutable, createSmokeExtension, readDevToolsPort,
+const { CdpSession, waitForProcessExit, createSmokeExtension, startBrave,
   getTargets, waitFor, serveEmptyUserNotice } = require("./run-extension-smoke");
 
 const SUMMARY = "CONTEXT CARRY — READY TO PASTE\n\nWHAT WE WERE DOING\nTesting a manual handoff.\n\nWHERE WE LEFT OFF\nThe complete summary is ready.\n\nKEY CONTEXT\nKeep all this text.\n\nNEXT STEP\nContinue after the user pastes it.";
@@ -78,10 +77,11 @@ async function run() {
     }`);
     await fs.writeFile(contentPath, installed);
     const url = `${origin}/source?__cap_context_smoke_platform=chatgpt`;
-    child = spawn(findBraveExecutable(), [`--user-data-dir=${profile}`, `--disable-extensions-except=${extension}`,
+    const started = await startBrave(profile, [`--disable-extensions-except=${extension}`,
       `--load-extension=${extension}`, "--remote-debugging-port=0", "--remote-allow-origins=*", "--no-first-run",
-      "--no-default-browser-check", "--disable-component-update", "--disable-background-networking", "--new-window", url], { stdio: "ignore" });
-    const port = await readDevToolsPort(profile);
+      "--no-default-browser-check", "--disable-component-update", "--disable-background-networking", "--new-window", url]);
+    child = started.child;
+    const port = started.port;
     const target = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page" && t.url === url), "handoff source");
     source = await CdpSession.connect(target.webSocketDebuggerUrl); await source.call("Runtime.enable");
     const context = await waitFor(() => source.getExtensionContextId(), "installed source extension");

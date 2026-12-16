@@ -4,6 +4,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-17
+
+- **Recover a stalled Brave launch in CI.** On #74 the 4M fixture timed out before DevTools was ready, with no transfer requests or reports.
+  The identical commit passed on rerun. The reason Brave failed to publish its port remains unknown.
+  The shared launcher now stops a stalled process, confirms exit and tries once more with a separate profile so a late port file cannot be reused.
+  A second failure still fails the check. Tests never restart after the browser publishes its port, and the overall fixture deadline stays fixed.
+  Simulated launches cover stale ports, repeated timeouts and missing executables. All five 4M scenarios passed in isolated Brave windows.
+
 ## 2026-12-16
 
 - **Larger single summaries and fewer parallel parts.** Use one summary request through 2M characters when the payload fits, then dispatch up to 500k characters per part through 4M. Keep OpenRouter reasoning disabled. In synthetic tests, one request finished faster through 2M, and 500k parts beat 250k at 3.5M under test-key pacing. These runs do not guarantee production latency or accuracy.

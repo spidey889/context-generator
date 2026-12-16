@@ -6,10 +6,9 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
-const { spawn } = require("node:child_process");
 const { fixtures } = require("../test/network-json-fixtures");
-const { CdpSession, waitForProcessExit, findBraveExecutable, createSmokeExtension,
-  readDevToolsPort, getTargets, waitFor, serveEmptyUserNotice } = require("./run-extension-smoke");
+const { CdpSession, waitForProcessExit, createSmokeExtension,
+  startBrave, getTargets, waitFor, serveEmptyUserNotice } = require("./run-extension-smoke");
 
 async function run() {
   const fileCount = 93, fileBytes = 880092, historyBytes = 5746995;
@@ -87,10 +86,11 @@ async function run() {
     const content = await fs.readFile(contentPath, "utf8");
     await fs.writeFile(contentPath, content.replace('startDestinationTransfer("claude"); return true;', 'startDestinationTransfer("gemini"); return true;'));
     const sourceUrl = `${origin}/a/chat/s/smoke?__cap_context_smoke_platform=deepseek`;
-    child = spawn(findBraveExecutable(), [`--user-data-dir=${profile}`, `--disable-extensions-except=${extension}`,
+    const started = await startBrave(profile, [`--disable-extensions-except=${extension}`,
       `--load-extension=${extension}`, "--remote-debugging-port=0", "--remote-allow-origins=*", "--no-first-run",
-      "--no-default-browser-check", "--disable-component-update", "--disable-background-networking", "--new-window", sourceUrl], { stdio: "ignore", windowsHide: true });
-    const port = await readDevToolsPort(profile);
+      "--no-default-browser-check", "--disable-component-update", "--disable-background-networking", "--new-window", sourceUrl], { windowsHide: true });
+    child = started.child;
+    const port = started.port;
     const target = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page" && t.url === sourceUrl), "DeepSeek source");
     source = await CdpSession.connect(target.webSocketDebuggerUrl); await source.call("Runtime.enable");
     const context = await waitFor(() => source.getExtensionContextId(), "source extension");

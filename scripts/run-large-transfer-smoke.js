@@ -6,9 +6,8 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
-const { spawn } = require("node:child_process");
 const { fixtures } = require("../test/network-json-fixtures");
-const { CdpSession, waitForProcessExit, findBraveExecutable, createSmokeExtension, readDevToolsPort,
+const { CdpSession, waitForProcessExit, createSmokeExtension, startBrave,
   getTargets, waitFor, serveEmptyUserNotice } = require("./run-extension-smoke");
 const largeHandler = require("../api/large-summary");
 // Keep this mode free of worker debugging: attaching a debugger changes MV3
@@ -142,12 +141,13 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
     const url = `${origin}/a/chat/s/smoke?__cap_context_smoke_platform=deepseek`;
     // Isolated test windows can be occluded by the owner's active window.
     // Keep native-capture timers/frames running without changing production.
-    child = spawn(findBraveExecutable(), [`--user-data-dir=${profile}`, `--disable-extensions-except=${extension}`,
+    const started = await startBrave(profile, [`--disable-extensions-except=${extension}`,
       `--load-extension=${extension}`, "--remote-debugging-port=0", "--remote-allow-origins=*", "--no-first-run",
       "--no-default-browser-check", "--disable-component-update", "--disable-background-networking",
       "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
-      "--new-window", url], { stdio: "ignore" });
-    const port = await readDevToolsPort(profile);
+      "--new-window", url]);
+    child = started.child;
+    const port = started.port;
     const target = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page" && t.url === url), "4M source tab");
     source = await CdpSession.connect(target.webSocketDebuggerUrl); await source.call("Runtime.enable");
     await source.call("Page.bringToFront");
