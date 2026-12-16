@@ -3550,6 +3550,21 @@ async function run() {
 
     }
 
+    if (CHATGPT_RELOAD_SMOKE) {
+      // Visit a personal agent, then return to the regular chat for the toolbar transfer.
+      const agent = await sourceSession.evaluate(`(() => {
+        const original = location.href;
+        history.replaceState({}, "", "/dots/test-agent" + location.search);
+        document.getElementById("context-generator-bubble").click();
+        const message = document.getElementById("context-generator-error-text")?.textContent;
+        const picker = document.getElementById("context-generator-destination-sheet").getAttribute("aria-hidden");
+        document.getElementById("context-generator-error-dismiss")?.click();
+        history.replaceState({}, "", original);
+        return { message, picker };
+      })()`);
+      assert.deepEqual(agent, { message: "Cap Context doesn’t support personal AI agents yet.", picker: "true" });
+    }
+
     if (JSON_RELOAD_SMOKE) {
       const before = state.jsonRequests;
       const sessionBefore = state.sessionRequests;
