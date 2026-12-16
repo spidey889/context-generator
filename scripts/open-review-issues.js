@@ -212,12 +212,21 @@ function collectCodeRabbitFindings({ reviewBody, comments = [], prNumber, commit
 }
 
 function findingKey(reviewer, prNumber, finding) {
-  const identity = [
-    reviewer,
-    prNumber,
-    normalizeText(finding.location).toLowerCase(),
-    normalizeText(finding.title).toLowerCase()
-  ].join("|");
+  const sourceId = normalizeText(finding.sourceId).toLowerCase();
+  let identity;
+  if (sourceId) {
+    // CodeRabbit's per-finding id stays stable when lines move or wording changes.
+    identity = [reviewer, prNumber, `source:${sourceId}`].join("|");
+  } else {
+    // Drop the line number so nearby edits shifting a finding do not duplicate it.
+    const path = normalizeText(finding.location).toLowerCase().replace(/:\d+(?:-\d+)?$/, "");
+    const title = normalizeText(finding.title).toLowerCase();
+    // Some findings use the location itself as the title (e.g. "**P2 — `a.js:39`**");
+    // for those, the detail is the only thing separating distinct findings on the same line.
+    const titleIsLocation = !title.includes(" ") && /:\d+(?:-\d+)?$/.test(title);
+    const basis = titleIsLocation ? normalizeText(finding.detail).toLowerCase() : title;
+    identity = [reviewer, prNumber, path, basis].join("|");
+  }
   return crypto.createHash("sha256").update(identity).digest("hex").slice(0, 24);
 }
 
@@ -328,7 +337,7 @@ async function runOpenCode({ request, repo, prNumber, runId }) {
     reviewer: "opencode",
     findings,
     prNumber,
-    prUrl: review.issue_url ? review.issue_url.replace("/issues/", "/pull/") : "",
+    prUrl: `https://github.com/${repo}/pull/${prNumber}`,
     commitSha: (review.body.match(/OpenCode review ([a-f0-9]{7,40})/) || [])[1] || "",
     repo,
     request
