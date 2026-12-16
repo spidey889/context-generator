@@ -1,4 +1,6 @@
 name: OpenCode PR review
+# workflow_run can lose its pull_requests array after merge or branch deletion.
+run-name: "OpenCode PR review #${{ github.event.pull_request.number }}"
 
 on:
   pull_request:

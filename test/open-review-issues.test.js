@@ -447,3 +447,22 @@ test("CodeRabbit mode sweeps every prior review and links to the PR page", async
   assert.match(posts[0].body, /Found by CodeRabbit while reviewing \[#31\]\(https:\/\/github\.com\/o\/r\/pull\/31\)/);
   assert.doesNotMatch(posts[0].body, /api\.github\.com/);
 });
+
+test("plain priority paragraphs from PR 38 are findings too", () => {
+  const rows = parseOpenCodeFindings("OpenCode review 9807f29\n\nP2 — `api/summarize.js:670` loses output.\n\nP3 — `docs/file.md:17` needs a correction.\n\nNo P0/P1 issues found.");
+  assert.deepEqual(rows.map(row => [row.priority, row.location]), [["P2", "api/summarize.js:670"], ["P3", "docs/file.md:17"]]);
+});
+
+test("both pre-54 marker formats prevent duplicate publication", async () => {
+  const hash = value => require("node:crypto").createHash("sha256").update(value).digest("hex").slice(0, 24);
+  const keys = [hash("opencode|39|evaluation/cases.json|wrong negation check"),
+    hash("opencode|39|evaluation/cases.json:39|evaluation/cases.json:39")];
+  const result = await createReviewIssues({
+    reviewer: "opencode", findings: parseOpenCodeFindings(openCodeBody).slice(0, 2), prNumber: 39, repo: "o/r",
+    request: async ({ method }) => {
+      assert.notEqual(method, "POST");
+      return keys.map(key => ({ user: { login: "github-actions[bot]" }, body: "<!-- review-issue:v1 opencode " + key + " -->" }));
+    }
+  });
+  assert.equal(result.skipped.length, 2);
+});

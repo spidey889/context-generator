@@ -67,12 +67,14 @@ function parseOpenCodeFindings(body) {
       rest.match(/`([^`\s]+:\d+(?:-\d+)?)`/) ||
       rest.match(/\b((?:[\w.-]+\/)+[\w.-]+:\d+(?:-\d+)?)\b/);
     const locationOnlyTitle = /^`?[^\s`()]+:\d+(?:-\d+)?`?$/.test(normalizeText(current.title));
+    const legacyTitle = title;
     if (locationOnlyTitle && rest) {
       title = cleanTitle(rest.split(/(?<=[.!?])\s/)[0] || rest);
     }
     findings.push({
       priority: `P${level}`,
       title,
+      legacyTitle,
       location: locationMatch ? locationMatch[1] : "",
       detail: current.raw.join("\n").trim()
     });
@@ -80,6 +82,13 @@ function parseOpenCodeFindings(body) {
   };
 
   for (const line of lines) {
+    // Some reviews use plain priority paragraphs instead of bold bullets (PR #38).
+    const plain = line.match(/^\s*(?:[-*]\s+)?P([0-3])\s*[—–:-]\s*(`[^`]+:\d+(?:-\d+)?`)(.*)$/);
+    if (plain) {
+      flush();
+      current = { level: plain[1], title: plain[2], rest: plain[3], raw: [line] };
+      continue;
+    }
     const start = line.match(/^\s*[-*]\s+\*\*P([0-3])\b(.*)$/);
     if (start) {
       flush();
@@ -223,6 +232,10 @@ function collectCodeRabbitFindings({ reviewBody, comments = [], prNumber, commit
   return findings;
 }
 
+function hashKey(identity) {
+  return crypto.createHash("sha256").update(identity).digest("hex").slice(0, 24);
+}
+
 function findingKey(reviewer, finding) {
   const sourceId = normalizeText(finding.sourceId).toLowerCase();
   let identity;
@@ -240,7 +253,30 @@ function findingKey(reviewer, finding) {
     const basis = stripLineNumbers(normalizeText(titleIsLocation ? finding.detail : finding.title)).toLowerCase();
     identity = [reviewer, path, basis].join("|");
   }
-  return crypto.createHash("sha256").update(identity).digest("hex").slice(0, 24);
+  return hashKey(identity);
+}
+
+// Issues opened before the identity change carry keys from either of the two
+// per-PR formulas. Keep recognizing them so old findings are not re-opened.
+function legacyFindingKeys(reviewer, prNumber, finding) {
+  const keys = [];
+  const legacyTitle = normalizeText(finding.legacyTitle ?? finding.title).toLowerCase();
+  keys.push(
+    hashKey(
+      [reviewer, prNumber, normalizeText(finding.location).toLowerCase(), legacyTitle].join("|")
+    )
+  );
+  const sourceId = normalizeText(finding.sourceId).toLowerCase();
+  if (sourceId) {
+    keys.push(hashKey([reviewer, prNumber, `source:${sourceId}`].join("|")));
+  } else {
+    const path = normalizeText(finding.location).toLowerCase().replace(/:\d+(?:-\d+)?$/, "");
+    const title = legacyTitle;
+    const titleIsLocation = !title.includes(" ") && /:\d+(?:-\d+)?$/.test(title);
+    const basis = titleIsLocation ? normalizeText(finding.detail).toLowerCase() : title;
+    keys.push(hashKey([reviewer, prNumber, path, basis].join("|")));
+  }
+  return keys;
 }
 
 function issueMarker(reviewer, key) {
@@ -314,12 +350,23 @@ async function createReviewIssues({ reviewer, findings, prNumber, prUrl, commitS
     if (!issue || issue.pull_request) continue;
     if (issue.user?.login !== "github-actions[bot]") continue;
     const match = String(issue.body || "").match(/<!-- review-issue:v1 (\S+) ([a-f0-9]+) -->/);
-    if (match && match[1] === reviewer) existing.add(match[2]);
+    if (!match || match[1] !== reviewer) continue;
+    existing.add(match[2]);
+    // Old OpenCode issues include the original bullet. Rebuild its current
+    // identity so a line move or a different PR still matches the old issue.
+    if (reviewer === "opencode") {
+      const original = issue.body.match(/^Found by OpenCode while reviewing \[#(\d+)\]/);
+      const [row] = parseOpenCodeFindings(issue.body);
+      if (original && row && legacyFindingKeys(reviewer, original[1], row).includes(match[2])) {
+        existing.add(findingKey(reviewer, row));
+      }
+    }
   }
   const seen = new Set();
   for (const finding of findings) {
     const { title, body, marker, key } = buildIssue({ reviewer, finding, prNumber, prUrl, commitSha });
-    if (existing.has(key) || seen.has(key)) {
+    if (existing.has(key) || seen.has(key) || legacyFindingKeys(reviewer, prNumber, finding).some(old => existing.has(old))) {
+      seen.add(key);
       results.skipped.push({ title, key });
       continue;
     }
@@ -406,7 +453,7 @@ async function main(argv = process.argv.slice(2)) {
   const mode = argv[0];
   const token = process.env.GITHUB_TOKEN;
   const repo = process.env.GITHUB_REPOSITORY;
-  const prNumber = Number(process.env.PR_NUMBER);
+  const prNumber = Number(process.env.PR_NUMBER || process.env.REVIEW_RUN_NAME?.match(/^OpenCode PR review #([0-9]+)$/)?.[1]);
   const apiUrl = process.env.GITHUB_API_URL || "https://api.github.com";
   const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
   if (!token || !repo || !prNumber) throw new Error("GITHUB_TOKEN, GITHUB_REPOSITORY and PR_NUMBER are required");
