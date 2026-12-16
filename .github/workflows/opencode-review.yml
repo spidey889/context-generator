@@ -73,12 +73,3 @@ jobs:
             Format each finding as its own bullet: - **P1 — Short title** (`file:line`): impact and suggested fix.
             If the review is incomplete, say what could not be checked. Only after a complete review
             with no findings say "No issues found in this PR."
-
-      # Every OpenCode finding, including P3, becomes a tracked issue signed "(by OpenCode)".
-      - name: Open issues for findings
-        if: success()
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          RUN_ID: ${{ github.run_id }}
-        run: node scripts/open-review-issues.js opencode

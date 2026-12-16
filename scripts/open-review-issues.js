@@ -36,6 +36,14 @@ function cleanTitle(value, maxLength = 180) {
   return title || "Review finding";
 }
 
+function stripLineNumbers(value) {
+  return String(value || "").replace(/:\d+(?:-\d+)?\b/g, ":L");
+}
+
+function pullRequestUrl(serverUrl, repo, prNumber) {
+  return `${String(serverUrl || "https://github.com").replace(/\/+$/, "")}/${repo}/pull/${prNumber}`;
+}
+
 function clip(value, maxLength) {
   const text = String(value || "");
   return text.length > maxLength ? text.slice(0, maxLength) : text;
@@ -52,12 +60,16 @@ function parseOpenCodeFindings(body) {
   const flush = () => {
     if (!current) return;
     const level = Number(current.level);
-    const title = cleanTitle(current.title);
+    let title = cleanTitle(current.title);
     const rest = normalizeText(current.rest.replace(/^[:\-—–]\s*/, ""));
     const locationMatch =
       current.title.match(/`?([^\s`()]+:\d+(?:-\d+)?)`?/) ||
       rest.match(/`([^`\s]+:\d+(?:-\d+)?)`/) ||
       rest.match(/\b((?:[\w.-]+\/)+[\w.-]+:\d+(?:-\d+)?)\b/);
+    const locationOnlyTitle = /^`?[^\s`()]+:\d+(?:-\d+)?`?$/.test(normalizeText(current.title));
+    if (locationOnlyTitle && rest) {
+      title = cleanTitle(rest.split(/(?<=[.!?])\s/)[0] || rest);
+    }
     findings.push({
       priority: `P${level}`,
       title,
@@ -211,13 +223,23 @@ function collectCodeRabbitFindings({ reviewBody, comments = [], prNumber, commit
   return findings;
 }
 
-function findingKey(reviewer, prNumber, finding) {
-  const identity = [
-    reviewer,
-    prNumber,
-    normalizeText(finding.location).toLowerCase(),
-    normalizeText(finding.title).toLowerCase()
-  ].join("|");
+function findingKey(reviewer, finding) {
+  const sourceId = normalizeText(finding.sourceId).toLowerCase();
+  let identity;
+  if (sourceId) {
+    // CodeRabbit's per-finding id stays stable across commits and PRs.
+    identity = [reviewer, `source:${sourceId}`].join("|");
+  } else {
+    // Keep identity repo-wide and independent of line numbers, so re-reporting
+    // the same problem on a later commit or PR does not open a duplicate issue.
+    const path = stripLineNumbers(normalizeText(finding.location)).toLowerCase();
+    const title = stripLineNumbers(normalizeText(finding.title)).toLowerCase();
+    const titleIsLocation = !title.includes(" ") && /:l$/.test(title);
+    // Findings whose title is just their location need the detail to tell
+    // apart separate problems reported on the same line.
+    const basis = stripLineNumbers(normalizeText(titleIsLocation ? finding.detail : finding.title)).toLowerCase();
+    identity = [reviewer, path, basis].join("|");
+  }
   return crypto.createHash("sha256").update(identity).digest("hex").slice(0, 24);
 }
 
@@ -231,7 +253,7 @@ function reviewerName(reviewer) {
 
 function buildIssue({ reviewer, finding, prNumber, prUrl, commitSha }) {
   const name = reviewerName(reviewer);
-  const key = findingKey(reviewer, prNumber, finding);
+  const key = findingKey(reviewer, finding);
   const title = `${finding.priority ? `${finding.priority}: ` : ""}${cleanTitle(finding.title)} (by ${name})`;
   const metadata = [];
   if (finding.priority) metadata.push(`**Priority:** ${finding.priority}`);
@@ -270,7 +292,7 @@ async function githubRequest({ apiUrl, token, method = "GET", path, body }) {
 
 async function listAll(request, path) {
   const items = [];
-  for (let page = 1; page <= 5; page++) {
+  for (let page = 1; ; page++) {
     const separator = path.includes("?") ? "&" : "?";
     const batch = await request({ path: `${path}${separator}per_page=100&page=${page}` });
     if (!Array.isArray(batch) || batch.length === 0) break;
@@ -280,16 +302,19 @@ async function listAll(request, path) {
   return items;
 }
 
-// Reuse of the marker avoids duplicate issues for the same finding on repeated
-// reviews or workflow reruns of the same PR.
+// Reuse of the marker avoids duplicate issues for the same finding across
+// reviews, PRs and workflow reruns. Only issues written by this automation
+// count as completion records.
 async function createReviewIssues({ reviewer, findings, prNumber, prUrl, commitSha, repo, request }) {
   const results = { created: [], skipped: [] };
   if (!findings.length) return results;
   const existing = new Set();
   const issues = await listAll(request, `/repos/${repo}/issues?state=all&sort=created&direction=desc`);
   for (const issue of issues) {
-    const match = String(issue.body || "").match(/<!-- review-issue:v1 \S+ ([a-f0-9]+) -->/);
-    if (match) existing.add(match[1]);
+    if (!issue || issue.pull_request) continue;
+    if (issue.user?.login !== "github-actions[bot]") continue;
+    const match = String(issue.body || "").match(/<!-- review-issue:v1 (\S+) ([a-f0-9]+) -->/);
+    if (match && match[1] === reviewer) existing.add(match[2]);
   }
   const seen = new Set();
   for (const finding of findings) {
@@ -310,54 +335,71 @@ async function createReviewIssues({ reviewer, findings, prNumber, prUrl, commitS
   return results;
 }
 
-async function runOpenCode({ request, repo, prNumber, runId }) {
+async function runOpenCode({ request, repo, prNumber, serverUrl = "https://github.com" }) {
   const comments = await listAll(request, `/repos/${repo}/issues/${prNumber}/comments`);
-  const review = [...comments]
-    .reverse()
-    .find(
-      comment =>
-        comment?.user?.login === REVIEWERS.opencode.bot &&
-        String(comment.body || "").includes(`/actions/runs/${runId}`)
-    );
-  if (!review) {
-    console.log(`No OpenCode review comment found for run ${runId}; no issues opened.`);
+  const reviews = comments.filter(
+    comment =>
+      comment?.user?.login === REVIEWERS.opencode.bot &&
+      /^OpenCode review [a-f0-9]{7,40}\b/.test(String(comment.body || "").trim())
+  );
+  if (!reviews.length) {
+    console.log("No OpenCode review comment found; no issues opened.");
     return { created: [], skipped: [] };
   }
-  const findings = parseOpenCodeFindings(review.body);
-  return createReviewIssues({
-    reviewer: "opencode",
-    findings,
-    prNumber,
-    prUrl: review.issue_url ? review.issue_url.replace("/issues/", "/pull/") : "",
-    commitSha: (review.body.match(/OpenCode review ([a-f0-9]{7,40})/) || [])[1] || "",
-    repo,
-    request
-  });
+  const prUrl = pullRequestUrl(serverUrl, repo, prNumber);
+  // Sweep every OpenCode review comment on the PR, not only the triggering one,
+  // so a cancelled or partially published earlier run is reconciled on the next one.
+  const results = { created: [], skipped: [] };
+  for (const review of reviews) {
+    const findings = parseOpenCodeFindings(review.body);
+    const result = await createReviewIssues({
+      reviewer: "opencode",
+      findings,
+      prNumber,
+      prUrl,
+      commitSha: (review.body.match(/OpenCode review ([a-f0-9]{7,40})/) || [])[1] || "",
+      repo,
+      request
+    });
+    results.created.push(...result.created);
+    results.skipped.push(...result.skipped);
+  }
+  return results;
 }
 
-async function runCodeRabbit({ request, repo, prNumber, reviewId, commitSha }) {
-  const review = await request({ path: `/repos/${repo}/pulls/${prNumber}/reviews/${reviewId}` });
-  if (review?.user?.login !== REVIEWERS.coderabbit.bot) {
-    console.log(`Review ${reviewId} is not from CodeRabbit; no issues opened.`);
+async function runCodeRabbit({ request, repo, prNumber, serverUrl = "https://github.com" }) {
+  const reviews = await listAll(request, `/repos/${repo}/pulls/${prNumber}/reviews`);
+  const matching = reviews.filter(review => review?.user?.login === REVIEWERS.coderabbit.bot);
+  if (!matching.length) {
+    console.log("No CodeRabbit review found; no issues opened.");
     return { created: [], skipped: [] };
   }
-  const comments = await listAll(request, `/repos/${repo}/pulls/${prNumber}/reviews/${reviewId}/comments`);
-  const findings = collectCodeRabbitFindings({
-    reviewBody: review.body,
-    comments,
-    prNumber,
-    commitSha,
-    reviewUrl: review.html_url
-  });
-  return createReviewIssues({
-    reviewer: "coderabbit",
-    findings,
-    prNumber,
-    prUrl: `https://github.com/${repo}/pull/${prNumber}`,
-    commitSha: review.commit_id || commitSha,
-    repo,
-    request
-  });
+  const prUrl = pullRequestUrl(serverUrl, repo, prNumber);
+  // Sweep every CodeRabbit review on the PR so a run replaced by a newer
+  // submission still publishes findings from the earlier review.
+  const results = { created: [], skipped: [] };
+  for (const review of matching) {
+    const comments = await listAll(request, `/repos/${repo}/pulls/${prNumber}/reviews/${review.id}/comments`);
+    const findings = collectCodeRabbitFindings({
+      reviewBody: review.body,
+      comments,
+      prNumber,
+      commitSha: review.commit_id || "",
+      reviewUrl: review.html_url || ""
+    });
+    const result = await createReviewIssues({
+      reviewer: "coderabbit",
+      findings,
+      prNumber,
+      prUrl,
+      commitSha: review.commit_id || "",
+      repo,
+      request
+    });
+    results.created.push(...result.created);
+    results.skipped.push(...result.skipped);
+  }
+  return results;
 }
 
 async function main(argv = process.argv.slice(2)) {
@@ -366,17 +408,14 @@ async function main(argv = process.argv.slice(2)) {
   const repo = process.env.GITHUB_REPOSITORY;
   const prNumber = Number(process.env.PR_NUMBER);
   const apiUrl = process.env.GITHUB_API_URL || "https://api.github.com";
+  const serverUrl = process.env.GITHUB_SERVER_URL || "https://github.com";
   if (!token || !repo || !prNumber) throw new Error("GITHUB_TOKEN, GITHUB_REPOSITORY and PR_NUMBER are required");
   const request = args => githubRequest({ apiUrl, token, ...args });
   let result;
   if (mode === "opencode") {
-    const runId = process.env.RUN_ID;
-    if (!runId) throw new Error("RUN_ID is required for opencode mode");
-    result = await runOpenCode({ request, repo, prNumber, runId });
+    result = await runOpenCode({ request, repo, prNumber, serverUrl });
   } else if (mode === "coderabbit") {
-    const reviewId = process.env.REVIEW_ID;
-    if (!reviewId) throw new Error("REVIEW_ID is required for coderabbit mode");
-    result = await runCodeRabbit({ request, repo, prNumber, reviewId, commitSha: process.env.COMMIT_SHA || "" });
+    result = await runCodeRabbit({ request, repo, prNumber, serverUrl });
   } else {
     throw new Error("Usage: node scripts/open-review-issues.js <opencode|coderabbit>");
   }
@@ -399,5 +438,6 @@ module.exports = {
   buildIssue,
   createReviewIssues,
   runOpenCode,
-  runCodeRabbit
+  runCodeRabbit,
+  listAll
 };

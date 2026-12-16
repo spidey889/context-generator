@@ -1,0 +1,37 @@
+name: OpenCode findings to issues
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: write
+
+concurrency:
+  group: opencode-issues-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  issues:
+    if: >-
+      github.event.comment.user.login == 'github-actions[bot]' &&
+      github.event.issue.pull_request != null &&
+      startsWith(github.event.comment.body, 'OpenCode review ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      # Run the publisher from the trusted default branch, never from PR head code.
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Every OpenCode finding, including P3, becomes a tracked issue signed "(by OpenCode)".
+      - name: Open issues for findings
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.issue.number }}
+        run: node scripts/open-review-issues.js opencode
