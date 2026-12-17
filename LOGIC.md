@@ -345,6 +345,8 @@ Run from the repository root. For the first six rows, pass the listed files to `
 | Database contracts | `npm run test:db` replays local SQL. Check deployed permissions and migration state separately. |
 | Release | `npm run gate` for offline coverage. Before packaging the extension, run `npm run release:check-content-script -- <previous-shipped-commit-or-tag>` against the last version actually published for that browser. It checks the candidate working tree, not just the latest commit, so a changed content script cannot reuse the old tab's load ID. Ordinary pull requests do not run this release check. `npm run eval` calls production and uses provider quota. |
 
+The optional [Firefox checks workflow](.github/workflows/firefox-checks.yml) runs on relevant PRs and can be started manually before a Firefox release. It runs Firefox-focused code tests and an installed Firefox transfer against local fixtures. It runs independently of Brave and does not gate merges.
+
 ### Reproduce the failure at the right layer
 
 | Suspected regression | Smallest useful check |
