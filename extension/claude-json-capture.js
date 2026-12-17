@@ -232,9 +232,9 @@
       const receive = event => {
         const reply = event.data;
         if (event.source === window && event.origin === location.origin && reply?.channel === channel && reply.type === "pong" && reply.id === id
-            && reply.version !== 18) metrics?.set({ hook_status: "version_mismatch" });
+            && reply.version !== 19) metrics?.set({ hook_status: "version_mismatch" });
         if (event.source === window && event.origin === location.origin && reply?.channel === channel
-          && reply.type === "pong" && reply.id === id && reply.version === 18) finish(true);
+          && reply.type === "pong" && reply.id === id && reply.version === 19) finish(true);
       };
       const ping = () => {
         if (settled) return;
@@ -256,6 +256,8 @@
 
   window.__capCaptureClaudeJson = async (expectedPath = location.pathname, metrics, measureOnly = false, signal) => {
     const hookStarted = Date.now();
+    const cancelledError = (stage = "hook") => measureOnly ? new Error("Size check cancelled.")
+      : Object.assign(new Error("Native capture cancelled."), { diagnosticCode: "user_cancelled", captureDetail: "cancelled", captureRequestStage: stage });
     const chat = expectedPath.match(/^\/chat\/([^/]+)$/)?.[1];
     metrics.set({ saved_chat: Boolean(chat) });
     if (!chat) { metrics.set({ route_reason: "path_unrecognized", route_found: false }); metrics.fail("routing_unavailable", "hook"); throw new Error("Open a saved Claude conversation to use JSON capture."); }
@@ -271,21 +273,22 @@
       if (changed) throw changedError("The Claude conversation changed during capture.");
       metrics.set({ hook_ready: false, hook_status: "no_reply" });
       if (!await waitForHook(250, false, signal, metrics)) {
-        if (signal?.aborted) throw new Error("Size check cancelled.");
+        if (signal?.aborted) throw cancelledError();
         if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage) metrics.set({ hook_status: "runtime_missing" });
         if (typeof chrome === "undefined" || !chrome.runtime?.sendMessage || !await waitForHook(8000, true, signal, metrics)) {
+          if (signal?.aborted) throw cancelledError();
           throw captureError("Claude JSON hook is not ready. Refresh this chat and try again.", "unavailable", "hook_unavailable", "hook");
         }
       }
-      if (signal?.aborted) throw new Error("Size check cancelled.");
-      metrics.set({ hook_ready: true, hook_status: "ready", hook_ms: Date.now() - hookStarted, adapter_version: 18 });
+      if (signal?.aborted) throw cancelledError();
+      metrics.set({ hook_ready: true, hook_status: "ready", hook_ms: Date.now() - hookStarted, adapter_version: 19 });
       if (changed || location.pathname !== expectedPath) throw changedError("The Claude conversation changed during capture.");
       metrics.checkpoint("route", "history");
       return await new Promise((resolve, reject) => {
         const id = crypto.randomUUID();
         // Await the native cancellation reply before releasing the shared read
         // queue; rejecting immediately could race a still-active old download.
-        const onAbort = () => window.postMessage({ channel, type: "cancel_measurement", id }, location.origin);
+        const onAbort = () => window.postMessage({ channel, type: measureOnly ? "cancel_measurement" : "cancel_capture", id }, location.origin);
         const cleanup = () => { clearTimeout(timer); window.removeEventListener("message", receive); signal?.removeEventListener("abort", onAbort); };
         const receive = event => {
           const reply = event.data;
@@ -295,7 +298,7 @@
             return;
           }
           cleanup();
-          if (signal?.aborted) return reject(new Error("Size check cancelled."));
+          if (signal?.aborted) return reject(cancelledError("history"));
           metrics.adopt(reply.jsonCapture);
           try {
             if (changed || location.pathname !== expectedPath || reply.chat !== chat) throw changedError("The Claude conversation changed during capture.");
@@ -331,11 +334,11 @@
     return { characterCount: capture.text.length, messageTurnCount: capture.messageTurnCount,
       ...(capture.estimatedCharacterCount !== undefined ? { estimatedCharacterCount: capture.estimatedCharacterCount } : {}) };
   };
-  window.__capCaptureClaudeJson = async (expectedPath, unused, onProgress) => {
+  window.__capCaptureClaudeJson = async (expectedPath, signal, onProgress) => {
     const metrics = globalThis.CapJsonCaptureMetrics.create({ deadline_ms: 17000 }, onProgress);
     metrics.stage("hook");
     try {
-      const capture = await readCapture(expectedPath, metrics);
+      const capture = await readCapture(expectedPath, metrics, false, signal);
       metrics.checkpoint("complete", "serialize", { history_checked: true });
       metrics.set({ selected_turns: capture.messageTurnCount });
       if (capture.captureWarning) metrics.set({ outcome: "partial", failure_check: "text_invalid", failure_stage: "serialize" });

@@ -1,5 +1,5 @@
 (() => {
-  const version = 18;
+  const version = 19;
   // HTTP media types ignore casing; parameters do not change the base type.
   const responseMediaType = response => response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
   // Unused branches and site metadata need room beyond the selected text cap.
@@ -9,7 +9,7 @@
   previous?.dispose();
   const nativeFetch = window.fetch;
   const endpoints = new Map();
-  let active = null, activeMeasurementId = null;
+  let active = null, activeMeasurementId = null, activeCaptureId = null;
   let routeResourceCount = 0;
   const channel = "cap-context-claude-json-v2";
   const remember = input => {
@@ -48,6 +48,10 @@
       if (activeMeasurementId === request.id) active?.abort("measurement_cancelled");
       return;
     }
+    if (request.type === "cancel_capture") {
+      if (activeCaptureId === request.id) active?.abort("capture_cancelled");
+      return;
+    }
     if (request.type === "ping") {
       if (window.fetch === wrappedFetch) window.postMessage({ channel, type: "pong", id: request.id, version }, location.origin);
       return;
@@ -65,6 +69,7 @@
     });
     active = controller;
     activeMeasurementId = request.measureOnly === true ? request.id : null;
+    activeCaptureId = request.measureOnly === true ? null : request.id;
     const timer = setTimeout(() => controller.abort("capture_timeout"), 15000);
     let captureFailureReason = "request_failed";
     let observation;
@@ -179,7 +184,7 @@
       clearTimeout(timer);
       window.navigation?.removeEventListener("navigate", changed);
       window.removeEventListener("popstate", changed);
-      if (active === controller) { active = null; activeMeasurementId = null; }
+      if (active === controller) { active = null; activeMeasurementId = null; activeCaptureId = null; }
     }
     reply.jsonCapture = metrics.finish();
     window.postMessage(reply, location.origin);
