@@ -3314,6 +3314,64 @@ test("large local recovery offers the full transcript before destination waits a
   }
 });
 
+clockTest("the source reports a completed transfer only after an explicit successful worker reply", async () => {
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const carry = "Exact carry\n\nKeep all details, including Δ.";
+  const transcript = "A synthetic source conversation with no real data. ".repeat(250);
+  for (const [label, reply, delivered, diagnosticCode] of [
+    ["undefined before dispatch", undefined, false, "message_reply_missing"],
+    ["null after insertion", null, true, "message_reply_missing"],
+    ["missing ok after insertion", {}, true, "message_reply_invalid"],
+    ["truthy ok after insertion", { ok: "true" }, true, "message_reply_invalid"],
+    ["transport rejection after insertion", new Error("Message port closed before a reply"), true, "message_transport_failed"],
+    ["explicit confirmation", { ok: true }, true, null]
+  ]) {
+    const input = new FakeElement({ tag: "textarea", attrs: { placeholder: "Ask Grok" } });
+    const send = new FakeElement({ tag: "button", text: "Send", attrs: { "data-testid": "send-button" } });
+    const destination = loadPlatformContent([input, send], "grok.com");
+    const writes = [];
+    input.onValueSet = text => writes.push(text);
+    const messages = [];
+    let receipt;
+    const source = loadPlatformContent([], "chatgpt.com", { initialScript, visibilityState: "hidden",
+      storageSet: async record => { receipt = record["context-generator-last-transfer-stats-v1"]; },
+      runtimeSendMessage: async message => {
+        messages.push(message);
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
+        if (message.type !== "TRANSFER_TO_DESTINATION") return { ok: true };
+        if (delivered) await destination.pasteIntoPlatform(message.text, "grok", message.transferId, message.deadlineAt, 9);
+        if (reply instanceof Error) throw reply;
+        return reply;
+      }
+    });
+    source.document.querySelector = () => null;
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} };
+    source.registerElementId("context-generator-overlay", overlay);
+    const title = new FakeElement(), copyText = new FakeElement({ tag: "textarea" });
+    source.registerElementId("context-generator-fallback-modal", new FakeElement());
+    source.registerElementId("context-generator-fallback-title", title);
+    source.registerElementId("context-generator-fallback-text", copyText);
+    const trace = source.beginTransferAttempt("grok", "destination tile");
+    source.markCaptureDone(trace, transcript);
+    await source.runContextFlow("grok", Promise.resolve({ tabId: 41 }), transcript, trace);
+    const confirmed = reply?.ok === true;
+    assert.equal(messages.filter(x => x.type === "TRANSFER_TO_DESTINATION").length, 1, `${label}: ${receipt.failure}`);
+    assert.equal(receipt.status, confirmed ? "completed" : "failed", label);
+    assert.equal(copyText.value, carry, label);
+    assert.equal(title.textContent, confirmed ? "In case the paste didn't work" : "Check your destination tab", label);
+    const terminal = messages.filter(x => x.type === "RECORD_TRANSFER_TELEMETRY" && x.event.status !== "started");
+    assert.equal(terminal.length, 1, label);
+    assert.equal(terminal[0].event.status, confirmed ? "succeeded" : "failed", label);
+    assert.equal(terminal[0].event.lastStage, confirmed ? "completed" : "paste_started", label);
+    if (diagnosticCode) assert.equal(terminal[0].event.diagnostics.error_code, diagnosticCode, label);
+    assert.equal(messages.filter(x => x.type === "ACTIVATE_DESTINATION_TAB").length, 0, label);
+    assert.deepEqual(writes, delivered ? [carry] : [], label);
+    assert.equal(send.clicks, 0, label);
+  }
+});
+
 test("a large local recovery cannot reopen a copy box over a newer source attempt", async () => {
   const start = PLATFORM_CONTENT_SOURCE.indexOf("  async function runContextFlow(");
   const end = PLATFORM_CONTENT_SOURCE.indexOf("  function showContextTransferFailure(", start);
@@ -4939,6 +4997,45 @@ clockTest("delayed paste recovery bounds a permanent editor gap and retains the 
   assert.equal(hooks.getOwnedLifecycleResourceCounts().intervals, 0);
   hooks.teardownContextGeneratorInstance();
   assert.equal(hooks.getOwnedLifecycleResourceCounts().eventListeners, 0);
+});
+
+clockTest("destination paste needs explicit authorization before any composer action", async () => {
+  const carry = "Exact carry without Send";
+  for (const [label, reply, code] of [
+    ["undefined", undefined, "message_reply_missing"],
+    ["null", null, "message_reply_missing"],
+    ["missing ok", {}, "message_reply_invalid"],
+    ["truthy ok", { ok: 1 }, "message_reply_invalid"],
+    ["nonobject", true, "message_reply_invalid"],
+    ["array", Object.assign([], { ok: true }), "message_reply_invalid"],
+    ["transport", new Error("Message port closed"), "message_transport_failed"],
+    ["cancelled", { ok: false, code: "user_cancelled" }, "user_cancelled"],
+    ["authorized", { ok: true }, null]
+  ]) {
+    const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Ask Grok" } });
+    const send = new FakeElement({ tag: "button", text: "Send", attrs: { "data-testid": "send-button" } });
+    const writes = [];
+    editor.onValueSet = text => writes.push(text);
+    const hooks = loadPlatformContent([editor, send], "grok.com", { runtimeSendMessage: async message => {
+      if (message.type !== "CHECK_TRANSFER_ACTIVE") return { ok: true };
+      assert.equal(message.sourceTabId, 9);
+      if (reply instanceof Error) throw reply;
+      return reply;
+    } });
+    const paste = hooks.pasteIntoPlatform(carry, "grok", "guarded-attempt", Date.now() + 5000, 9);
+    if (code) {
+      await assert.rejects(paste, error => code === "user_cancelled" ? error.code === code
+        : error.code === "paste_unconfirmed" && error.diagnostics.error_code === code, label);
+      assert.equal(editor.clicks, 0, label);
+      assert.deepEqual(writes, [], label);
+      assert.equal(editor.value, "", label);
+    } else {
+      await paste;
+      assert.deepEqual(writes, [carry], label);
+      assert.equal(editor.value, carry, label);
+    }
+    assert.equal(send.clicks, 0, label);
+  }
 });
 
 clockTest("a closed source blocks destination insertion before any editor action", async () => {

@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-18
 
+- **Require paste acknowledgements (#164).** A missing, invalid, or lost reply no longer authorizes a destination write or records a completed transfer. Keep the full summary available with the existing unconfirmed copy warning, without retrying the paste.
+
 - **Protect new-chat paste from short existing messages (#166).** The new-chat check could miss a submitted message like “Y” or “OK.” Recognize it as authored history and offer the existing Copy Summary dialog without retrying in a new tab. Generic controls and zero-state UI still do not count; blank destinations still receive one unsent draft.
 
 - **Ignore Gemini’s welcome banners and disclaimers during message detection (#161).** An empty landing page could be rejected before paste when its history scroller inherited an assistant role.

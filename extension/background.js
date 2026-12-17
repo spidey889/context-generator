@@ -2731,6 +2731,11 @@ async function pasteIntoDestinationWithActivation(
   if (pasteDiagnostics) Object.assign(trace.diagnostics ||= { version: 1 }, pasteDiagnostics);
   globalThis.CapTransferDiagnostics?.update(trace?.diagnostics, { message_reply: pasteResult?.ok ? "ack_success" : "ack_failed" });
   markBackgroundTrace(trace, "paste message done", { tabId, ok: pasteResult?.ok === true, responseTiming: pasteResult?.timing || null });
+  if (pasteResult?.ok === false && pasteResult.code === "paste_unconfirmed") {
+    // The destination could not verify authority to write. Keep the same
+    // no-replay/source-copy path as an unconfirmed delivery acknowledgement.
+    throw Object.assign(createUnconfirmedPasteError(), { diagnosticCode: pasteDiagnostics?.error_code });
+  }
   return pasteResult;
 }
 

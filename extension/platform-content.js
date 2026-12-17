@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-short-destination-turns-v252";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-paste-acknowledgements-v253";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -3346,11 +3346,20 @@
     return window.performance?.now?.() || Date.now();
   }
 
+  function createPasteReplyError(type, reason) {
+    const message = type === "CHECK_TRANSFER_ACTIVE"
+      ? "Could not confirm the source tab before pasting."
+      : "The paste was not confirmed. Check the destination tab before copying your context.";
+    return Object.assign(createDiagnosticError(message, reason), { code: "paste_unconfirmed" });
+  }
+
   async function notifyBackground(message) {
+    const requiresPasteReply = message?.type === "TRANSFER_TO_DESTINATION" || message?.type === "CHECK_TRANSFER_ACTIVE";
     let response;
     try {
       response = await extensionRuntime.sendMessage(message);
     } catch (error) {
+      if (requiresPasteReply) throw createPasteReplyError(message.type, "message_transport_failed");
       if (isExtensionContextInvalidated(error)) {
         throw Object.assign(new Error("Extension was reloaded. Refresh this AI tab once, then try Cap-Context again."), { code: "extension_reloaded" });
       }
@@ -3362,6 +3371,10 @@
       throw error;
     }
 
+    if (requiresPasteReply && (!response || typeof response !== "object" || Array.isArray(response) || typeof response.ok !== "boolean")) {
+      // Silence is neither authorization to write nor proof of delivery.
+      throw createPasteReplyError(message.type, response == null ? "message_reply_missing" : "message_reply_invalid");
+    }
     if (message?.type === "SUMMARIZE_WITH_BACKEND" && (!response || typeof response !== "object" || typeof response.ok !== "boolean")) {
       throw Object.assign(new Error("The background summary reply was missing or invalid."), {
         code: response == null ? "message_reply_missing" : "message_reply_invalid"
