@@ -1614,20 +1614,22 @@ clockTest("only confirmed submitted history skips the replacement paste on all f
 });
 
 clockTest("an unconfirmed source authorization is not replayed in another destination", async () => {
-  const sourceTab = { id: 9, url: "https://chatgpt.com/c/source", windowId: 1 };
-  const harness = loadBackgroundForTransferTest({ sourceTab, preparedTab: { id: 41, url: "https://grok.com/" },
-    sendMessageImpl: (_tabId, message) => message.type === "PASTE_CONTEXT" ? {
-      ok: false, code: "paste_unconfirmed", diagnostics: { version: 1, error_code: "message_reply_invalid",
-        error_origin: "destination", editor_insert_attempted: false }
-    } : { ok: true } });
-  const result = await harness.sendTransfer("grok", 41, false, null, sourceTab);
-  assert.equal(result.ok, false);
-  assert.equal(result.code, "paste_unconfirmed");
-  assert.equal(result.diagnostics.error_code, "message_reply_invalid");
-  assert.equal(result.diagnostics.editor_insert_attempted, false);
-  assert.equal(harness.operations.created.length, 0);
-  assert.deepEqual(harness.operations.sent.filter(x => x.message.type === "PASTE_CONTEXT").map(x => x.tabId), [41]);
-  assert.ok(!harness.operations.sent.some(x => x.message.type === "SHOW_PASTE_RECOVERY"));
+  for (const diagnosticCode of ["message_reply_invalid", "message_timeout"]) {
+    const sourceTab = { id: 9, url: "https://chatgpt.com/c/source", windowId: 1 };
+    const harness = loadBackgroundForTransferTest({ sourceTab, preparedTab: { id: 41, url: "https://grok.com/" },
+      sendMessageImpl: (_tabId, message) => message.type === "PASTE_CONTEXT" ? {
+        ok: false, code: "paste_unconfirmed", diagnostics: { version: 1, error_code: diagnosticCode,
+          error_origin: "destination", editor_insert_attempted: false }
+      } : { ok: true } });
+    const result = await harness.sendTransfer("grok", 41, false, null, sourceTab);
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "paste_unconfirmed");
+    assert.equal(result.diagnostics.error_code, diagnosticCode);
+    assert.equal(result.diagnostics.editor_insert_attempted, false);
+    assert.equal(harness.operations.created.length, 0);
+    assert.deepEqual(harness.operations.sent.filter(x => x.message.type === "PASTE_CONTEXT").map(x => x.tabId), [41]);
+    assert.ok(!harness.operations.sent.some(x => x.message.type === "SHOW_PASTE_RECOVERY"));
+  }
 });
 
 clockTest("fresh recovery retains the first editor failure alongside the final destination observations", async () => {

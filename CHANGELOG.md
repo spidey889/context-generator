@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-18
 
+- **Do not replay a timed-out paste authorization (#195).** When the source check stalls while the transfer is still live, preserve Copy Summary without attempting a second tab or write.
+
 - **Retire stale destination copy dialogs (#167).** The full paste-failure dialog stays usable on the same landing, and closes on a different chat or matching cancellation. A delayed clipboard callback cannot reopen it or copy via native fallback in the wrong chat.
 
 - **Require paste acknowledgements (#164).** A missing, invalid, or lost reply no longer authorizes a destination write or records a completed transfer. Keep the full summary available with the existing unconfirmed copy warning, without retrying the paste.
