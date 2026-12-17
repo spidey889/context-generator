@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-18
 
+- **Keep the destination open on Escape after paste (#174).** Monitoring a verified unsent draft no longer intercepts the destination’s Escape key or cancels its tab. Escape still cancels a pending transfer.
+
 - **Do not replay a timed-out paste authorization (#195).** When the source check stalls while the transfer is still live, preserve Copy Summary without attempting a second tab or write.
 
 - **Retire stale destination copy dialogs (#167).** The full paste-failure dialog stays usable on the same landing, and closes on a different chat or matching cancellation. A delayed clipboard callback cannot reopen it or copy via native fallback in the wrong chat.

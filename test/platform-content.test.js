@@ -4,6 +4,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 const { webcrypto } = require("node:crypto");
+const { loadBackgroundForTransferTest } = require("./helpers/background-transfer");
 
 const SOURCE_PATH = path.join(__dirname, "..", "extension", "platform-content.js");
 const MANIFEST_PATH = path.join(__dirname, "..", "extension", "manifest.json");
@@ -5143,6 +5144,96 @@ clockTest("destination paste needs explicit authorization before any composer ac
     }
     assert.equal(send.clicks, 0, label);
   }
+});
+
+clockTest("destination Escape cancels pending delivery but leaves confirmed drafts and retention alone", async () => {
+  const sourceTab = { id: 9, url: "https://chatgpt.com/c/source", windowId: 1 };
+  const carry = "CONTEXT CARRY — READY TO PASTE\nUseful transfer context";
+  const platformHosts = [
+    ["claude", "claude.ai"], ["gemini", "gemini.google.com"], ["grok", "grok.com"],
+    ["deepseek", "chat.deepseek.com"], ["chatgpt", "chatgpt.com"]
+  ];
+  const confirmed = [];
+  for (const [platform, hostname] of platformHosts) {
+    for (const pending of [true, false]) {
+      let destination, destinationSender, releaseSourceCheck, reachedSourceCheck;
+      const sourceCheckReached = new Promise(resolve => { reachedSourceCheck = resolve; });
+      const sourceCheckRelease = new Promise(resolve => { releaseSourceCheck = resolve; });
+      const messages = [], writes = [];
+      const worker = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true,
+        sendMessageImpl: (tabId, message) => {
+          if (tabId !== destinationSender?.tab.id || !["PASTE_CONTEXT", "CANCEL_TRANSFER"].includes(message.type)) {
+            return { ok: true };
+          }
+          return new Promise(resolve => destination.runtimeMessageListeners[0](message, { id: "cap-context-test" }, resolve));
+        } });
+      const prepared = await worker.prepare(platform, sourceTab);
+      assert.equal(prepared.ok, true, platform);
+      const tab = worker.operations.created[0].tab;
+      destinationSender = { id: "cap-context-test", frameId: 0, tab };
+      const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+      const send = new FakeElement({ tag: "button", text: "Send", attrs: { "data-testid": "send-button" } });
+      editor.onValueSet = text => writes.push(text);
+      const deferActivation = !pending && platform === "deepseek";
+      destination = loadPlatformContent([editor, send], hostname, {
+        pathname: new URL(tab.url).pathname,
+        visibilityState: deferActivation ? "hidden" : "visible",
+        runtimeSendMessage: async message => {
+          messages.push(message);
+          if (pending && message.type === "CHECK_TRANSFER_ACTIVE") {
+            reachedSourceCheck();
+            await sourceCheckRelease;
+          }
+          return worker.request(message, destinationSender);
+        }
+      });
+      installRecoveryDialogDom(destination);
+      const pressEscape = () => {
+        const handling = [];
+        destination.dispatchDocumentEvent("keydown", { key: "Escape", isTrusted: true,
+          preventDefault() { handling.push("preventDefault"); },
+          stopImmediatePropagation() { handling.push("stopImmediatePropagation"); }
+        });
+        return handling;
+      };
+      const transfer = worker.sendTransfer(platform, tab.id, deferActivation, Date.now() + 15000, sourceTab);
+      if (pending) {
+        await sourceCheckReached;
+        assert.deepEqual(pressEscape(), ["preventDefault", "stopImmediatePropagation"], platform);
+        releaseSourceCheck();
+        assert.equal((await transfer).code, "user_cancelled", platform);
+        await new Promise(setImmediate);
+        assert.deepEqual(worker.operations.removed, [tab.id], platform);
+        assert.equal(messages.filter(message => message.type === "CANCEL_TRANSFER").length, 1, platform);
+        assert.deepEqual(writes, [], platform);
+        assert.equal(editor.value, "", platform);
+      } else {
+        const acknowledgement = await transfer;
+        assert.equal(acknowledgement.ok, true, platform);
+        assert.equal(acknowledgement.timing.tabId, tab.id, platform);
+        assert.equal(editor.value, carry, platform);
+        if (deferActivation) {
+          assert.equal((await worker.activateDestination(platform, tab.id, Date.now() + 15000, sourceTab)).ok, true);
+          destination.setVisibility("visible");
+        }
+        assert.ok(!messages.some(message => message.checkpoint === "retention_ok"), "Escape must occur before retention settles");
+        const handling = pressEscape();
+        await new Promise(resolve => setTimeout(resolve, 700));
+        confirmed.push({ platform, handling, removed: worker.operations.removed.slice(),
+          cancels: messages.filter(message => message.type === "CANCEL_TRANSFER").length,
+          retained: messages.some(message => message.checkpoint === "retention_ok")
+        });
+        assert.equal(editor.value, carry, platform);
+        assert.deepEqual(writes, [carry], platform);
+      }
+      assert.equal(send.clicks, 0, platform);
+      assert.equal(worker.operations.created.length, 1, platform);
+      destination.teardownContextGeneratorInstance();
+    }
+  }
+  assert.deepEqual(confirmed, platformHosts.map(([platform]) => ({
+    platform, handling: [], removed: [], cancels: 0, retained: platform !== "chatgpt"
+  })));
 });
 
 clockTest("a closed source blocks destination insertion before any editor action", async () => {
