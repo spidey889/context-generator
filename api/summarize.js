@@ -191,6 +191,12 @@ async function handler(req, res) {
     return res.status(validation.status).json({ code: validation.code, error: validation.error });
   }
 
+  // Keep the existing large-summary pause when the newer client sends a
+  // full transcript instead of parts. Use a non-capacity result so it does not split.
+  if (validation.conversation.length > LEGACY_MAX_CONVERSATION_CHARS && process.env.LARGE_SUMMARY_ENABLED === "false") {
+    return res.status(503).json({ code: "summary_unavailable", error: "Large summary service is unavailable" });
+  }
+
   const rateLimit = consumeRateLimit(req);
   if (!rateLimit.allowed) {
     res.setHeader("Retry-After", String(rateLimit.retryAfterSeconds));
