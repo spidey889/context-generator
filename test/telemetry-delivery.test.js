@@ -135,7 +135,7 @@ function startOwnedPaste(background, { stalled = false } = {}) {
   return pending;
 }
 
-test("Firefox declined diagnostics discard old queues and do not record new attempts", async () => {
+test("Firefox: declined diagnostics discard old queues and do not record new attempts", async () => {
   const consent = { granted: false };
   const shared = profile({ [OUTBOX]: [{ payload: payload(), deliveryId: id(44) }] });
   const background = worker(() => assert.fail("opted-out telemetry must not leave the browser"), shared, NOW, "1.4.36", consent);
@@ -148,7 +148,7 @@ test("Firefox declined diagnostics discard old queues and do not record new atte
   assert.equal(background.evaluate("preparedSummaryTelemetry.size"), 0);
 });
 
-test("Firefox consent revocation aborts delivery and drops retries without breaking the worker", async () => {
+test("Firefox: consent revocation aborts delivery and drops retries without breaking the worker", async () => {
   const consent = { granted: true };
   let requestSignal;
   const background = worker((_url, options) => new Promise((resolve, reject) => {
@@ -167,7 +167,7 @@ test("Firefox consent revocation aborts delivery and drops retries without break
   assert.equal((await background.ack(event(2))).ok, false);
 });
 
-test("Firefox diagnostics fail closed if the browser cannot read consent", async () => {
+test("Firefox: diagnostics fail closed if the browser cannot read consent", async () => {
   const background = worker(() => assert.fail("unknown consent cannot transmit"), profile(), NOW, "1.4.36",
     { getAll: async () => { throw new Error("unavailable"); } });
   await background.settled();

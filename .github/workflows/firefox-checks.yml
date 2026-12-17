@@ -14,6 +14,12 @@ on:
       - "scripts/run-extension-smoke.js"
       - "scripts/smoke-failure-artifacts.js"
       - "scripts/telemetry-smoke-fixture.js"
+      - "api/**"
+      - "backend/**"
+      - "config/**"
+      - "lib/**"
+      - "supabase/functions/**"
+      - "test/helpers/**"
       - "test/background.test.js"
       - "test/extension-packaging.test.js"
       - "test/large-transfer.test.js"
@@ -48,10 +54,7 @@ jobs:
       - name: Install locked test dependencies
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Firefox code checks
-        run: |
-          node --test --test-timeout=30000 --test-name-pattern=Firefox \
-            test/background.test.js test/extension-packaging.test.js test/large-transfer.test.js \
-            test/platform-content.test.js test/request-security.test.js test/telemetry-delivery.test.js
+        run: npm run test:firefox-code
       - name: Install and verify Firefox and web-ext
         run: |
           root="$RUNNER_TEMP/cap-context-firefox"

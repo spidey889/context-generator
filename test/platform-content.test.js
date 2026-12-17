@@ -4859,7 +4859,7 @@ clockTest("cancelled or missing sources cannot restore a cleared paste or show a
   }
 });
 
-test("Firefox contenteditable paste preserves line breaks without treating text as HTML", () => {
+test("Firefox: contenteditable paste preserves line breaks without treating text as HTML", () => {
   const hooks = loadPlatformContent([]);
 
   assert.equal(
