@@ -93,6 +93,7 @@ jobs:
         if: steps.scope.outputs.mode != 'light'
         env:
           CI_EXTENDED_BROWSER_CHECKS: ${{ inputs.extended_browser_checks }}
+          CI_PASTE_RECOVERY: ${{ steps.scope.outputs.paste_recovery }}
         run: node scripts/run-ci-browser-checks.js
       - name: Browser failure screenshots and logs
         if: failure() && !cancelled()

@@ -2449,8 +2449,11 @@ async function verifyDeepSeekPaste({ browserSession, sourceSession, devToolsPort
   }
 }
 
-async function verifyPasteRecovery({ browserSession, devToolsPort, origin }) {
-  for (const scenario of ["claude-focus-draft", "claude-retained", "gemini-retained", "send-during-confirmation", "expired-focus", "disabled", "detached", "focus-remount", "draft"]) {
+async function verifyPasteRecovery({ browserSession, devToolsPort, origin, detachedOnly }) {
+  const scenarios = detachedOnly
+    ? ["detached"]
+    : ["claude-focus-draft", "claude-retained", "gemini-retained", "send-during-confirmation", "expired-focus", "disabled", "detached", "focus-remount", "draft"];
+  for (const scenario of scenarios) {
     const carry = scenario === "claude-retained"
       ? "Synthetic Claude carry\n" + ("Résumé 🧠 code: const answer = 42; " + "alpha beta gamma ".repeat(120) + "\n").repeat(40) + "END_CLAUDE_CARRY"
       : "Synthetic carry: preserve every character.\nSecond line.";
@@ -2995,8 +2998,10 @@ async function run() {
       await verifyDeepSeekPaste({ browserSession, sourceSession, devToolsPort, origin });
       return;
     }
-    if (process.env.CAP_CONTEXT_PASTE_RECOVERY_SMOKE === "1") {
-      await verifyPasteRecovery({ browserSession, devToolsPort, origin });
+    const pasteRecovery = process.env.CAP_CONTEXT_PASTE_RECOVERY_SMOKE;
+    if (pasteRecovery === "1" || pasteRecovery === "detached") {
+      await verifyPasteRecovery({ browserSession, devToolsPort, origin, detachedOnly: pasteRecovery === "detached" });
+      assert.equal(state.summaryRequests.length, 0, "The paste recovery fixture must not request a summary.");
       return;
     }
     if (process.env.CAP_CONTEXT_CHATGPT_PASTE_SMOKE === "1") {

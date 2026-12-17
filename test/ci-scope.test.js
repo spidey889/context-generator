@@ -99,35 +99,42 @@ test("slow/release: complete Git ranges, first branch pushes, PRs and ambiguous 
     + commit(6, 5, {}, "R brag/image.png api/renamed.png\n")
     + commit(7, 1, { "extension/manifest.json": JSON.stringify({ ...manifest, version: "1.4.27" }), "README.md": "Version 1.4.27\n" })
     + commit(8, 7, { "extension/manifest.json": JSON.stringify({ ...manifest, version: "1.4.28", permissions: ["storage", "tabs"] }) })
-    + commit(9, 4, { "extension/manifest.json": JSON.stringify({ ...manifest, version: "1.4.27" }) }) + "done\n";
+    + commit(9, 4, { "extension/manifest.json": JSON.stringify({ ...manifest, version: "1.4.27" }) })
+    + commit(10, 1, { "extension/platform-content.js": "// destination runtime\n" })
+    + commit(11, 10, { "README.md": "Docs after paste code\n" })
+    + commit(12, 1, { "scripts/run-extension-smoke.js": "// paste fixture\n" }) + "done\n";
   const marksPath = path.join(cwd, "fixture-marks");
   execFileSync("git", ["fast-import", "--quiet", "--done", `--export-marks=${marksPath}`],
     { cwd, input: history, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
   const marks = new Map(fs.readFileSync(marksPath, "utf8").trim().split("\n").map(line => line.trim().split(" ")));
-  const [base, docs, lightHead, runtimeHead, mixedHead, renamedHead, versionHead, permissionsHead, mixedVersionHead] =
-    [1, 2, 3, 4, 5, 6, 7, 8, 9].map(mark => marks.get(`:${mark}`));
+  const [base, docs, lightHead, runtimeHead, mixedHead, renamedHead, versionHead, permissionsHead, mixedVersionHead, pasteHead, mixedPasteHead, fixtureHead] =
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(mark => marks.get(`:${mark}`));
   assert.ok([...marks.values()].every(sha => /^[0-9a-f]{40}$/.test(sha)));
   git("remote", "add", "origin", cwd);
   const repository = { default_branch: "master" };
   const push = head => ({ eventName: "push", event: { before: base, repository }, head, ref: "refs/heads/codex/light", cwd });
-  assert.deepEqual(getScope({ ...push(lightHead), event: { before: "0".repeat(40), repository } }), { mode: "light", base });
-  assert.deepEqual(getScope({ ...push(lightHead), eventName: "pull_request", event: { pull_request: { base: { sha: base } } } }), { mode: "light", base });
-  assert.deepEqual(getScope({ ...push(mixedHead), event: { before: runtimeHead, repository } }), { mode: "full", base },
+  assert.deepEqual(getScope({ ...push(lightHead), event: { before: "0".repeat(40), repository } }), { mode: "light", base, pasteRecovery: false });
+  assert.deepEqual(getScope({ ...push(lightHead), eventName: "pull_request", event: { pull_request: { base: { sha: base } } } }), { mode: "light", base, pasteRecovery: false });
+  assert.deepEqual(getScope({ ...push(mixedHead), event: { before: runtimeHead, repository } }), { mode: "full", base, pasteRecovery: false },
     "a docs-only push after unmerged runtime code must still run full checks");
-  assert.deepEqual(getScope({ ...push(lightHead), event: { before: docs, repository }, ref: "refs/heads/master" }), { mode: "light", base: docs });
-  assert.deepEqual(getScope({ ...push(mixedHead), eventName: "pull_request", event: { pull_request: { base: { sha: docs } } } }), { mode: "full", base: docs });
-  assert.deepEqual(getScope(push(renamedHead)), { mode: "full", base }, "renaming a media asset into runtime scope cannot bypass checks");
-  assert.deepEqual(getScope({ ...push(versionHead), event: { before: "0".repeat(40), repository } }), { mode: "light", base });
-  assert.deepEqual(getScope({ ...push(versionHead), ref: "refs/heads/master" }), { mode: "light", base });
+  assert.deepEqual(getScope({ ...push(lightHead), event: { before: docs, repository }, ref: "refs/heads/master" }), { mode: "light", base: docs, pasteRecovery: false });
+  assert.deepEqual(getScope({ ...push(mixedHead), eventName: "pull_request", event: { pull_request: { base: { sha: docs } } } }), { mode: "full", base: docs, pasteRecovery: false });
+  assert.deepEqual(getScope(push(renamedHead)), { mode: "full", base, pasteRecovery: false }, "renaming a media asset into runtime scope cannot bypass checks");
+  assert.deepEqual(getScope({ ...push(versionHead), event: { before: "0".repeat(40), repository } }), { mode: "light", base, pasteRecovery: false });
+  assert.deepEqual(getScope({ ...push(versionHead), ref: "refs/heads/master" }), { mode: "light", base, pasteRecovery: false });
   assert.deepEqual(getScope({ ...push(versionHead), eventName: "pull_request", event: { pull_request: { base: { sha: base } } } }),
-    { mode: "light", base });
-  assert.deepEqual(getScope(push(permissionsHead)), { mode: "full", base });
-  assert.deepEqual(getScope({ ...push(mixedVersionHead), event: { before: runtimeHead, repository } }), { mode: "full", base },
+    { mode: "light", base, pasteRecovery: false });
+  assert.deepEqual(getScope(push(permissionsHead)), { mode: "full", base, pasteRecovery: true });
+  assert.deepEqual(getScope({ ...push(mixedVersionHead), event: { before: runtimeHead, repository } }), { mode: "full", base, pasteRecovery: false },
     "a version-only push after unmerged runtime changes must still run full checks");
   assert.deepEqual(getScope({ ...push(permissionsHead), event: { before: versionHead, repository }, ref: "refs/heads/master" }),
-    { mode: "full", base: versionHead });
+    { mode: "full", base: versionHead, pasteRecovery: true });
+  const pullRequest = head => ({ ...push(head), eventName: "pull_request", event: { pull_request: { base: { sha: base } } } });
+  assert.deepEqual(getScope(pullRequest(mixedPasteHead)), { mode: "full", base, pasteRecovery: true },
+    "A docs-only tip must not hide earlier paste changes from the PR check.");
+  assert.deepEqual(getScope(pullRequest(fixtureHead)), { mode: "full", base, pasteRecovery: true });
   for (const override of [{ eventName: "workflow_dispatch" }, { event: { before: base, forced: true } }, { event: {} }, { head: "invalid" }]) {
-    assert.equal(getScope({ ...push(lightHead), ...override }).mode, "full");
+    assert.deepEqual(getScope({ ...push(lightHead), ...override }), { mode: "full", base: "", pasteRecovery: true });
   }
   assert.equal(getScope({ ...push(lightHead), event: { before: "0".repeat(40), repository: { default_branch: "master" } }, ref: "refs/heads/master" }).mode, "full");
 });

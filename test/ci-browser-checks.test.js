@@ -11,6 +11,16 @@ test("regular CI includes the installed emergency-control flow", () => {
     "scripts/run-remote-controls-smoke.js");
 });
 
+test("regular CI selects one composer recovery case while the extended run keeps all cases", () => {
+  assert.equal(getBrowserChecks(false, false).some(check => check.id === "paste-recovery"), false);
+  const targeted = getBrowserChecks(false, true).filter(check => check.id === "paste-recovery");
+  assert.equal(targeted.length, 1);
+  assert.equal(targeted[0].env.CAP_CONTEXT_PASTE_RECOVERY_SMOKE, "detached");
+  const extended = getBrowserChecks(true, true).filter(check => check.id === "paste-recovery");
+  assert.equal(extended.length, 1, "The extended run must not rerun the detached-composer case.");
+  assert.equal(extended[0].env.CAP_CONTEXT_PASTE_RECOVERY_SMOKE, "1");
+});
+
 test("ordinary transfer fixtures answer notice polling without counting summary or telemetry requests", async t => {
   const fixture = await startFixtureServer();
   t.after(async () => {
