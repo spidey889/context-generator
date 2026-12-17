@@ -94,11 +94,9 @@ async function main() {
         // next migration. Those additions must not become the legacy baseline.
         await event(902, { installId: preCutoverVerifiedInstall, verified: true });
       }
-      let sql = fs.readFileSync(path.join(directory, name), "utf8")
+      const sql = fs.readFileSync(path.join(directory, name), "utf8")
         .replace(/\r\n/g, "\n")
         .replace("create extension if not exists pg_cron with schema pg_catalog;", "-- Local cron catalog shim.");
-      // Exercise the migration with Windows-style CRLF input even on Linux CI.
-      if (name.endsWith("_preserve_older_stage_recovery_events.sql")) sql = sql.replace(/\n/g, "\r\n");
       await db.exec(sql);
       appliedMigrations.push({ version: name.slice(0, 14), name: name.slice(15, -4),
         statements: [fs.readFileSync(path.join(directory, name), "utf8")] });
@@ -467,7 +465,9 @@ async function main() {
       } else if (name.endsWith("_manual_copy_cancellation_reason.sql")) {
         checks += await require("./check-manual-copy-cancellation-db.js").checkManualCopyCancellation(db, sql);
       } else if (name.endsWith("_preserve_older_stage_recovery_events.sql")) {
-        checks += await require("./check-manual-copy-cancellation-db.js").checkOlderStageRecovery(db, sql);
+        // Exercise Windows input here, after the replay loop normalizes SQL to LF.
+        const windowsSql = sql.replace(/\n/g, "\r\n");
+        checks += await require("./check-manual-copy-cancellation-db.js").checkOlderStageRecovery(db, windowsSql);
       } else if (name.endsWith("_request_location_diagnostics.sql")) {
         checks += await require("./check-request-location-db.js").checkRequestLocation(db, sql);
       } else await db.exec(sql);
