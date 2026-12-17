@@ -25,7 +25,8 @@ jobs:
   issues:
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
-      (github.event.workflow_run.event == 'pull_request' &&
+      (contains(fromJSON('["success", "cancelled", "failure", "timed_out"]'), github.event.workflow_run.conclusion) &&
+      github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       (github.event.workflow_run.pull_requests[0] != null || startsWith(github.event.workflow_run.display_title, 'OpenCode PR review #')))
     runs-on: ubuntu-24.04
@@ -42,6 +43,7 @@ jobs:
       - name: Open issues for findings
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          REVIEW_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           REVIEW_RUN_ID: ${{ github.event.workflow_run.id }}
           REVIEW_RUN_NAME: ${{ github.event.workflow_run.display_title }}
           PR_NUMBER: ${{ inputs.pr_number || github.event.workflow_run.pull_requests[0].number }}
