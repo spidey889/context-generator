@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
     branches: [master]
-    paths: &firefox_paths
+    paths:
       - ".github/workflows/firefox-checks.yml"
       - "extension/**"
       - "package.json"
@@ -29,7 +29,29 @@ on:
       - "test/telemetry-delivery.test.js"
   push:
     branches: [master]
-    paths: *firefox_paths
+    paths:
+      - ".github/workflows/firefox-checks.yml"
+      - "extension/**"
+      - "package.json"
+      - "package-lock.json"
+      - "api/request-security.js"
+      - "scripts/*firefox*.js"
+      - "scripts/run-extension-smoke.js"
+      - "scripts/smoke-failure-artifacts.js"
+      - "scripts/telemetry-smoke-fixture.js"
+      - "api/**"
+      - "backend/**"
+      - "config/**"
+      - "lib/**"
+      - "supabase/functions/**"
+      - "test/helpers/**"
+      - "test/background.test.js"
+      - "test/extension-packaging.test.js"
+      - "test/large-transfer.test.js"
+      - "test/network-json-fixtures.js"
+      - "test/platform-content.test.js"
+      - "test/request-security.test.js"
+      - "test/telemetry-delivery.test.js"
 
 permissions:
   contents: read

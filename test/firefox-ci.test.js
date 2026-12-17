@@ -12,11 +12,19 @@ const {
 
 test("Firefox workflow path filters include every dependency of the selected checks", () => {
   const workflow = fs.readFileSync(path.join(__dirname, "../.github/workflows/firefox-checks.yml"), "utf8");
-  const paths = workflow.match(/paths:\r?\n(?: {6}- "[^"]+"\r?\n)+/)?.[0] || "";
-  for (const required of ["test/helpers/**", "api/**", "backend/**", "config/**", "lib/**", "supabase/functions/**"]) {
-    assert.ok(paths.includes(`"${required}"`), `firefox-checks.yml paths must include ${required}`);
+  const pathsByEvent = {};
+  for (const event of ["pull_request", "push"]) {
+    const block = workflow.match(new RegExp("^ {2}" + event + ":\\r?\\n(?:^ {4,}[^\\r\\n]*\\r?\\n)+", "m"))?.[0] ?? "";
+    assert.match(block, /^ {4}branches: \[master\]\r?$/m, event + " must run on master only");
+    const list = block.match(/^ {4}paths:\r?\n(?:^ {6}- "[^"]+"\r?\n)+/m)?.[0] ?? "";
+    const paths = [...list.matchAll(/^ {6}- "([^"]+)"\r?$/gm)].map((match) => match[1]);
+    for (const required of ["test/helpers/**", "api/**", "backend/**", "config/**", "lib/**", "supabase/functions/**", ...TEST_FILES]) {
+      assert.ok(paths.includes(required), "firefox-checks.yml " + event + " paths must include " + required);
+    }
+    pathsByEvent[event] = paths;
   }
-  for (const file of TEST_FILES) assert.ok(paths.includes(`"${file}"`), `firefox-checks.yml paths must include ${file}`);
+  assert.deepEqual(pathsByEvent.push, pathsByEvent.pull_request, "Firefox push and PR paths must match");
+  assert.match(workflow, /^ {2}workflow_dispatch:\r?$/m);
   assert.match(workflow, /run: npm run test:firefox-code/);
 });
 
