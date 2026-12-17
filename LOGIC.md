@@ -230,6 +230,8 @@ The destination's **Copy Summary** backup has no timeout. It survives tab switch
 
 [Worker delivery](extension/background.js) owns tab choice. [Destination content script](extension/platform-content.js) owns editor discovery, insertion and verification. Read `delivery_events` in sequence. Compare `recovery_error_code` for the first attempt with `error_code` for the final outcome.
 
+A coded `script_inject` delivery event records the browser's first bundled-script rejection during that delivery, even if another tab is tried. `client_not_allowed` means the browser blocked script access; `destination_tab_unavailable` means the browser reported a missing frame/document or invalid tab. Unknown messages become `unknown_error`, never raw text. Read this separately from the final failure or success.
+
 | Observation | Expected behavior |
 | --- | --- |
 | Prepared tab usable | Recheck platform and new-chat route. Focus Claude, ChatGPT, Gemini and Grok before paste. DeepSeek can paste inactive. Short local transfers require focus. |

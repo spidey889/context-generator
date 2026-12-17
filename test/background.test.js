@@ -160,6 +160,7 @@ function loadBackgroundForTransferTest({
   tabGetImpl,
   sendMessageImpl,
   createTabImpl,
+  executeScriptImpl,
   badgeImpl,
   setUninstallURL = async () => {},
   firstCreatedTabId = 100,
@@ -228,7 +229,7 @@ function loadBackgroundForTransferTest({
           }
         }
       },
-      scripting: { executeScript: async (options) => { operations.injected.push(options); } },
+      scripting: { executeScript: async options => { operations.injected.push(options); return executeScriptImpl?.(options); } },
       storage: {
         local: {
           get: async () => noticeStorage || ({}),
@@ -1920,6 +1921,52 @@ test("a receiver still mounting after successful injection does not repeatedly r
   const response = await harness.sendMessageWhenReady(41, { type: "PASTE_CONTEXT" }, 1000, "Claude");
   assert.equal(response.ok, true);
   assert.equal(harness.operations.injected.length, 1);
+});
+
+test("only the first delivery injection failure survives fresh-tab recovery and retry-trace trimming", async () => {
+  const sourceTab = { id: 9, windowId: 1, index: 0, url: "https://chat.deepseek.com/" };
+  const browserMessage = 'Cannot access contents of url "https://claude.ai/chat/PRIVATE-ID?token=PRIVATE-SECRET". Extension manifest must request permission to access this host.';
+  let injections = 0, freshMessages = 0;
+  const worker = loadBackgroundForTransferTest({
+    sourceTab, preparedTab: { id: 41, url: "https://claude.ai/new", status: "loading" },
+    executeScriptImpl: async ({ target }) => {
+      injections++;
+      if (target.tabId === 41) throw new Error(browserMessage);
+      throw new Error("No frame with id 0");
+    },
+    sendMessageImpl: async (id, message) => {
+      if (message.type !== "PASTE_CONTEXT") return { ok: true };
+      if (id === 41 ? injections === 1 : ++freshMessages === 79) await worker.closeTab(id);
+      throw new Error("Receiving end does not exist");
+    }
+  });
+  const result = await worker.sendTransfer("claude", 41, false, null, sourceTab);
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "destination_open_failed");
+  assert.equal(result.diagnostics.error_code, "destination_tab_closed");
+  assert.equal(result.diagnostics.last_operation, "message_send");
+  assert.equal(result.diagnostics.events_truncated, true);
+  assert.equal(result.diagnostics.script_injections, 40);
+  assert.equal(worker.operations.created.length, 1, "only the existing fallback tab is opened");
+  assert.deepEqual(Array.from(result.diagnostics.delivery_events
+    .filter(entry => entry.event === "script_inject" && entry.code), entry => entry.code), ["client_not_allowed"]);
+  assert.doesNotMatch(JSON.stringify(result.diagnostics), /PRIVATE-ID|PRIVATE-SECRET|Cannot access contents|No frame with id/);
+});
+
+test("an unclassified delivery injection error is recorded without its raw message even when paste recovers", async () => {
+  let calls = 0;
+  const worker = loadBackgroundForTransferTest({
+    executeScriptImpl: async () => { throw new Error("PRIVATE unexpected browser message"); },
+    sendMessageImpl: async (_id, message) => {
+      if (message.type !== "PASTE_CONTEXT" || ++calls === 2) return { ok: true };
+      throw new Error("Receiving end does not exist");
+    }
+  });
+  const result = await worker.sendTransfer("claude");
+  assert.equal(result.ok, true);
+  assert.equal(result.diagnostics.error_code, undefined);
+  assert.equal(result.diagnostics.delivery_events.find(entry => entry.event === "script_inject" && entry.code).code, "unknown_error");
+  assert.doesNotMatch(JSON.stringify(result.diagnostics), /PRIVATE/);
 });
 
 test("destination messaging stops immediately on a non-retryable failure", async () => {
