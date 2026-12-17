@@ -94,9 +94,11 @@ async function main() {
         // next migration. Those additions must not become the legacy baseline.
         await event(902, { installId: preCutoverVerifiedInstall, verified: true });
       }
-      const sql = fs.readFileSync(path.join(directory, name), "utf8")
+      let sql = fs.readFileSync(path.join(directory, name), "utf8")
         .replace(/\r\n/g, "\n")
         .replace("create extension if not exists pg_cron with schema pg_catalog;", "-- Local cron catalog shim.");
+      // Exercise the migration with Windows-style CRLF input even on Linux CI.
+      if (name.endsWith("_preserve_older_stage_recovery_events.sql")) sql = sql.replace(/\n/g, "\r\n");
       await db.exec(sql);
       appliedMigrations.push({ version: name.slice(0, 14), name: name.slice(15, -4),
         statements: [fs.readFileSync(path.join(directory, name), "utf8")] });
