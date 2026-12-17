@@ -91,6 +91,7 @@ async function checkManualCopyCancellation(db, sql) {
 }
 
 async function checkOlderStageRecovery(db, sql) {
+  assert.match(sql, /\r\n/, "older-stage recovery must replay Windows CRLF input");
   const install = "c0de1217-0000-4000-8000-000000000000";
   const attempt = "c0de1217-0000-4000-8000-000000000981";
   const copy = { event: "copy_succeeded", surface: "handoff_copy", side: "source", method: "clipboard", stop_confirmed: true, at_ms: 50 };
