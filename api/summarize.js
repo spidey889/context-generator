@@ -19,6 +19,8 @@ const {
   getContextCarryTemplate
 } = require("./summary-prompt");
 const {
+  LEGACY_MAX_CONVERSATION_CHARS,
+  MAX_CONVERSATION_CHARS,
   applyCorsHeaders,
   isValidPreflightRequest,
   isTrustedExtensionRequest,
@@ -26,6 +28,8 @@ const {
   consumeRateLimit,
   acquireRequestSlot
 } = require("./request-security");
+// Same conservative wrapped-provider budget as the signed multipart endpoint.
+const SINGLE_LARGE_PROVIDER_MAX_BYTES = 3800000;
 const PROVIDER_RETRY_INTERVAL_MS = 450;
 const PROVIDER_ATTEMPT_TIMEOUT_MS = 90000;
 const PROVIDER_FIRST_ANSWER_TIMEOUT_MS = 30000;
@@ -396,7 +400,8 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
       providerStatus: error?.providerStatus || null
     });
     return responseChannel.send(error.statusCode || 500, {
-      code: "summary_failed",
+      code: error.summaryResponseCode || "summary_failed",
+      ...(error.contextLengthExceeded === true ? { contextLengthExceeded: true } : {}),
       error: error.publicMessage || "Unexpected summarization error",
       diagnostics: providerFailureDiagnostics(error)
     });
@@ -538,9 +543,30 @@ function getConfiguredSummaryRoutes({ geminiApiKey, mistralApiKey, openrouterApi
 
 async function createSummaryWithFallback({ conversation, messages, platform, profile, geminiApiKey, mistralApiKey, openrouterApiKey, tokenharborApiKey, tokenharborBackupApiKey, tokenharborEnabled = TOKENHARBOR_ENABLED, requestContext = {} }) {
   const largeInput = conversation.length > LARGE_CONVERSATION_THRESHOLD;
+  const singleLarge = conversation.length > LEGACY_MAX_CONVERSATION_CHARS && conversation.length <= MAX_CONVERSATION_CHARS;
   const fallbackMessages = getInitialSummaryMessages(conversation, profile, { messages, platform });
-  const geminiMessages = getInitialSummaryMessages(conversation, profile, { messages, platform, plainHeader: true });
+  const geminiMessages = !largeInput && getInitialSummaryMessages(conversation, profile, { messages, platform, plainHeader: true });
   const routes = getConfiguredSummaryRoutes({ geminiApiKey, mistralApiKey, openrouterApiKey, tokenharborApiKey, tokenharborBackupApiKey, tokenharborEnabled, largeInput });
+  let answerExposed = false;
+  if (singleLarge) {
+    const onDelta = requestContext.onDelta;
+    const streaming = typeof onDelta === "function";
+    // Check the same wrapped JSON we would send, including the extra escapes
+    // from the transcript envelope and the provider's message envelope. An
+    // oversize route must not be reached even after its peer fails.
+    if (routes.some(({ provider, model }) => Buffer.byteLength(JSON.stringify(
+      getProviderStreamingBody(provider, fallbackMessages, profile, model, streaming)
+    ), "utf8") > SINGLE_LARGE_PROVIDER_MAX_BYTES)) {
+      throw Object.assign(new Error("Wrapped summary request is too large"), {
+        statusCode: 413, summaryResponseCode: "request_too_large",
+        publicMessage: "Conversation needs a smaller encoded request"
+      });
+    }
+    if (streaming) requestContext = { ...requestContext, onDelta(text) {
+      if (/\S/.test(text)) answerExposed = true;
+      onDelta(text);
+    } };
+  }
   const recordSkip = createProviderSkipReporter({ onProviderFailure: requestContext.onProviderFailure, inputChars: conversation.length });
   const inventory = [
     { provider: SUMMARY_PROVIDERS.openrouter, model: OPENROUTER_MODELS[0].model, disabled: !getEnabledOpenRouterModels().length },
@@ -581,6 +607,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     ? Math.min(PROVIDER_ATTEMPT_TIMEOUT_MS, Math.floor((REMOTE_CHAIN_BUDGET_MS - PROVIDER_ATTEMPT_TIMEOUT_MS) / fallbackCount))
     : PROVIDER_ATTEMPT_TIMEOUT_MS;
   let lastProviderFailure = null;
+  let contextRefusals = 0;
 
   let racing = false, nextRoute = 0;
   let limitedCandidate;
@@ -627,6 +654,8 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
           requestContext: { ...context, requestDeadline: startedAt + requestBudgetMs,
             inputChars: conversation.length, routeIndex: index + 1,
             ...(largeInput ? { maxAttempts: 1, firstAnswerTimeoutMs: PROVIDER_ATTEMPT_TIMEOUT_MS } : {}),
+            ...(singleLarge ? { rejectResult: candidate => /^(?:length|max_tokens|max_output_tokens)$/i.test(candidate.finishReason)
+              ? "large_token_limit" : null } : {}),
             ...(provider.id === "tokenharbor" ? { keySlot: typeof tokenharborBackupApiKey === "string"
               && apiKey === tokenharborBackupApiKey.trim() && apiKey !== tokenharborApiKey?.trim() ? "backup" : "primary" } : {}) }
         });
@@ -666,6 +695,13 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
           unavailableProviders.add(provider.id);
         }
         console.error(`[Context Generator] ${model} failed:`, getProviderFailureLog(lastProviderFailure));
+        if (singleLarge) {
+          if (lastProviderFailure.upstream_message === "Context length exceeded."
+              && [null, 400, 413, 422].includes(lastProviderFailure.providerStatus)) contextRefusals++;
+          // Once any answer text escaped this request, neither replace it with
+          // a new gateway answer nor invite the worker to replay it as parts.
+          if (answerExposed) break;
+        }
         if (error?.code === "funded_budget_unavailable") { skipRemaining(plannedIndex, "funded_budget_refused"); break; }
       } finally {
         activeSince.delete(provider.id);
@@ -727,6 +763,21 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
   }
   const result = await runRoutes(nextRoute, plannedRoutes.length, requestContext);
   if (result) return result;
+  if (singleLarge) {
+    // Only a fully observed, explicit capacity refusal can change routing.
+    // The verified source remains available for manual recovery on any other
+    // failure. Do not return a multi-megabyte "success" or sign a receipt.
+    if (!answerExposed && routes.length > 0 && contextRefusals === routes.length) {
+      throw Object.assign(lastProviderFailure, {
+        statusCode: 413, contextLengthExceeded: true,
+        publicMessage: "Conversation exceeds model context"
+      });
+    }
+    throw lastProviderFailure || Object.assign(new Error("Summary providers unavailable"), {
+      statusCode: 503, publicMessage: "Summary providers are unavailable",
+      summaryFailureDetail: "providers_unavailable"
+    });
+  }
   return createEmergencyDirectCarryResult({
     conversation, modelsTried, tokenharborModelsTried, mistralModelsTried, openrouterModelsTried,
     ...timings, lastProviderFailure
@@ -885,10 +936,15 @@ async function createSummaryWithProvider({ provider, apiKey, profile, model, ini
   return result;
 }
 
-function requestProviderSummary(provider, apiKey, messages, profile, model, options = {}) {
+function getProviderStreamingBody(provider, messages, profile, model, streaming) {
   const body = getProviderRequestBody(provider, messages, profile, model);
-  const streaming = typeof options.onDelta === "function";
   if (streaming && provider.id !== "gemini") body.stream = true;
+  return body;
+}
+
+function requestProviderSummary(provider, apiKey, messages, profile, model, options = {}) {
+  const streaming = typeof options.onDelta === "function";
+  const body = getProviderStreamingBody(provider, messages, profile, model, streaming);
   const headers = {
     "Content-Type": "application/json"
   };

@@ -1,4 +1,5 @@
-const MAX_CONVERSATION_CHARS = 2000000;
+const LEGACY_MAX_CONVERSATION_CHARS = 2000000;
+const MAX_CONVERSATION_CHARS = 3000000;
 const MAX_CONVERSATION_BYTES = 4000000;
 // JSON escaping can make the request body larger than the UTF-8 transcript.
 // Keep enough headroom for the full conversation while staying below Vercel's 4.5 MB body limit.
@@ -141,11 +142,14 @@ function validateSummarizeRequest(req) {
   if (!conversation.trim()) {
     return invalid(400, "invalid_schema", "conversation must not be empty");
   }
-  if (conversation.length > MAX_CONVERSATION_CHARS) {
+  // Only flat verified transcripts use the new single-request band. Keep
+  // the structured-turn contract, including its original limit, unchanged.
+  const maxChars = structured ? LEGACY_MAX_CONVERSATION_CHARS : MAX_CONVERSATION_CHARS;
+  if (conversation.length > maxChars) {
     return invalid(
       413,
       "conversation_too_large",
-      `Conversation exceeds the supported ${MAX_CONVERSATION_CHARS.toLocaleString("en-US")} character limit`
+      `Conversation exceeds the supported ${maxChars.toLocaleString("en-US")} character limit`
     );
   }
   if (Buffer.byteLength(conversation, "utf8") > MAX_CONVERSATION_BYTES) {
@@ -243,6 +247,7 @@ function resetRequestSecurityForTests() {
 }
 
 module.exports = {
+  LEGACY_MAX_CONVERSATION_CHARS,
   MAX_CONVERSATION_CHARS,
   MAX_CONVERSATION_BYTES,
   MAX_REQUEST_BYTES,

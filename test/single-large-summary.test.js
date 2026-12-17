@@ -1,0 +1,215 @@
+const assert = require("node:assert/strict");
+const { EventEmitter } = require("node:events");
+const test = require("node:test");
+const handler = require("../api/summarize");
+const { resetRequestSecurityForTests } = require("../api/request-security");
+const { getInitialSummaryMessages, getProviderRequestBody, getSummaryProfile } = handler.__test;
+const secret = "single-large-test-secret-for-offline-proof";
+const model = "nvidia/nemotron-3.5-super-vl:free";
+const answer = "Retain the accepted design and keep all pending work in the staging checklist.";
+const providerHosts = ["openrouter.ai", "tokenharbor.ai"];
+const flatThreeMillion = " \r\nClaude conversation:\r\n\r\nUser: ".padEnd(2_999_977, "x") + "\r\nAssistant: still open";
+assert.equal(flatThreeMillion.length, 3_000_000);
+
+function configure(t, overrides = {}) {
+  const values = {
+    OPENROUTER_ENABLED: "true", OPENROUTER_DOTS_ENABLED: "true", OPENROUTER_MAIN_API_KEY: "offline-test",
+    OPENROUTER_API_KEY: undefined, TOKENHARBOR_API_KEY: "offline-backup", TOKENHARBOR_BACKUP_API_KEY: undefined,
+    OPENROUTER_QWEN_ENABLED: "true", OPENROUTER_GEMMA_ENABLED: "true",
+    GEMINI_API_KEY: "unused-funded-key", MISTRAL_API_KEY: "unused-funded-key",
+    SUPABASE_TELEMETRY_FUNCTION_URL: undefined, TELEMETRY_SIGNING_KEY: secret, ...overrides
+  };
+  const previous = new Map(Object.keys(values).map(key => [key, process.env[key]]));
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  }
+  resetRequestSecurityForTests();
+  t.after(() => {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    resetRequestSecurityForTests();
+  });
+}
+function telemetry(character_count) {
+  return {
+    attempt_id: "11111111-1111-4111-8111-111111111111", install_id: "22222222-2222-4222-8222-222222222222",
+    attempted_at: new Date().toISOString(), source_platform: "claude", destination_platform: "chatgpt",
+    extension_version: "1.4.45", character_count, status: "started", last_stage: "summary_request_started", failure_reason: null
+  };
+}
+async function post(conversation, context = telemetry(conversation.length), accept = "application/x-ndjson") {
+  const res = Object.assign(new EventEmitter(), {
+    statusCode: 200, headers: {}, chunks: [],
+    setHeader(name, value) { this.headers[name.toLowerCase()] = value; },
+    status(value) { this.statusCode = value; return this; },
+    write(chunk) { this.chunks.push(chunk); },
+    end(chunk) { if (chunk) this.write(chunk); this.writableEnded = true; },
+    json(payload) { this.payload = payload; this.end(); }
+  });
+  const body = JSON.stringify({ conversation, ...(context ? { telemetry: context } : {}) });
+  await handler({ method: "POST", body, headers: {
+    origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "content-type": "application/json",
+    accept, "content-length": String(Buffer.byteLength(body))
+  } }, res);
+  const frames = res.chunks.flatMap(chunk => chunk.trim().split("\n").filter(Boolean).map(JSON.parse));
+  return { status: res.statusCode, frames, result: res.payload || frames.at(-1)?.data };
+}
+function frame(value) { return "data: " + JSON.stringify(value) + "\n\n"; }
+function delta(content, finish_reason = null) { return frame({ choices: [{ index: 0, delta: { content }, finish_reason }] }); }
+function sse(wire) { return new Response(wire, { headers: { "content-type": "text/event-stream" } }); }
+function success(text = answer) { return sse(delta(text, "stop") + "data: [DONE]\n\n"); }
+const contextError = { code: "context_length_exceeded", message: "Maximum context length exceeded" };
+function capacityRefusal() { return Response.json({ error: contextError }, { status: 413 }); }
+
+test("a flat 3M transcript makes one pinned free provider request and keeps the ordinary proof", async t => {
+  configure(t);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push(new URL(url).hostname);
+    const payload = JSON.parse(options.body);
+    assert.equal(payload.model, model);
+    assert.equal(payload.max_tokens, 10000);
+    assert.equal(payload.stream, true);
+    assert.deepEqual(payload.provider.max_price, { prompt: 0, completion: 0, request: 0 });
+    assert.equal(payload.provider.data_collection, "allow");
+    assert.deepEqual(payload.reasoning, { enabled: false, exclude: true });
+    assert.deepEqual(payload.plugins, [{ id: "context-compression", enabled: false }]);
+    const envelope = JSON.parse(payload.messages.find(message => message.role === "user").content);
+    assert.equal(envelope.schema, "cap-context-conversation-v1");
+    assert.ok(envelope.conversation === flatThreeMillion, "preserve the complete exact captured transcript, including leading whitespace");
+    assert.equal(envelope.telemetry, undefined);
+    return success();
+  });
+  const context = telemetry(flatThreeMillion.length);
+  const { status, frames, result } = await post(flatThreeMillion, context);
+  assert.equal(status, 200);
+  assert.deepEqual(calls, providerHosts.slice(0, 1));
+  assert.equal(frames.at(-1)?.type, "result");
+  assert.match(result.summary, /Retain the accepted design/);
+  assert.equal(result.timing.inputChars, 3_000_000);
+  assert.equal(result.timing.providerPasses, 1);
+  assert.equal(result.summaryModel, model);
+  const { verifySummaryReceipt } = await import("../supabase/functions/_shared/summary-proof.mjs");
+  assert.deepEqual(await verifySummaryReceipt({ ...context, summary_proof: result.summaryProofV3,
+    summary_confirmed_at: result.summaryConfirmedAt, model: result.summaryModel }, secret), { model });
+  assert.equal(await verifySummaryReceipt({ ...context, install_id: context.attempt_id, summary_proof: result.summaryProofV3,
+    summary_confirmed_at: result.summaryConfirmedAt, model: result.summaryModel }, secret), null);
+});
+
+test("new band bounds the exact wrapped provider bytes independently of the incoming bytes", async t => {
+  configure(t);
+  const count = value => Buffer.byteLength(value, "utf8");
+  const cap = 3_800_000;
+  const basis = "é".repeat(1_000_000) + "x".repeat(1_000_001);
+  const profile = getSummaryProfile(basis);
+  const upstreamBytes = text => count(JSON.stringify({
+    ...getProviderRequestBody({ id: "openrouter" }, getInitialSummaryMessages(text, profile), profile, model), stream: true
+  }));
+  const exact = basis + "z".repeat(cap - upstreamBytes(basis));
+  assert.equal(upstreamBytes(exact), cap);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    calls.push(count(options.body));
+    return success();
+  });
+  const passed = await post(exact);
+  assert.match(passed.result.summary, /staging checklist/);
+  const oneOver = exact + "x";
+  assert.ok(oneOver.length <= 3_000_000);
+  assert.ok(count(JSON.stringify({ conversation: oneOver })) < 4_400_000);
+  const { result: failed } = await post(oneOver);
+  assert.equal(failed.status, 413);
+  assert.equal(failed.code, "request_too_large");
+  assert.equal(failed.contextLengthExceeded, undefined);
+  assert.equal(failed.summaryProofV3, undefined);
+  assert.deepEqual(calls, [cap]);
+
+  // Previous 2M traffic is subject to its original admission rules, not the
+  // new wrapped provider guard. It can consume more bytes with multi-byte text.
+  const old = await post("é".repeat(2_000_000));
+  assert.match(old.result.summary, /staging checklist/);
+  assert.ok(calls[1] > cap);
+});
+
+test("all configured routes explicitly refusing context before an answer produces a typed 413", async t => {
+  configure(t);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    calls.push(new URL(url).hostname);
+    if (calls.length === 1) return sse(delta(" \n") + frame({ error: contextError }));
+    return capacityRefusal();
+  });
+  const { status, result } = await post(flatThreeMillion);
+  assert.deepEqual(calls, providerHosts);
+  assert.equal(status, 200, "NDJSON can already have HTTP 200 headers");
+  assert.equal(result.status, 413);
+  assert.equal(result.code, "summary_failed");
+  assert.equal(result.ok, false);
+  assert.equal(result.contextLengthExceeded, true);
+  assert.equal(result.summary, undefined);
+  assert.equal(result.summaryProofV3, undefined);
+});
+
+test("a backup can accept the full transcript after the primary refuses context", async t => {
+  configure(t);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push(new URL(url).hostname);
+    const payload = JSON.parse(options.body);
+    assert.ok(JSON.parse(payload.messages[1].content).conversation === flatThreeMillion);
+    return calls.length === 1 ? capacityRefusal() : success();
+  });
+  const { result } = await post(flatThreeMillion);
+  assert.deepEqual(calls, providerHosts);
+  assert.equal(result.timing.provider, "tokenharbor");
+  assert.equal(result.timing.fallback.used, true);
+  assert.equal(result.contextLengthExceeded, undefined);
+  assert.match(result.summary, /staging checklist/);
+});
+
+for (const [name, refusal] of [
+  ["untyped HTTP 413", () => Response.json({ error: { message: "Request refused" } }, { status: 413 })],
+  ["rate limit", () => Response.json({ error: { code: 429 } }, { status: 429 })],
+  ["authorization", () => Response.json({ error: { code: 403 } }, { status: 403 })],
+  ["invalid 200 response", () => new Response("broken JSON", { status: 200 })]
+]) {
+  test("context plus " + name + " does not request splitting or return a direct-carry success", async t => {
+    configure(t);
+    const calls = [];
+    t.mock.method(globalThis, "fetch", async url => {
+      calls.push(new URL(url).hostname);
+      return calls.length === 1 ? capacityRefusal() : refusal();
+    });
+    const { result } = await post(flatThreeMillion);
+    assert.deepEqual(calls, providerHosts);
+    assert.equal(result.status, 502);
+    assert.equal(result.code, "summary_failed");
+    assert.equal(result.contextLengthExceeded, undefined);
+    assert.equal(result.summaryProofV3, undefined);
+    assert.equal(result.summary, undefined);
+    assert.ok(JSON.stringify(result).length < 1500);
+  });
+}
+
+for (const [name, ending] of [
+  ["a late capacity error", () => delta(answer) + frame({ error: contextError })],
+  ["a token-limited answer", () => delta(answer, "length") + "data: [DONE]\n\n"],
+  ["an interrupted stream", () => delta(answer)]
+]) {
+  test("after answer text, " + name + " cannot retry a provider or request splitting", async t => {
+    configure(t);
+    const calls = [];
+    t.mock.method(globalThis, "fetch", async url => {
+      calls.push(new URL(url).hostname);
+      return sse(ending());
+    });
+    const { frames, result } = await post(flatThreeMillion);
+    assert.deepEqual(calls, providerHosts.slice(0, 1));
+    assert.ok(frames.some(record => record.type === "delta"));
+    assert.equal(result.status, 502);
+    assert.equal(result.contextLengthExceeded, undefined);
+    assert.equal(result.summary, undefined);
+    assert.equal(result.summaryProofV3, undefined);
+  });
+}

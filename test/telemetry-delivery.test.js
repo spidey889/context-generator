@@ -369,7 +369,8 @@ test("large fetch failure survives local recovery, stale source reports and work
     return rejection(503, "temporary_unavailable");
   });
   await background.settled(); await background.ack(event());
-  const result = await summaryWithin(background, null, "x".repeat(2004376)).request;
+  // Stay above the ordinary route ceiling so the failed fetch is a multipart request.
+  const result = await summaryWithin(background, null, "x".repeat(3004376)).request;
   assert.equal(result.ok, false);
   assert.equal(result.diagnostics.error_code, "summary_transport_failed");
   await background.settled();

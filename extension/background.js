@@ -18,6 +18,9 @@ function localPreviewAuthHeaders(url) {
 // anonymous; never add the form to manifest permissions or content-script matches.
 const UNINSTALL_FEEDBACK_URL = "https://docs.google.com/forms/d/e/1FAIpQLSdrKf4ajWa1BVa8Hs3yna2_qafP_RJoOPPytdWQ3HYDXh3aGw/viewform";
 const SUMMARY_CLIENT_HEADER = "cap-context-extension/1";
+const SUMMARY_LEGACY_MAX_CHARS = 2000000;
+const SUMMARY_SINGLE_MAX_CHARS = 3000000;
+const SUMMARY_MAX_CONVERSATION_BYTES = 4000000;
 // Keep the serialized body below Vercel's 4.5 MB ceiling. Character count
 // alone cannot bound JSON escaping; never submit a clipped conversation.
 const SUMMARY_MAX_REQUEST_BYTES = 4400000;
@@ -1607,6 +1610,9 @@ async function readSummaryResponse(response, checkDeadline, onNearEnd = () => {}
         onNearEnd(false);
       }
       if (event.type === "delta" && typeof event.text === "string") {
+        // A capacity refusal cannot start a second route after actual output,
+        // even if a later reset discarded its preview.
+        if (event.text.trim()) debug.summaryOutputStarted = true;
         // Keep only a bounded suffix for split headings. This is a presentation
         // hint, never summary acceptance, and retries discard the old attempt.
         const text = tail + event.text;
@@ -1720,22 +1726,23 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
   await checkRemoteControls("transfers", getPlatformFromUrl(sourceTab?.url));
   checkTransferDeadline(deadlineAt);
   await checkTransferSource(operation);
-  // Keep the established <=2M transport/cache/retry path intact. Larger chats
-  // have their own bounded part protocol and never share partial cache entries.
-  if (typeof conversation === "string" && conversation.length > 2000000)
+  const inputChars = typeof conversation === "string" ? conversation.length : 0;
+  if (inputChars > SUMMARY_SINGLE_MAX_CHARS)
     return summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation);
-  const conversationText = conversation?.trim();
-  if (!conversationText) {
+  // The source still uses its existing large-chat handoff above 2M. Send
+  // exactly that verified flattened transcript, which also feeds recovery.
+  const expandedSingle = inputChars > SUMMARY_LEGACY_MAX_CHARS;
+  const conversationText = expandedSingle ? conversation : conversation?.trim();
+  if (!conversationText || (expandedSingle && !conversationText.trim())) {
     throw Object.assign(new Error("AI conversation text could not be captured."), { diagnosticCode: "capture_dom_failed" });
   }
-
-  const payload = messages ? { platform, messages } : { conversation: conversationText };
+  // Byte-heavy chats that previously used parts must still fit the transport.
+  if (inputChars > 1000000 && new TextEncoder().encode(conversation).byteLength > SUMMARY_MAX_CONVERSATION_BYTES)
+    return summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation);
+  const payload = messages && !expandedSingle ? { platform, messages } : { conversation: conversationText };
   // Identical flattened text can represent different native message boundaries.
   // Cache and share only requests with the same complete model input.
   const cacheKey = JSON.stringify(payload);
-  // Byte-heavy chats that previously used parts must still fit the transport.
-  if (conversation.length > 1000000 && new TextEncoder().encode(conversation).length > 4000000)
-    return summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation);
   const cachedEntry = getCachedSummaryEntry(cacheKey);
   if (cachedEntry) {
     const cachedResult = createCacheHitSummaryResult(cachedEntry);
@@ -1793,10 +1800,13 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
   } catch (error) {
     checkTransferOperation(operation);
     checkTransferDeadline(deadlineAt);
-    // Escaping, message boundaries and telemetry can push the final JSON over
-    // the wire limit. Each waiter needs its own signed part chain.
-    if (conversation.length > 1000000 && error?.code === "request_too_large")
+    // Each live waiter needs its own signed part chain. In the new 2–3M
+    // band, never fan a generic service failure out into more requests.
+    const needsParts = expandedSingle ? isExpandedSummaryCapacityRefusal(error) : error?.code === "request_too_large";
+    if (inputChars > 1000000 && needsParts) {
+      if (expandedSingle) await checkTransferSource(operation);
       return summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation);
+    }
     throw error;
   } finally {
     clearTimeout(timeout);
@@ -1807,6 +1817,13 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
       if (summaryInflight.get(cacheKey) === entry) summaryInflight.delete(cacheKey);
     }
   }
+}
+
+function isExpandedSummaryCapacityRefusal(error) {
+  if (error?.summaryOutputStarted) return false;
+  if (error?.requestBodyTooLarge) return true; // Rejected locally, before fetch.
+  return error?.summaryServiceFailure === true && error.status === 413
+    && (error.code === "conversation_too_large" || error.code === "request_too_large" || error.contextLengthExceeded === true);
 }
 
 async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation) {
@@ -2049,7 +2066,10 @@ async function fetchSummaryFromBackend(conversationText, transferId = null, dead
   const startedAt = nowMs();
   const retryDeadlineAt = Math.min(Date.now() + SUMMARY_BACKEND_TIMEOUT_MS, deadlineAt || Infinity);
   const responseFailures = [];
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  // Do not send the new, most expensive ordinary input again after a lost
+  // stream. Existing <=2M callers retain their interrupted-body retry.
+  const maxAttempts = conversationText.length > SUMMARY_LEGACY_MAX_CHARS ? 1 : 2;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     requestSignal?.throwIfAborted();
     checkTransferDeadline(deadlineAt);
     try {
@@ -2058,7 +2078,7 @@ async function fetchSummaryFromBackend(conversationText, transferId = null, dead
       result.timing.summaryMs = Math.round(nowMs() - startedAt);
       return result;
     } catch (error) {
-      if (attempt === 2 || !error.summaryResponseInterrupted) throw error;
+      if (attempt === maxAttempts || !error.summaryResponseInterrupted) throw error;
       // Restart the whole response once, with the same identity and total time
       // budget. Partial text and near-end hints never survive the failed read.
       onNearEnd(false);
@@ -2107,7 +2127,7 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
     const requestBody = JSON.stringify({ ...payload, ...(telemetry ? { telemetry } : {}) });
     if (new TextEncoder().encode(requestBody).byteLength > SUMMARY_MAX_REQUEST_BYTES) {
       throw Object.assign(new Error("This chat is too large to send for an AI summary. Our request limit is 4.4 MB."), {
-        code: "request_too_large", diagnosticCode: "request_too_large"
+        code: "request_too_large", diagnosticCode: "request_too_large", requestBodyTooLarge: true
       });
     }
     const fetchStartedAt = nowMs();
@@ -2148,7 +2168,9 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
     responseDebug.phase = "summary_validation";
     const parseMs = Math.round(nowMs() - parseStartedAt);
     if (data?.ok === false || (data?.code && !data?.summary?.trim())) {
-      throw createSummaryBackendPayloadError(data, data?.status || response.status);
+      const error = createSummaryBackendPayloadError(data, data?.status || response.status);
+      if (responseDebug.summaryOutputStarted) error.summaryOutputStarted = true;
+      throw error;
     }
     if (!data.summary?.trim()) throw Object.assign(new Error("Backup summarizer returned no summary."), { diagnosticCode: "summary_empty" });
     responseDebug.phase = "summary_confirmation";
