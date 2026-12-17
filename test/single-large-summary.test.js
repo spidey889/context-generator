@@ -184,6 +184,32 @@ test("worker wrapped-body estimate bounds the real provider request for every 2-
   }
 });
 
+const endpointContextError = { code: 400, message:
+  "This endpoint's maximum context length is 262144 tokens. However, you requested about 262147 tokens." };
+
+for (const [transport, reply] of [
+  ["HTTP", () => Response.json({ error: endpointContextError }, { status: 400 })],
+  ["stream", () => sse(delta(" \n") + frame({ error: endpointContextError }))]
+]) {
+  test("explicit OpenRouter endpoint context refusal is recognized over " + transport, async t => {
+    configure(t);
+    const calls = [];
+    const log = t.mock.method(console, "error", () => {});
+    t.mock.method(globalThis, "fetch", async url => {
+      calls.push(new URL(url).hostname);
+      return calls.length === 1 ? reply() : capacityRefusal();
+    });
+    const { result } = await post(flatThreeMillion);
+    assert.deepEqual(calls, providerHosts);
+    assert.equal(result.status, 413);
+    assert.equal(result.contextLengthExceeded, true);
+    assert.equal(result.summaryProofV3, undefined);
+    const diagnostics = JSON.stringify(log.mock.calls.map(call => call.arguments));
+    assert.match(diagnostics, /Context length exceeded/);
+    assert.doesNotMatch(diagnostics, /262144|262147/);
+  });
+}
+
 test("all configured routes explicitly refusing context before an answer produces a typed 413", async t => {
   configure(t);
   const calls = [];
@@ -222,6 +248,7 @@ test("a backup can accept the full transcript after the primary refuses context"
 
 for (const [name, refusal] of [
   ["untyped HTTP 413", () => Response.json({ error: { message: "Request refused" } }, { status: 413 })],
+  ["ambiguous input length", () => Response.json({ error: { message: "Input is too long" } }, { status: 400 })],
   ["rate limit", () => Response.json({ error: { code: 429 } }, { status: 429 })],
   ["authorization", () => Response.json({ error: { code: 403 } }, { status: 403 })],
   ["invalid 200 response", () => new Response("broken JSON", { status: 200 })]
@@ -246,6 +273,7 @@ for (const [name, refusal] of [
 
 for (const [name, ending] of [
   ["a late capacity error", () => delta(answer) + frame({ error: contextError })],
+  ["the endpoint context error after output", () => delta(answer) + frame({ error: endpointContextError })],
   ["a token-limited answer", () => delta(answer, "length") + "data: [DONE]\n\n"],
   ["an interrupted stream", () => delta(answer)]
 ]) {
