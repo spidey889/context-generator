@@ -184,6 +184,49 @@ test("all configured routes explicitly refusing context before an answer produce
   assert.equal(result.summaryProofV3, undefined);
 });
 
+test("the expanded band honors the runtime TokenHarbor pause even when a key is configured", async t => {
+  for (const nvidiaAvailable of [false, true]) {
+    await t.test(nvidiaAvailable ? "NVIDIA rejects before answering" : "NVIDIA is off", async t => {
+      const relay = "https://telemetry.example.invalid";
+      configure(t, {
+        TOKENHARBOR_ENABLED: "false", OPENROUTER_ENABLED: String(nvidiaAvailable),
+        SUPABASE_TELEMETRY_FUNCTION_URL: relay, SUPABASE_TELEMETRY_PUBLISHABLE_KEY: "test-publishable",
+        TELEMETRY_RELAY_SECRET: "test-only-telemetry-relay-secret-for-fixture"
+      });
+      const calls = [], events = [];
+      t.mock.method(globalThis, "fetch", async (url, options) => {
+        if (url === relay) {
+          events.push(JSON.parse(options.body).event);
+          return new Response(null, { status: 204 });
+        }
+        const host = new URL(url).hostname;
+        calls.push(host);
+        return host === "openrouter.ai" ? Response.json({ error: { code: 401 } }, { status: 401 }) : success();
+      });
+
+      const { result } = await post(flatThreeMillion);
+      assert.deepEqual(calls, nvidiaAvailable ? [providerHosts[0]] : []);
+      assert.equal(result.ok, false);
+      assert.equal(result.contextLengthExceeded, undefined);
+      assert.deepEqual(events.filter(event => event.provider === "tokenharbor").map(event => [
+        event.failure_reason, event.skip_reason, event.request_attempt, event.request_bytes
+      ]), [["provider_skipped", "disabled", 0, 0]]);
+    });
+  }
+});
+
+test("the runtime TokenHarbor pause leaves the existing 2M ordinary route alone", async t => {
+  configure(t, { TOKENHARBOR_ENABLED: "false", OPENROUTER_ENABLED: "false" });
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    calls.push(new URL(url).hostname);
+    return success();
+  });
+  const { result } = await post(flatThreeMillion.slice(0, 2_000_000));
+  assert.match(result.summary, /staging checklist/);
+  assert.deepEqual(calls, [providerHosts[1]]);
+});
+
 test("a backup can accept the full transcript after the primary refuses context", async t => {
   configure(t);
   const calls = [];

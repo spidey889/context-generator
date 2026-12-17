@@ -48,6 +48,8 @@ For generated summaries of up to 350,000 characters, routes run in this order. M
 
 For **350,001–3,000,000 characters admitted to the ordinary endpoint**, use only enabled OpenRouter NVIDIA once, then the first configured TokenHarbor key once. No Qwen, Gemma, second TokenHarbor attempt, Google or Mistral route runs for these larger inputs. A backup key may be the first configured key when the main key is absent. Through 2M, if neither attempt succeeds, return the exact local carry. Above 2M, a provider-size preflight or explicit context refusal from every available route before answer text can switch the client to signed parts. Other failures keep the transcript in the existing manual-copy recovery. A first-route success uses just one provider request; an eligible backup is another attempt within the same backend request.
 
+`TOKENHARBOR_ENABLED=false` excludes TokenHarbor from multipart requests and from the 2–3M whole-transcript route, even if a key is configured. Ordinary requests through 2M still use the catalog switch above.
+
 The optional `OPENROUTER_MAIN_API_KEY` selects the main account for this ordinary endpoint through 3M characters. An absent/blank setting keeps the existing `OPENROUTER_API_KEY`; provider errors do not switch between these OpenRouter keys. Multipart requests and final consolidation keep using `OPENROUTER_API_KEY` through `/api/large-summary`, including the new up-to-2M parts above 4M total. Configure the new key server-side and deploy the backend to activate the split.
 
 ## Time budgets and retry rules

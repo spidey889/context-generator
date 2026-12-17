@@ -6,6 +6,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-17
 
+- **Preserved the TokenHarbor opt-out for 2–3M chats.** Moving these chats to one request had bypassed the runtime opt-out because ordinary requests use the model catalog.
+  The new band now excludes TokenHarbor when the operator turns it off, even if a key remains configured.
+  Smaller ordinary summaries and multipart requests are unchanged. Offline fixtures exercise both an unavailable NVIDIA route and a pre-answer failure without making any live provider calls.
+
 - **Windows-safe recovery-event migration.** Applying `20261217000100_preserve_older_stage_recovery_events.sql` from a Windows checkout failed its precondition because the multi-line anchor kept CRLF line endings while the live function was normalized to LF. Strip CR from both dollar-quoted snippets so matching works on Windows and Linux. The local database replay now feeds this migration CRLF input so Linux CI covers the Windows case. No table or row data is changed by the fix; it only corrects the migration source before it is applied.
 
 - **Transfer up to 8M captured characters (#85).** Keep existing routes through 4M. Above that, split into parts of up to 2M, verify every receipt in order and send one merged handoff. Byte-heavy text may need smaller parts. If the transfer cannot fit or a part fails after retries, offer the full transcript for manual copy rather than pasting a partial result.

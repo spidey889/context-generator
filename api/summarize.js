@@ -324,8 +324,12 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
     // after the main-account key is configured, without interrupting rollout.
     const openrouterApiKey = process.env.OPENROUTER_MAIN_API_KEY?.trim() || process.env.OPENROUTER_API_KEY;
     const mistralApiKey = process.env.MISTRAL_ENABLED === "false" ? undefined : process.env.MISTRAL_API_KEY;
-    const tokenharborApiKey = TOKENHARBOR_ENABLED ? process.env.TOKENHARBOR_API_KEY : undefined;
-    const tokenharborBackupApiKey = TOKENHARBOR_ENABLED ? process.env.TOKENHARBOR_BACKUP_API_KEY : undefined;
+    // The new whole-transcript band replaces multipart work and must retain
+    // its provider opt-out. Smaller ordinary requests keep their catalog policy.
+    const expandedSingle = inputChars > LEGACY_MAX_CONVERSATION_CHARS && inputChars <= MAX_CONVERSATION_CHARS;
+    const tokenharborEnabled = TOKENHARBOR_ENABLED && (!expandedSingle || process.env.TOKENHARBOR_ENABLED !== "false");
+    const tokenharborApiKey = tokenharborEnabled ? process.env.TOKENHARBOR_API_KEY : undefined;
+    const tokenharborBackupApiKey = tokenharborEnabled ? process.env.TOKENHARBOR_BACKUP_API_KEY : undefined;
     const modelSelection = getGeneratedModelSelection(
       conversation, Boolean(geminiApiKey), Boolean(openrouterApiKey), Boolean(mistralApiKey), Boolean(tokenharborApiKey?.trim()),
       Boolean(tokenharborBackupApiKey?.trim() && tokenharborBackupApiKey.trim() !== tokenharborApiKey?.trim())
@@ -341,6 +345,7 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
       openrouterApiKey,
       tokenharborApiKey,
       tokenharborBackupApiKey,
+      tokenharborEnabled,
       requestContext
     });
 
