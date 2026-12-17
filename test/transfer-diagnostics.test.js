@@ -33,6 +33,20 @@ test("delivery injection observations fit both relay contracts without leaking b
   }
 });
 
+test("appending to a full delivery log keeps the first coded script failure", () => {
+  const report = { version: 1 };
+  const first = { event: "script_inject", at_ms: 5, code: "client_not_allowed" };
+  diagnostics.event(report, "paste_start", 0, "delivery_events");
+  diagnostics.event(report, first.event, first.at_ms, "delivery_events", first.code);
+  for (let i = 0; i < 40; i++) diagnostics.event(report, "destination_activate", 10 + i, "delivery_events");
+  const saved = diagnostics.snapshot(report);
+  assert.equal(saved.delivery_events.length, 32);
+  assert.deepEqual(saved.delivery_events[0], { event: "paste_start", at_ms: 0 });
+  assert.deepEqual(saved.delivery_events[1], first);
+  assert.deepEqual(saved.delivery_events.at(-1), { event: "destination_activate", at_ms: 49 });
+  assert.equal(saved.events_truncated, true);
+});
+
 test("source failure page flags admit booleans only through both relays", async () => {
   const edge = await import("../supabase/functions/transfer-telemetry/validation.mjs");
   for (const key of ["source_loading", "source_auth_prompt", "source_error_prompt", "source_challenge_prompt"]) {
