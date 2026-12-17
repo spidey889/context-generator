@@ -127,7 +127,7 @@ During eligible DOM recovery, a fresh native measurement runs alongside scrollin
 | Native history response | 32,000,000 bytes | Includes metadata and unselected branches |
 | Supported text file | 4,100,000 bytes | Eligibility and decoding are separate checks |
 | Verified transcript | 8,000,000 JS string units and 32,000,000 UTF-8 bytes | Includes role labels and captured file text |
-| Ordinary API | 3,000,000 units, 4,000,000 text bytes, 4,400,000 request bytes | Above 2M, also enforce a 3,800,000-byte wrapped provider request limit |
+| Ordinary API | 3,000,000 units, 4,000,000 text bytes, 4,400,000 request bytes | Above 2M, the shared worker/server check also enforces a 3,800,000-byte wrapped provider request limit |
 | Large API | 3,000,000 request bytes per call | The provider wraps the content again |
 
 Claude pasted cards, ChatGPT large pastes and DeepSeek supported files can produce `skippedFiles`. Keep readable content. Names alone cannot make an empty capture usable. DeepSeek → ChatGPT also uses `omittedFiles` for oversized files. The source combines both lists **after** carry assembly and quotes filenames as data in a re-upload request. Exclude unsupported bodies such as PDFs. Never upload files automatically.
@@ -155,12 +155,12 @@ Route on the untrimmed captured JavaScript `String.length` before JSON escaping.
 | Below 10,000 | Exact local carry. No summary request. | Paste recovery still applies |
 | 10,000–350,000 | `/api/summarize` · ordinary provider chain | Eligible failures retain the verified transcript for delivery |
 | 350,001–2,000,000 | Same endpoint · primary OpenRouter model then one available TokenHarbor key | Same ordinary recovery |
-| 2,000,001–3,000,000 | `/api/summarize` · one complete flat transcript if the request fits | Signed parallel parts on eligible size or context limits; otherwise existing full-text manual copy |
+| 2,000,001–3,000,000 | `/api/summarize` · one complete flat transcript if the request and wrapped provider body fit | Signed parallel parts on eligible size or context limits; otherwise existing full-text manual copy |
 | 3,000,001–4,000,000 | `/api/large-summary` · parallel parts | Mixed carry or manual copy as described below |
 | 4,000,001–8,000,000 | `/api/large-summary` · parallel parts up to 2M each | Full manual copy if any part or the merge fails |
 | Above 8,000,000 | Reject at capture | Never truncate to fit |
 
-For eligible ordinary chats above 1M through 3M, the worker uses parts if the transcript exceeds 4,000,000 UTF-8 bytes or the serialized request exceeds 4,400,000 bytes. In the new 2–3M range, a provider body that exceeds the wrapped byte limit, the old server's explicit size rejection, or an explicit pre-answer context refusal on every attempted route may also use parts under the original deadline. Do not split on a generic error, quota error, interruption, cancellation or after answer text has arrived. Byte limits do not guarantee that a model can fit the tokens. The first provider succeeding takes one provider call; the existing alternate route can add an attempt within the same ordinary request. Older clients can still send parts above 1M. OpenRouter reasoning stays disabled. The source handoff and full-text manual recovery above 2M are unchanged.
+For eligible ordinary chats above 1M through 3M, the worker uses parts if the transcript exceeds 4,000,000 UTF-8 bytes or the serialized request exceeds 4,400,000 bytes. In the 2–3M range, the worker and endpoints share the wrapped-body limits in [summary-request-limits.js](extension/summary-request-limits.js), and the worker goes straight to parts when its conservative double-escaped estimate would exceed the 3,800,000-byte provider budget, avoiding a guaranteed server 413. The server still checks the exact provider body; the old server's explicit size rejection or an explicit pre-answer context refusal on every attempted route may also use parts under the original deadline. Do not split on a generic error, quota error, interruption, cancellation or after answer text has arrived. Byte limits do not guarantee that a model can fit the tokens. The first provider succeeding takes one provider call; the existing alternate route can add an attempt within the same ordinary request. Older clients can still send parts above 1M. OpenRouter reasoning stays disabled. The source handoff and full-text manual recovery above 2M are unchanged.
 
 An ordinary request can fail before reaching a provider. Check payload bytes, cancellation and extension reload first. The worker can reuse an ordinary summary from its two-minute memory cache. Check `summary_cache_hit`, `summary_mode` and `summary_fallback` before attributing a result to a model.
 

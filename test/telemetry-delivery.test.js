@@ -5,7 +5,8 @@ const test = require("node:test");
 const vm = require("node:vm");
 const { clockTest } = require("./helpers/clock");
 
-const SOURCE = fs.readFileSync(path.join(__dirname, "..", "extension", "transfer-diagnostics.js"), "utf8") + "\n"
+const SOURCE = fs.readFileSync(path.join(__dirname, "..", "extension", "summary-request-limits.js"), "utf8") + "\n"
+  + fs.readFileSync(path.join(__dirname, "..", "extension", "transfer-diagnostics.js"), "utf8") + "\n"
   + fs.readFileSync(path.join(__dirname, "..", "extension", "background.js"), "utf8");
 // Compile once; each worker still owns a fresh context, storage and lifecycle.
 const COMPILED_WORKER = new vm.Script(SOURCE, { filename: "background.js" });

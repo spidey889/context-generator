@@ -3,6 +3,7 @@ const { EventEmitter } = require("node:events");
 const test = require("node:test");
 const handler = require("../api/summarize");
 const { resetRequestSecurityForTests } = require("../api/request-security");
+const summaryLimits = require("../extension/summary-request-limits");
 const { getInitialSummaryMessages, getProviderRequestBody, getSummaryProfile } = handler.__test;
 const secret = "single-large-test-secret-for-offline-proof";
 const model = "nvidia/nemotron-3.5-super-vl:free";
@@ -100,7 +101,8 @@ test("a flat 3M transcript makes one pinned free provider request and keeps the 
 test("new band bounds the exact wrapped provider bytes independently of the incoming bytes", async t => {
   configure(t);
   const count = value => Buffer.byteLength(value, "utf8");
-  const cap = 3_800_000;
+  const cap = summaryLimits.SINGLE_PROVIDER_MAX_BYTES;
+  assert.equal(cap, 3_800_000);
   const basis = "é".repeat(1_000_000) + "x".repeat(1_000_001);
   const profile = getSummaryProfile(basis);
   const upstreamBytes = text => count(JSON.stringify({
@@ -130,6 +132,37 @@ test("new band bounds the exact wrapped provider bytes independently of the inco
   const old = await post("é".repeat(2_000_000));
   assert.match(old.result.summary, /staging checklist/);
   assert.ok(calls[1] > cap);
+});
+
+test("worker wrapped-body estimate bounds the real provider request for every 2-3M route", () => {
+  const count = value => Buffer.byteLength(value, "utf8");
+  const cap = summaryLimits.SINGLE_PROVIDER_MAX_BYTES;
+  const routes = [
+    { provider: { id: "openrouter" }, model },
+    { provider: { id: "tokenharbor" }, model: "deepseek-v4.1-flash:free" }
+  ];
+  const samples = [
+    "x".repeat(2_900_000),
+    "é".repeat(1_000_000) + "x".repeat(1_000_001),
+    '"\\\n\r\t'.repeat(500_000),
+    "\u0001".repeat(2_100_000),
+    "漢".repeat(2_100_000)
+  ];
+  for (const text of samples) {
+    const profile = getSummaryProfile(text);
+    const actual = Math.max(...routes.map(({ provider, model: routeModel }) => count(JSON.stringify({
+      ...getProviderRequestBody(provider, getInitialSummaryMessages(text, profile), profile, routeModel), stream: true
+    }))));
+    const nested = count(JSON.stringify(JSON.stringify(text)));
+    assert.ok(actual - nested <= summaryLimits.SINGLE_PROVIDER_ENVELOPE_BYTES,
+      "prompt/envelope reserve is too small for the real provider body");
+    if (summaryLimits.fitsSingleProviderRequest(text)) {
+      assert.ok(actual <= cap, "worker must not send a request the server rejects");
+    } else {
+      assert.ok(actual > cap - summaryLimits.SINGLE_PROVIDER_ENVELOPE_BYTES,
+        "worker must split only inside the wrapped-body reserve band");
+    }
+  }
 });
 
 test("all configured routes explicitly refusing context before an answer produces a typed 413", async t => {

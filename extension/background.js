@@ -2,6 +2,7 @@ if (!globalThis.CapTransferDiagnostics && typeof importScripts === "function") i
 // MV3 must discover worker dependencies during startup, before an event tries
 // to use them. Importing a new script lazily from a transfer event can fail.
 if (!globalThis.CapLargeTransfer && typeof importScripts === "function") importScripts("large-transfer.js");
+if (!globalThis.CapSummaryRequestLimits && typeof importScripts === "function") importScripts("summary-request-limits.js");
 if (!globalThis.CapUserNotices && typeof importScripts === "function") importScripts("user-notices.js");
 if (!globalThis.CapRemoteControls && typeof importScripts === "function") importScripts("remote-controls.js");
 const SUMMARY_BACKEND_URL = "https://context-generator-five.vercel.app/api/summarize";
@@ -18,12 +19,15 @@ function localPreviewAuthHeaders(url) {
 // anonymous; never add the form to manifest permissions or content-script matches.
 const UNINSTALL_FEEDBACK_URL = "https://docs.google.com/forms/d/e/1FAIpQLSdrKf4ajWa1BVa8Hs3yna2_qafP_RJoOPPytdWQ3HYDXh3aGw/viewform";
 const SUMMARY_CLIENT_HEADER = "cap-context-extension/1";
-const SUMMARY_LEGACY_MAX_CHARS = 2000000;
-const SUMMARY_SINGLE_MAX_CHARS = 3000000;
-const SUMMARY_MAX_CONVERSATION_BYTES = 4000000;
-// Keep the serialized body below Vercel's 4.5 MB ceiling. Character count
-// alone cannot bound JSON escaping; never submit a clipped conversation.
-const SUMMARY_MAX_REQUEST_BYTES = 4400000;
+const {
+  LEGACY_MAX_CONVERSATION_CHARS: SUMMARY_LEGACY_MAX_CHARS,
+  MAX_CONVERSATION_CHARS: SUMMARY_SINGLE_MAX_CHARS,
+  MAX_CONVERSATION_BYTES: SUMMARY_MAX_CONVERSATION_BYTES,
+  // Keep the serialized body below Vercel's 4.5 MB ceiling. Character count
+  // alone cannot bound JSON escaping; never submit a clipped conversation.
+  MAX_REQUEST_BYTES: SUMMARY_MAX_REQUEST_BYTES,
+  fitsSingleProviderRequest
+} = globalThis.CapSummaryRequestLimits;
 const PLATFORM_CONTENT_SCRIPT = "platform-content.js";
 const SOURCE_MESSAGE_TIMEOUT_MS = 12000;
 const DESTINATION_MESSAGE_TIMEOUT_MS = 30000;
@@ -1738,6 +1742,10 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
   }
   // Byte-heavy chats that previously used parts must still fit the transport.
   if (inputChars > 1000000 && new TextEncoder().encode(conversation).byteLength > SUMMARY_MAX_CONVERSATION_BYTES)
+    return summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation);
+  // The server rejects a 2-3M single request whose wrapped provider body is
+  // over the shared budget. Skip that guaranteed 413 and split directly.
+  if (expandedSingle && !fitsSingleProviderRequest(conversation))
     return summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation);
   const payload = messages && !expandedSingle ? { platform, messages } : { conversation: conversationText };
   // Identical flattened text can represent different native message boundaries.
