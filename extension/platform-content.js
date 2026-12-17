@@ -942,7 +942,7 @@
       if (message.destination !== currentPlatform.id || message.phase !== "polishing"
           || !message.transferId || !Number.isFinite(message.deadlineAt) || message.deadlineAt <= Date.now()
           || !landingPaths.includes(window.location.pathname.replace(/\/+$/, "") || "/")
-          || getDestinationConversationMessageCount() > 0) {
+          || getDestinationConversationMessages().length > 0) {
         sendResponse({ ok: false });
         return false;
       }
@@ -1069,8 +1069,7 @@
         })
         .catch((error) => {
           if (released) return;
-          const draftPresent = error?.diagnostics?.error_code === "editor_has_draft";
-          finishStatus(error.code === "user_cancelled" || draftPresent || isSignInRecovery(error) ? null : false);
+          finishStatus(error.code === "user_cancelled" || error.destinationCopyShown || isSignInRecovery(error) ? null : false);
           sendResponse({ ok: false, error: error.message, code: error.code || null, diagnostics: error.diagnostics || null });
         })
         .finally(() => {
@@ -1404,7 +1403,9 @@
       recordTransferFailureDiagnostics(transferTrace, error);
       const draftPresent = transferStage === "paste" && transferTrace.diagnostics?.error_code === "editor_has_draft";
       const signInRequired = transferStage === "paste" && isSignInRecovery(error);
-      if ((draftPresent || signInRequired) && summary) {
+      const manualCopyRecovery = draftPresent || signInRequired
+        || (transferStage === "paste" && error.code === "destination_has_history");
+      if (manualCopyRecovery && summary) {
         try {
           transferTrace.copyBoxShown = showContextTransferFailure(error, { destinationId, stage: transferStage, summary,
             transferId: transferTrace.id }) === true;
@@ -1421,7 +1422,7 @@
       }
       finishTransferTrace(transferTrace, getSafeTelemetryFailureReason(error, transferStage));
       resetRunningFlag();
-      if (!draftPresent && !signInRequired) showContextTransferFailure(error, {
+      if (!manualCopyRecovery) showContextTransferFailure(error, {
         destinationId,
         stage: transferStage,
         summary,
@@ -2236,8 +2237,8 @@
     return getConversationTurns().filter((turn) => isDetectedConversationMessage(turn)).length;
   }
 
-  function getDestinationConversationMessageCount() {
-    return getConversationTurns({ destinationHistory: true }).filter(isUsefulConversationTurn).length;
+  function getDestinationConversationMessages() {
+    return getConversationTurns({ destinationHistory: true }).filter(isUsefulConversationTurn);
   }
 
   function scrollSourceConversationToTop() {
@@ -3480,9 +3481,13 @@
       globalThis.CapTransferDiagnostics?.update(diagnostics, { paste_ms: Date.now() - startedAt });
       globalThis.CapTransferDiagnostics?.failure(diagnostics, error, "destination", Date.now() - startedAt);
       error.diagnostics = globalThis.CapTransferDiagnostics?.snapshot(diagnostics) || null;
-      if (diagnostics.error_code === "editor_has_draft") {
-        showFallbackModal(text, getPlatform(destinationId)?.name || "the destination", false, false, true,
-          { destinationCopy: true, recovery: { transferId, destination: destinationId } });
+      const draftPresent = diagnostics.error_code === "editor_has_draft";
+      const destinationHasHistory = error.code === "destination_has_history";
+      if (draftPresent || destinationHasHistory) {
+        try {
+          error.destinationCopyShown = showFallbackModal(text, getPlatform(destinationId)?.name || "the destination", false, false, draftPresent,
+            { destinationCopy: true, pasteFailed: destinationHasHistory, recovery: { transferId, destination: destinationId } });
+        } catch { /* Preserve the no-retry result; the source can still offer copy. */ }
       }
       // The worker reveals login recovery once, after activating this tab.
       // Showing it here as well could replace a pending clipboard click.
@@ -3694,9 +3699,15 @@
       await guard?.checkActive();
       if (guard?.userHandled) return getTiming();
       guard?.check();
-      const destinationMessageCount = getDestinationConversationMessageCount();
-      if (destination.id === "claude" || destination.id === "gemini") observe({ destination_message_count: destinationMessageCount });
-      if (destinationMessageCount > 0) throw createDiagnosticError("The destination is no longer a new chat.", "destination_not_new_chat");
+      const messages = getDestinationConversationMessages();
+      if (destination.id === "claude" || destination.id === "gemini") observe({ destination_message_count: messages.length });
+      if (messages.length) {
+        const error = createDiagnosticError("The destination is no longer a new chat.", "destination_not_new_chat");
+        // Only authored turns on a valid landing route own this manual recovery.
+        // Keep ambiguous structural guesses and changed routes on their existing path.
+        if (messages.some(({ element }) => isAuthoredTurnBoundary(element))) error.code = "destination_has_history";
+        throw error;
+      }
       const input = findReadyPlatformInput(destination, diagnostics);
       observe({ editor_seen: sawInput || Boolean(input) });
       if (!input) guard?.reportCheckpoint?.("searching");
@@ -3900,7 +3911,7 @@
     const recoveryDeadlineAt = Math.min(pending.deadlineAt || Infinity,
       Date.now() + (destination.pasteRetryTimeoutMs || PASTE_RETRY_TIMEOUT_MS));
     const checkRecovery = async (beforeWrite = false) => {
-      if (pendingPasteRecheck !== pending || pending.guard?.userHandled || getDestinationConversationMessageCount() > 0) {
+      if (pendingPasteRecheck !== pending || pending.guard?.userHandled || getDestinationConversationMessages().length > 0) {
         needsCopy = false;
         return false;
       }
@@ -3909,7 +3920,7 @@
       // an already delivered carry into a false copy fallback.
       if (beforeWrite) await pending.guard?.checkActive();
       else pending.guard?.check();
-      if (pendingPasteRecheck !== pending || pending.guard?.userHandled || getDestinationConversationMessageCount() > 0) {
+      if (pendingPasteRecheck !== pending || pending.guard?.userHandled || getDestinationConversationMessages().length > 0) {
         needsCopy = false;
         return false;
       }
@@ -4986,7 +4997,7 @@
         if (destinationHistory) {
           // Generic message-shaped UI can inherit a guessed author. For short
           // history, require the actual authored turn boundary, not its children.
-          if (!isShortAuthoredTurnBoundary(element)) return;
+          if (!isAuthoredTurnBoundary(element)) return;
           if (element.querySelector(SHORT_TURN_CONTROL_SELECTOR)) {
             text = getCleanVisibleText(element, SHORT_TURN_CONTROL_SELECTOR);
           }
@@ -5340,7 +5351,7 @@
     return turn?.role === "User" || turn?.role === currentPlatform.name;
   }
 
-  function isShortAuthoredTurnBoundary(element) {
+  function isAuthoredTurnBoundary(element) {
     if (element.matches(AUTHORED_TURN_ROLE_SELECTOR)) return true;
     if (currentPlatform.id === "gemini") return element.matches("user-query, model-response");
     if (currentPlatform.id === "claude" && element.matches(".font-claude-response")) return true;

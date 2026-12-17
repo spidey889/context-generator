@@ -2422,11 +2422,20 @@ for (const [platform, hostname, pathname, user, assistant] of [
       const turn = new FakeElement({ ...shape, text });
       const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
       const hooks = loadPlatformContent([turn, editor], hostname, { pathname });
-      await assert.rejects(
-        hooks.pasteIntoPlatform("Exact complete carry", platform),
-        error => error.diagnostics.error_code === "destination_not_new_chat",
-        text
-      );
+      hooks.document.createElement = () => new FakeElement();
+      const carry = "Exact complete carry";
+      const modal = new FakeElement();
+      const copyText = new FakeElement({ tag: "textarea" });
+      hooks.registerElementId("context-generator-fallback-modal", modal);
+      hooks.registerElementId("context-generator-fallback-text", copyText);
+      const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0](
+        { type: "PASTE_CONTEXT", destination: platform, text: carry, deadlineAt: Date.now() + 10000 }, {}, resolve));
+      assert.equal(reply.ok, false, text);
+      assert.equal(reply.code, "destination_has_history", text);
+      assert.equal(reply.diagnostics.error_code, "destination_not_new_chat", text);
+      assert.equal(modal.style.display, "flex", text);
+      assert.equal(modal.contextGeneratorDestinationCopy, true, text);
+      assert.equal(copyText.value, carry, text);
       assert.equal(editor.clicks, 0, text);
       assert.equal(editor.value, "", text);
       // The extra protection is for destinations; the source admission heuristic is unchanged.
@@ -3741,6 +3750,25 @@ clockTest("destination status reports failure without overwriting a restored dra
   assert.match(hooks.document.getElementById("context-generator-destination-status").textContent, /Couldn’t add context/);
   hooks.teardownContextGeneratorInstance();
   assert.equal(hooks.document.getElementById("context-generator-destination-status"), null);
+});
+
+clockTest("if the destination copy dialog cannot mount, confirmed history still prevents a retry", async () => {
+  const turn = new FakeElement({ text: "OK", attrs: { "data-message-author-role": "user" } });
+  const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+  const hooks = loadPlatformContent([turn, input]);
+  // Only permit construction of the status cue, not the copy dialog itself.
+  hooks.document.createElement = () => {
+    if (hooks.document.documentElement.children.length) throw new Error("Copy dialog could not mount");
+    return new FakeElement();
+  };
+  hooks.document.getElementById = id => hooks.document.documentElement.children.find(node => node.id === id) || null;
+  const result = await new Promise(resolve => hooks.runtimeMessageListeners[0](
+    { type: "PASTE_CONTEXT", destination: "chatgpt", text: "carry" }, {}, resolve
+  ));
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "destination_has_history");
+  assert.equal(input.value, "");
+  assert.match(hooks.document.getElementById("context-generator-destination-status").textContent, /Return to your original tab to copy/);
 });
 
 test("captured context survives backend errors, empty replies, and a missing worker locally", async () => {
