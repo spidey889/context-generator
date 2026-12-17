@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-paste-recovery-ownership-v254";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-source-check-timeout-v255";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -3640,7 +3640,7 @@
                 timer = setTimeout(() => {
                   try { checkTransferDeadline({ deadlineAt }); }
                   catch (error) { reject(error); return; }
-                  reject(createDiagnosticError("Could not confirm the source tab before pasting.", "message_timeout"));
+                  reject(createPasteReplyError("CHECK_TRANSFER_ACTIVE", "message_timeout"));
                 }, Math.max(0, Math.min(PASTE_SOURCE_CHECK_TIMEOUT_MS, (deadlineAt || Infinity) - Date.now())));
               })
             ]);

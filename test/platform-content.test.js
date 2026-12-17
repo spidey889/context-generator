@@ -2831,8 +2831,16 @@ clockTest("stalled pre-write source checks expire or cancel without late writes 
       hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
       if (scenario === "cancel") hooks.runtimeMessageListeners[0]({ type: "CANCEL_TRANSFER", transferId: "stalled-check" }, {}, () => {});
     }, 10);
-    await assert.rejects(pending, error => (error.code || error.diagnosticCode) ===
-      (scenario === "deadline" ? "transfer_timeout" : scenario === "cancel" ? "user_cancelled" : "message_timeout"));
+    await assert.rejects(pending, error => {
+      if (scenario === "timeout") {
+        assert.ok(Date.now() < deadline, "the source-check timeout is not the overall transfer deadline");
+        assert.equal(error.code, "paste_unconfirmed");
+        assert.equal(error.diagnostics.error_code, "message_timeout");
+        assert.equal(error.diagnostics.editor_insert_attempted, false);
+        return true;
+      }
+      return error.code === (scenario === "deadline" ? "transfer_timeout" : "user_cancelled");
+    });
     release({ ok: true });
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(editor.value, "", scenario);
@@ -3325,6 +3333,8 @@ clockTest("the source reports a completed transfer only after an explicit succes
     ["missing ok after insertion", {}, true, "message_reply_invalid"],
     ["truthy ok after insertion", { ok: "true" }, true, "message_reply_invalid"],
     ["transport rejection after insertion", new Error("Message port closed before a reply"), true, "message_transport_failed"],
+    ["timed-out source authorization", { ok: false, code: "paste_unconfirmed",
+      diagnostics: { version: 1, error_code: "message_timeout", error_origin: "destination", editor_insert_attempted: false } }, false, "message_timeout"],
     ["explicit confirmation", { ok: true }, true, null]
   ]) {
     const input = new FakeElement({ tag: "textarea", attrs: { placeholder: "Ask Grok" } });
