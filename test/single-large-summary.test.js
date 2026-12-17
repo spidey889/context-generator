@@ -98,6 +98,25 @@ test("a flat 3M transcript makes one pinned free provider request and keeps the 
     summary_confirmed_at: result.summaryConfirmedAt, model: result.summaryModel }, secret), null);
 });
 
+test("the large-summary pause blocks the expanded band without stopping a 2M chat", async t => {
+  configure(t, { LARGE_SUMMARY_ENABLED: "false" });
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    calls.push(new URL(url).hostname);
+    return success();
+  });
+
+  const paused = await post(flatThreeMillion.slice(0, 2_000_001));
+  assert.equal(paused.status, 503);
+  assert.deepEqual(paused.result, { code: "summary_unavailable", error: "Large summary service is unavailable" });
+  assert.deepEqual(calls, []);
+
+  const ordinary = await post(flatThreeMillion.slice(0, 2_000_000));
+  assert.equal(ordinary.status, 200);
+  assert.match(ordinary.result.summary, /staging checklist/);
+  assert.deepEqual(calls, [providerHosts[0]]);
+});
+
 test("new band bounds the exact wrapped provider bytes independently of the incoming bytes", async t => {
   configure(t);
   const count = value => Buffer.byteLength(value, "utf8");
@@ -164,6 +183,32 @@ test("worker wrapped-body estimate bounds the real provider request for every 2-
     }
   }
 });
+
+const endpointContextError = { code: 400, message:
+  "This endpoint's maximum context length is 262144 tokens. However, you requested about 262147 tokens." };
+
+for (const [transport, reply] of [
+  ["HTTP", () => Response.json({ error: endpointContextError }, { status: 400 })],
+  ["stream", () => sse(delta(" \n") + frame({ error: endpointContextError }))]
+]) {
+  test("explicit OpenRouter endpoint context refusal is recognized over " + transport, async t => {
+    configure(t);
+    const calls = [];
+    const log = t.mock.method(console, "error", () => {});
+    t.mock.method(globalThis, "fetch", async url => {
+      calls.push(new URL(url).hostname);
+      return calls.length === 1 ? reply() : capacityRefusal();
+    });
+    const { result } = await post(flatThreeMillion);
+    assert.deepEqual(calls, providerHosts);
+    assert.equal(result.status, 413);
+    assert.equal(result.contextLengthExceeded, true);
+    assert.equal(result.summaryProofV3, undefined);
+    const diagnostics = JSON.stringify(log.mock.calls.map(call => call.arguments));
+    assert.match(diagnostics, /Context length exceeded/);
+    assert.doesNotMatch(diagnostics, /262144|262147/);
+  });
+}
 
 test("all configured routes explicitly refusing context before an answer produces a typed 413", async t => {
   configure(t);
@@ -246,6 +291,7 @@ test("a backup can accept the full transcript after the primary refuses context"
 
 for (const [name, refusal] of [
   ["untyped HTTP 413", () => Response.json({ error: { message: "Request refused" } }, { status: 413 })],
+  ["ambiguous input length", () => Response.json({ error: { message: "Input is too long" } }, { status: 400 })],
   ["rate limit", () => Response.json({ error: { code: 429 } }, { status: 429 })],
   ["authorization", () => Response.json({ error: { code: 403 } }, { status: 403 })],
   ["invalid 200 response", () => new Response("broken JSON", { status: 200 })]
@@ -270,6 +316,7 @@ for (const [name, refusal] of [
 
 for (const [name, ending] of [
   ["a late capacity error", () => delta(answer) + frame({ error: contextError })],
+  ["the endpoint context error after output", () => delta(answer) + frame({ error: endpointContextError })],
   ["a token-limited answer", () => delta(answer, "length") + "data: [DONE]\n\n"],
   ["an interrupted stream", () => delta(answer)]
 ]) {

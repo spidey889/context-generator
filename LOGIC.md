@@ -196,6 +196,7 @@ With both gateways and all three funded routes available, the funded routes get 
 
 [Partition and assemble](extension/large-transfer.js) · [Worker retries](extension/background.js) · [Provider race](api/large-summary.js) · [Receipts](api/large-summary-protocol.js)
 
+- `LARGE_SUMMARY_ENABLED=false` pauses the multipart endpoint and the 2–3M whole-transcript route before either calls a provider. A paused whole-transcript summary offers manual copy instead of starting more requests. Ordinary requests through 2M are unaffected.
 - Keep 500,000-unit parts through 4M. Above 4M target 2,000,000 units per part: four parallel requests at 8M, then one final merge. Preserve surrogate pairs and CRLF and share tails of 8,000 units or less across two parts. Safe boundaries or encoded size can require extra parts.
 - Leave room for metadata and prompts: target at most 2.7 MB of JSON and 3.5 MB after wrapping, below the 3 MB endpoint and 3.8 MB provider request ceilings. These are byte limits, not token counts. Dense inputs can still exhaust a model's context or time budget. Never truncate to fit.
 - Above 4M only, if every attempted route explicitly rejects a part larger than 750k for exceeding model context, drain the first batch and restart once with at most 750k per part. Rebuild the entire signed chain under the original deadlines. The smaller batch must still fit in 16 parts. A second overflow stops for manual copy. First terminal diagnostics per index can describe the initial batch, not the replacement receipts.

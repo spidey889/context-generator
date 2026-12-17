@@ -559,6 +559,7 @@ test("expanded ordinary failures never split on untyped errors, after output, or
   const text = "x".repeat(2000001);
   for (const [kind, respond] of [
     ["ordinary upstream error", () => Response.json({ code: "summary_failed" }, { status: 502 })],
+    ["large-summary pause", () => Response.json({ code: "summary_unavailable" }, { status: 503 })],
     ["bare transport limit", () => new Response("Payload Too Large", { status: 413 })],
     ["mislabelled capacity", () => Response.json({ code: "conversation_too_large" }, { status: 400 })],
     ["authorization", () => Response.json({ code: "client_not_allowed" }, { status: 403 })],
