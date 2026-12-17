@@ -1,6 +1,5 @@
 // Runs the Firefox-specific unit tests selected by the stable "Firefox: "
-// test-name prefix. Fails if the number of selected tests drifts, so a renamed
-// or newly added Firefox test cannot silently stop running in CI.
+// test-name prefix. Require actual passes, not skips, TODOs or file placeholders.
 const { spawnSync } = require("node:child_process");
 const path = require("node:path");
 
@@ -17,9 +16,11 @@ const PREFIX = "Firefox: ";
 const EXPECTED_TESTS = 10;
 const NAME_PATTERN = `^${PREFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`;
 
-function findSelectedCount(output) {
-  const counts = [...output.matchAll(/^# tests (\d+)$/gm)].map(match => Number(match[1]));
-  return counts.length ? counts[counts.length - 1] : 0;
+function allFirefoxChecksPassed(output, expected = EXPECTED_TESTS) {
+  const lines = output.split(/\r?\n/);
+  // Node reports a passing file placeholder if none of its tests match.
+  const named = lines.filter(line => /^ok \d+ - (.*)$/.exec(line)?.[1].startsWith(PREFIX)).length;
+  return named === expected && lines.includes(`# tests ${expected}`) && lines.includes(`# pass ${expected}`);
 }
 
 if (require.main === module) {
@@ -34,12 +35,10 @@ if (require.main === module) {
     process.exit(1);
   }
   if (result.status !== 0) process.exit(result.status ?? 1);
-  const selected = findSelectedCount(result.stdout || "");
-  if (selected !== EXPECTED_TESTS) {
-    console.error(`Expected ${EXPECTED_TESTS} "${PREFIX}" tests, but selected ${selected}. ` +
-      "Update EXPECTED_TESTS or fix the test names.");
+  if (!allFirefoxChecksPassed(result.stdout || "")) {
+    console.error(`Expected exactly ${EXPECTED_TESTS} "${PREFIX}" tests to run and pass. See TAP results above.`);
     process.exit(1);
   }
 }
 
-module.exports = { TEST_FILES, PREFIX, EXPECTED_TESTS, NAME_PATTERN, findSelectedCount };
+module.exports = { TEST_FILES, PREFIX, EXPECTED_TESTS, NAME_PATTERN, allFirefoxChecksPassed };
