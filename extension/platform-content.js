@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-source-check-timeout-v255";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-escape-after-paste-v256";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1750,7 +1750,11 @@
     // Capture before native composer handlers. Our own synthetic Escape used
     // to close attachment panels must never cancel a user's transfer.
     if (event.key !== "Escape" || !event.isTrusted) return;
-    const ids = new Set(activePasteGuards.keys());
+    const ids = new Set();
+    for (const [id, guard] of activePasteGuards) {
+      // A verified draft is still monitored, but no longer owns Escape.
+      if (guard !== pendingPasteRecheck?.guard) ids.add(id);
+    }
     if (activeTransferTrace && !activeTransferTrace.completed) ids.add(activeTransferTrace.id);
     if (destinationWaitingStatus) ids.add(destinationWaitingStatus.transferId);
     if (!ids.size) return;

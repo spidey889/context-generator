@@ -4,6 +4,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 const { clockTest } = require("./helpers/clock");
+const { loadBackgroundForTransferTest } = require("./helpers/background-transfer");
 
 const source = fs.readFileSync(path.join(__dirname, "..", "extension", "user-notices.js"), "utf8") + "\n"
   + fs.readFileSync(path.join(__dirname, "..", "extension", "summary-request-limits.js"), "utf8") + "\n"
@@ -11,9 +12,6 @@ const source = fs.readFileSync(path.join(__dirname, "..", "extension", "user-not
   + fs.readFileSync(path.join(__dirname, "..", "extension", "background.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "extension", "manifest.json"), "utf8"));
 const compiledBackground = new vm.Script(source, { filename: "extension/background.js" });
-const compiledTransferBackground = new vm.Script(`${source}\n;globalThis.__backgroundTestHooks = { getPlatformFromUrl, sendMessageWhenReady };`, {
-  filename: "extension/background.js"
-});
 
 function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], injectionError = false, cssCalls = [], cssError = false, onMessage = () => {}, clock = Date, progressMessages = [], importScripts, consent = null } = {}) {
   let messageListener = null;
@@ -152,192 +150,6 @@ test("Firefox: summaries still work after declining diagnostics and omit even a 
   assert.doesNotMatch(JSON.stringify(requests), /private-install|private-attempt/);
 });
 
-function loadBackgroundForTransferTest({
-  preparedTab,
-  sourceTab,
-  updateError = false,
-  tabUpdateImpl,
-  windowUpdateImpl,
-  tabGetImpl,
-  sendMessageImpl,
-  createTabImpl,
-  executeScriptImpl,
-  badgeImpl,
-  setUninstallURL = async () => {},
-  firstCreatedTabId = 100,
-  useRealTimers = false,
-  noticeStorage = null,
-  cryptoImpl = null,
-  remoteConfig = null,
-  remoteRefresh = null
-} = {}) {
-  let messageListener = null;
-  let toolbarClickListener = null;
-  let tabRemovedListener, tabUpdatedListener;
-  const lifecycle = {};
-  const closedTabs = new Set();
-  let nextCreatedTabId = firstCreatedTabId;
-  const operations = {
-    cancellationOrder: [],
-    created: [],
-    gotten: [],
-    sent: [],
-    updated: [],
-    injected: [],
-    fetched: [],
-    removed: [],
-    errors: [],
-    titles: [],
-    badges: []
-  };
-  const event = { addListener: () => {} };
-  const fastSetTimeout = (callback, _delay, ...args) => setTimeout(callback, 0, ...args);
-  const sandbox = {
-    AbortController,
-    Date,
-    TextEncoder,
-    ...(remoteConfig ? { CapRemoteControls: {
-      ...require("../extension/remote-controls"),
-      create: () => ({ refresh: remoteRefresh || (async () => remoteConfig), current: () => remoteConfig })
-    } } : {}),
-    crypto: cryptoImpl || require("node:crypto").webcrypto,
-    URL,
-    clearTimeout,
-    console: { debug() {}, error(...args) { operations.errors.push(args); }, log() {}, warn() {} },
-    fetch: async (...args) => { operations.fetched.push(args); throw new Error("fetch is not expected in transfer tests"); },
-    performance: { now: () => Date.now() },
-    setTimeout: useRealTimers ? setTimeout : fastSetTimeout,
-    chrome: {
-      action: {
-        onClicked: { addListener: listener => { toolbarClickListener = listener; } },
-        setBadgeBackgroundColor: async () => badgeImpl?.(),
-        setBadgeText: async options => { operations.badges.push(options.text); },
-        setTitle: async options => { operations.titles.push(options); }
-      },
-      alarms: {
-        clear: async () => true,
-        create: () => {},
-        onAlarm: event
-      },
-      runtime: {
-        id: "cap-context-test",
-        setUninstallURL,
-        onInstalled: { addListener: listener => { lifecycle.installed = listener; } },
-        onStartup: { addListener: listener => { lifecycle.startup = listener; } },
-        onMessage: {
-          addListener(listener) {
-            messageListener = listener;
-          }
-        }
-      },
-      scripting: { executeScript: async options => { operations.injected.push(options); return executeScriptImpl?.(options); } },
-      storage: {
-        local: {
-          get: async () => noticeStorage || ({}),
-          set: async values => { if (noticeStorage) Object.assign(noticeStorage, values); }
-        },
-        onChanged: event
-      },
-      tabs: {
-        onRemoved: { addListener: listener => { tabRemovedListener = listener; } },
-        onUpdated: { addListener: listener => { tabUpdatedListener = listener; } },
-        create: async (options) => {
-          const tab = { id: nextCreatedTabId++, url: options.url, windowId: options.windowId ?? 1, status: "complete" };
-          operations.created.push({ options, tab });
-          return createTabImpl ? createTabImpl(tab) : tab;
-        },
-        remove: async tabId => { operations.cancellationOrder.push("remove"); operations.removed.push(tabId); closedTabs.add(tabId); },
-        get: async (tabId) => {
-          operations.gotten.push(tabId);
-          const override = tabGetImpl?.(tabId);
-          if (override !== undefined) return override;
-          if (closedTabs.has(tabId)) throw new Error(`No tab with id: ${tabId}`);
-          if (sourceTab?.id === tabId) return sourceTab;
-          if (preparedTab?.id === tabId) return preparedTab;
-          const created = operations.created.find(entry => entry.tab.id === tabId);
-          if (created) return created.tab;
-          throw new Error(`No tab with id: ${tabId}`);
-        },
-        query: async () => [],
-        sendMessage: async (tabId, message, options) => {
-          if (message.type === "CANCEL_TRANSFER") operations.cancellationOrder.push("notify");
-          operations.sent.push({ tabId, message });
-          return sendMessageImpl ? sendMessageImpl(tabId, message, options) : { ok: true };
-        },
-        update: async (tabId, options) => {
-          operations.updated.push({ tabId, options });
-          if (updateError) throw new Error("No tab with id");
-          return tabUpdateImpl ? tabUpdateImpl(tabId, options) : { id: tabId, windowId: 1 };
-        }
-      },
-      windows: { update: async (...args) => windowUpdateImpl ? windowUpdateImpl(...args) : ({}) }
-    }
-  };
-
-  vm.createContext(sandbox);
-  compiledTransferBackground.runInContext(sandbox);
-  assert.ok(messageListener, "background transfer listener was registered");
-  assert.ok(toolbarClickListener, "toolbar listener was registered");
-
-  return {
-    operations,
-    lifecycle,
-    message(message, sender) { let reply; messageListener(message, sender, value => { reply = value; }); return reply; },
-    request(message, sender) { return new Promise(resolve => messageListener(message, sender, resolve)); },
-    clickToolbar: toolbarClickListener,
-    cancel(tabId, sender = {}, options = {}) {
-      return new Promise(resolve => messageListener({ type: "CANCEL_TRANSFER", transferId: "transfer-test", ...options },
-        { id: "cap-context-test", frameId: 0, tab: { id: tabId }, ...sender }, resolve));
-    },
-    getPlatformFromUrl: sandbox.__backgroundTestHooks.getPlatformFromUrl,
-    sendMessageWhenReady: sandbox.__backgroundTestHooks.sendMessageWhenReady,
-    closeTab(tabId, notify = true) { closedTabs.add(tabId); return notify ? tabRemovedListener(tabId) : undefined; },
-    reloadTab(tabId) { return tabUpdatedListener(tabId, { status: "loading" }); },
-    prepare(destination, senderTab = null, deadlineAt = null, transferId = "transfer-test") {
-      return new Promise(resolve => messageListener(
-        { type: "PREPARE_DESTINATION", destination, deadlineAt, transferId },
-        { tab: senderTab }, resolve
-      ));
-    },
-    sendTransfer(destination, preparedTabId = null, deferFinalActivation = false, deadlineAt = null, senderTab = null, transferId = "transfer-test", localDirect = false) {
-      return new Promise((resolve, reject) => {
-        const keepsChannelOpen = messageListener(
-          {
-            type: "TRANSFER_TO_DESTINATION",
-            destination,
-            text: "CONTEXT CARRY — READY TO PASTE\nUseful transfer context",
-            preparedTabId,
-            transferId,
-            deferFinalActivation,
-            localDirect,
-            deadlineAt
-          },
-          { tab: senderTab },
-          resolve
-        );
-        if (keepsChannelOpen !== true) reject(new Error("transfer listener did not keep the response channel open"));
-      });
-    },
-    revealDestination(destination, tabId, senderTab, deadlineAt = Date.now() + 10000) {
-      return new Promise(resolve => messageListener({ type: "REVEAL_DESTINATION_PROGRESS",
-        destination, tabId, transferId: "transfer-test", deadlineAt }, { tab: senderTab }, resolve));
-    },
-    endProgress(tabId, senderTab) {
-      return new Promise(resolve => messageListener({ type: "END_DESTINATION_PROGRESS",
-        tabId, transferId: "transfer-test" }, { tab: senderTab }, resolve));
-    },
-    activateDestination(destination, tabId, deadlineAt = null, senderTab = null) {
-      return new Promise((resolve, reject) => {
-        const keepsChannelOpen = messageListener(
-          { type: "ACTIVATE_DESTINATION_TAB", destination, tabId, deadlineAt, transferId: "transfer-test" },
-          { tab: senderTab },
-          resolve
-        );
-        if (keepsChannelOpen !== true) reject(new Error("activation listener did not keep the response channel open"));
-      });
-    }
-  };
-}
 
 test("only the settled destination keeps its backup when the source tab closes or reloads", async () => {
   for (const action of ["closeTab", "reloadTab"]) {
