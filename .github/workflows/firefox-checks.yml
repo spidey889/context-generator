@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   pull_request:
     branches: [master]
-    paths:
+    paths: &firefox_paths
       - ".github/workflows/firefox-checks.yml"
       - "extension/**"
       - "package.json"
@@ -27,6 +27,9 @@ on:
       - "test/platform-content.test.js"
       - "test/request-security.test.js"
       - "test/telemetry-delivery.test.js"
+  push:
+    branches: [master]
+    paths: *firefox_paths
 
 permissions:
   contents: read
