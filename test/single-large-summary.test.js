@@ -98,6 +98,25 @@ test("a flat 3M transcript makes one pinned free provider request and keeps the 
     summary_confirmed_at: result.summaryConfirmedAt, model: result.summaryModel }, secret), null);
 });
 
+test("the large-summary pause blocks the expanded band without stopping a 2M chat", async t => {
+  configure(t, { LARGE_SUMMARY_ENABLED: "false" });
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    calls.push(new URL(url).hostname);
+    return success();
+  });
+
+  const paused = await post(flatThreeMillion.slice(0, 2_000_001));
+  assert.equal(paused.status, 503);
+  assert.deepEqual(paused.result, { code: "summary_unavailable", error: "Large summary service is unavailable" });
+  assert.deepEqual(calls, []);
+
+  const ordinary = await post(flatThreeMillion.slice(0, 2_000_000));
+  assert.equal(ordinary.status, 200);
+  assert.match(ordinary.result.summary, /staging checklist/);
+  assert.deepEqual(calls, [providerHosts[0]]);
+});
+
 test("new band bounds the exact wrapped provider bytes independently of the incoming bytes", async t => {
   configure(t);
   const count = value => Buffer.byteLength(value, "utf8");
