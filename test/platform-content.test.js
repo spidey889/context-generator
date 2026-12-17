@@ -2410,6 +2410,80 @@ test("expired destination paste leaves the existing draft untouched", async () =
   assert.equal(editor.value, "My unsent draft");
 });
 
+for (const [platform, hostname, pathname, user, assistant] of [
+  ["chatgpt", "chatgpt.com", "/", { attrs: { "data-message-author-role": "user" } }, { attrs: { "data-message-author-role": "assistant" } }],
+  ["claude", "claude.ai", "/new", { attrs: { "data-testid": "user-message" } }, { attrs: { class: "font-claude-response" } }],
+  ["gemini", "gemini.google.com", "/app", { tag: "user-query" }, { tag: "model-response" }],
+  ["grok", "grok.com", "/", { attrs: { "data-testid": "user-message" } }, { attrs: { "data-testid": "assistant-message" } }],
+  ["deepseek", "chat.deepseek.com", "/a/chat", { attrs: { "data-role": "user" } }, { attrs: { "data-role": "assistant" } }]
+]) {
+  clockTest(`${platform}: a one- or two-character authored turn blocks destination paste`, async () => {
+    for (const [shape, text] of [[user, "Y"], [assistant, "OK"]]) {
+      const turn = new FakeElement({ ...shape, text });
+      const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+      const hooks = loadPlatformContent([turn, editor], hostname, { pathname });
+      hooks.document.createElement = () => new FakeElement();
+      const carry = "Exact complete carry";
+      const modal = new FakeElement();
+      const copyText = new FakeElement({ tag: "textarea" });
+      hooks.registerElementId("context-generator-fallback-modal", modal);
+      hooks.registerElementId("context-generator-fallback-text", copyText);
+      const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0](
+        { type: "PASTE_CONTEXT", destination: platform, text: carry, deadlineAt: Date.now() + 10000 }, {}, resolve));
+      assert.equal(reply.ok, false, text);
+      assert.equal(reply.code, "destination_has_history", text);
+      assert.equal(reply.diagnostics.error_code, "destination_not_new_chat", text);
+      assert.equal(modal.style.display, "flex", text);
+      assert.equal(modal.contextGeneratorDestinationCopy, true, text);
+      assert.equal(copyText.value, carry, text);
+      assert.equal(editor.clicks, 0, text);
+      assert.equal(editor.value, "", text);
+      // The extra protection is for destinations; the source admission heuristic is unchanged.
+      assert.equal(hooks.getDetectedConversationMessageCount(), 0, text);
+    }
+  });
+
+  clockTest(`${platform}: short non-chat UI still permits an exact unsent paste and preserves a draft`, async () => {
+    const carry = "Exact complete carry";
+    const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+    const ambiguous = new FakeElement({ text: "OK", attrs: { class: "assistant-message-helper" } });
+    const generic = new FakeElement({ text: "AI", attrs: { "data-testid": "assistant-message-action" } });
+    const button = new FakeElement({ tag: "button", text: "OK" });
+    const buttonLabel = new FakeElement({ ...assistant, text: "OK" });
+    button.appendChild(buttonLabel);
+    const suggestion = new FakeElement({ attrs: { "data-testid": "starter-suggestion" } });
+    const suggestionText = new FakeElement({ ...user, text: "Y" });
+    suggestion.appendChild(suggestionText);
+    const whitespace = new FakeElement({ ...user, text: " \u200b " });
+    const send = new FakeElement({ tag: "button", text: "Send", attrs: { "data-testid": "send-button" } });
+    const elements = [ambiguous, generic, button, buttonLabel, suggestion, suggestionText, whitespace, editor, send];
+    if (platform === "gemini") {
+      const banner = new FakeElement({ tag: "zero-state-banners" });
+      const bannerText = new FakeElement({ ...assistant, text: "OK" });
+      banner.appendChild(bannerText);
+      elements.push(banner, bannerText);
+    }
+    const writes = [];
+    editor.onValueSet = text => writes.push(text);
+    const hooks = loadPlatformContent(elements, hostname, { pathname });
+    await hooks.pasteIntoPlatform(carry, platform);
+    assert.deepEqual(writes, [carry]);
+    assert.equal(editor.value, carry);
+    assert.equal(send.clicks, 0);
+
+    editor.value = "This is the user's unsent draft";
+    writes.length = 0;
+    hooks.registerElementId("context-generator-fallback-modal", new FakeElement());
+    await assert.rejects(
+      hooks.pasteIntoPlatform(carry, platform),
+      error => error.diagnostics.error_code === "editor_has_draft"
+    );
+    assert.deepEqual(writes, []);
+    assert.equal(editor.value, "This is the user's unsent draft");
+    assert.equal(send.clicks, 0);
+  });
+}
+
 clockTest("destination ownership rejects saved chats and navigation during focus", async () => {
   for (const [hostname, destination, otherPath] of [
     ["claude.ai", "claude", "/chat/other"], ["chatgpt.com", "chatgpt", "/c/other"],
@@ -3676,6 +3750,25 @@ clockTest("destination status reports failure without overwriting a restored dra
   assert.match(hooks.document.getElementById("context-generator-destination-status").textContent, /Couldn’t add context/);
   hooks.teardownContextGeneratorInstance();
   assert.equal(hooks.document.getElementById("context-generator-destination-status"), null);
+});
+
+clockTest("if the destination copy dialog cannot mount, confirmed history still prevents a retry", async () => {
+  const turn = new FakeElement({ text: "OK", attrs: { "data-message-author-role": "user" } });
+  const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+  const hooks = loadPlatformContent([turn, input]);
+  // Only permit construction of the status cue, not the copy dialog itself.
+  hooks.document.createElement = () => {
+    if (hooks.document.documentElement.children.length) throw new Error("Copy dialog could not mount");
+    return new FakeElement();
+  };
+  hooks.document.getElementById = id => hooks.document.documentElement.children.find(node => node.id === id) || null;
+  const result = await new Promise(resolve => hooks.runtimeMessageListeners[0](
+    { type: "PASTE_CONTEXT", destination: "chatgpt", text: "carry" }, {}, resolve
+  ));
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "destination_has_history");
+  assert.equal(input.value, "");
+  assert.match(hooks.document.getElementById("context-generator-destination-status").textContent, /Return to your original tab to copy/);
 });
 
 test("captured context survives backend errors, empty replies, and a missing worker locally", async () => {

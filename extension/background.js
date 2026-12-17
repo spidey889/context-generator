@@ -1520,7 +1520,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .then((result) => sendResponse({ ok: true, timing: result?.timing || null, marks: result?.marks || [], diagnostics: result?.diagnostics || null }))
       .catch((error) => {
         const draftPresent = [error?.code, error?.diagnosticCode, error?.diagnostics?.error_code].includes("editor_has_draft");
-        if (error.code !== "user_cancelled" && !draftPresent && !isSignInRecovery(error.diagnostics)) {
+        if (!["user_cancelled", "destination_has_history"].includes(error.code) && !draftPresent && !isSignInRecovery(error.diagnostics)) {
           console.error("[Context Generator Relay]", error);
           setBadge("ERR", "#b42318", 5000);
         }
@@ -2507,14 +2507,14 @@ async function transferToDestinationObserved(
     });
   }
 
-  // A draft is intentional user state. Report the first rejection directly so
-  // the source can offer its copy dialog without opening a second destination.
+  // A draft or authored history is intentional user state. Keep the existing
+  // destination copy dialog rather than retrying in a fresh tab.
   const pasteErrorCode = pasteResult?.diagnostics?.error_code || globalThis.CapTransferDiagnostics?.errorCode(pasteResult);
   if (pasteResult?.code === "feature_disabled") throw remoteDisabledError("automaticPaste");
   if (!pasteResult?.ok && isSignInRecovery(pasteResult?.diagnostics)) {
     throw await createSignInRecoveryError(destinationTabId, destinationId, trimmedText, transferId, trace);
   }
-  if (!pasteResult?.ok && pasteErrorCode !== "editor_has_draft" && !isSignInRecovery(pasteResult?.diagnostics)) {
+  if (!pasteResult?.ok && pasteErrorCode !== "editor_has_draft" && pasteResult?.code !== "destination_has_history") {
     if (pasteResult?.code === "user_cancelled") throw createTransferCancelledError();
     await checkTransferSource(operation);
     checkTransferDeadline(deadlineAt);
@@ -2573,11 +2573,12 @@ async function transferToDestinationObserved(
       throw await createSignInRecoveryError(destinationTabId, destinationId, trimmedText, transferId, trace);
     }
     const error = new Error(pasteResult?.error || `Could not paste into ${destination.name}.`);
-    error.code = "paste_failed";
+    const destinationHasHistory = pasteResult?.code === "destination_has_history";
+    error.code = destinationHasHistory ? pasteResult.code : "paste_failed";
     error.diagnosticCode = pasteResult?.diagnostics?.error_code || globalThis.CapTransferDiagnostics?.errorCode(pasteResult) || "unknown_error";
     // Offer manual copy only after automatic recovery is exhausted. Never put
     // a failure box in the first tab while a fresh-tab retry may still succeed.
-    if (!["editor_has_draft", "conversation_changed", "transfer_timeout", "user_cancelled"].includes(error.diagnosticCode)) {
+    if (!destinationHasHistory && !["editor_has_draft", "conversation_changed", "transfer_timeout", "user_cancelled"].includes(error.diagnosticCode)) {
       chrome.tabs.sendMessage(destinationTabId, { type: "SHOW_PASTE_RECOVERY", destination: destinationId,
         text: trimmedText, transferId, deadlineAt }).catch(() => {});
     }

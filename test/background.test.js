@@ -1584,6 +1584,35 @@ clockTest("the first destination draft rejection returns immediately without ope
   }
 });
 
+clockTest("only confirmed submitted history skips the replacement paste on all five platforms", async () => {
+  for (const [destination, url] of [
+    ["chatgpt", "https://chatgpt.com/"], ["claude", "https://claude.ai/new"],
+    ["gemini", "https://gemini.google.com/app"], ["grok", "https://grok.com/"],
+    ["deepseek", "https://chat.deepseek.com/a/chat"]
+  ]) {
+    for (const confirmed of [true, false]) {
+      const harness = loadBackgroundForTransferTest({ preparedTab: { id: 41, url },
+        sendMessageImpl: (tabId, message) => message.type !== "PASTE_CONTEXT" || tabId !== 41
+          ? { ok: true }
+          : { ok: false, code: confirmed ? "destination_has_history" : null,
+            diagnostics: { version: 1, error_code: "destination_not_new_chat" } } });
+      const result = await harness.sendTransfer(destination, 41);
+      assert.equal(result.ok, !confirmed, destination);
+      assert.deepEqual(harness.operations.sent.filter(x => x.message.type === "PASTE_CONTEXT").map(x => x.tabId),
+        confirmed ? [41] : [41, 100], destination);
+      assert.equal(harness.operations.created.length, confirmed ? 0 : 1, destination);
+      assert.equal(harness.operations.sent.filter(x => x.message.type === "SHOW_PASTE_RECOVERY").length, 0,
+        "A confirmed history rejection already owns the destination copy dialog.");
+      if (confirmed) {
+        assert.equal(result.code, "destination_has_history");
+        assert.equal(result.diagnostics.error_code, "destination_not_new_chat");
+        assert.equal(harness.operations.errors.length, 0);
+        assert.ok(!harness.operations.badges.includes("ERR"));
+      }
+    }
+  }
+});
+
 clockTest("fresh recovery retains the first editor failure alongside the final destination observations", async () => {
   for (const outcome of ["success", "not_retained", "missing_editor"]) {
     const finalOk = outcome === "success";
