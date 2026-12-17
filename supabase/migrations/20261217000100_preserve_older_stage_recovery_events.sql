@@ -9,14 +9,16 @@ declare
   rpc regprocedure;
   original text;
   updated text;
-  anchor constant text := $anchor$      else transfers.diagnostics end,
-    character_count = case$anchor$;
-  recovery_branch constant text := $recovery$      when excluded.diagnostics ? 'recovery_events' and
+-- Dollar-quoted snippets inherit the checkout's line endings. Normalize them
+-- to match the CR-stripped function definition on Windows and Linux.
+  anchor constant text := replace($anchor$      else transfers.diagnostics end,
+    character_count = case$anchor$, chr(13), '');
+  recovery_branch constant text := replace($recovery$      when excluded.diagnostics ? 'recovery_events' and
         public.merge_transfer_recovery_events(transfers.diagnostics->'recovery_events',excluded.diagnostics->'recovery_events')
           is distinct from coalesce(transfers.diagnostics->'recovery_events','[]'::jsonb)
         then coalesce(transfers.diagnostics,'{"version":1}'::jsonb) || jsonb_build_object('recovery_events',
           public.merge_transfer_recovery_events(transfers.diagnostics->'recovery_events',excluded.diagnostics->'recovery_events'))
-$recovery$;
+$recovery$, chr(13), '');
 begin
   select oid::regprocedure into strict rpc from pg_proc
     where pronamespace='public'::regnamespace and proname='record_transfer_event';
