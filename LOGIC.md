@@ -343,7 +343,7 @@ Run from the repository root. For the first six rows, pass the listed files to `
 | Reports and receipts | [delivery](test/telemetry-delivery.test.js) · [verification](test/verified-telemetry.test.js) · [Latest Run](test/analysis.test.js) |
 | Browser integration | `npm run test:extension-smoke` uses isolated Brave fixtures. If Brave exits or fails to publish its port within 15 seconds, the launcher waits for shutdown and retries once in a fresh profile. The fixture deadline stays fixed and test actions never replay on startup retry. For local paste in PowerShell run `$env:CAP_CONTEXT_LOCAL_TRANSFER_SMOKE='1'; node scripts/run-big-file-note-smoke.js` in a fresh shell. |
 | Database contracts | `npm run test:db` replays local SQL. Check deployed permissions and migration state separately. |
-| Release | `npm run gate` for offline coverage. `npm run eval` calls production and uses provider quota. |
+| Release | `npm run gate` for offline coverage. Before packaging the extension, run `npm run release:check-content-script -- <previous-shipped-commit-or-tag>` against the last version actually published for that browser. It checks the candidate working tree, not just the latest commit, so a changed content script cannot reuse the old tab's load ID. Ordinary pull requests do not run this release check. `npm run eval` calls production and uses provider quota. |
 
 ### Reproduce the failure at the right layer
 
