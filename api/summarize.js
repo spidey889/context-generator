@@ -654,7 +654,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
           requestContext: { ...context, requestDeadline: startedAt + requestBudgetMs,
             inputChars: conversation.length, routeIndex: index + 1,
             ...(largeInput ? { maxAttempts: 1, firstAnswerTimeoutMs: PROVIDER_ATTEMPT_TIMEOUT_MS } : {}),
-            ...(singleLarge ? { rejectResult: candidate => /^(?:length|max_tokens|max_output_tokens)$/i.test(candidate.finishReason)
+            ...(singleLarge ? { allowEndpointContextError: provider.id === "openrouter", rejectResult: candidate => /^(?:length|max_tokens|max_output_tokens)$/i.test(candidate.finishReason)
               ? "large_token_limit" : null } : {}),
             ...(provider.id === "tokenharbor" ? { keySlot: typeof tokenharborBackupApiKey === "string"
               && apiKey === tokenharborBackupApiKey.trim() && apiKey !== tokenharborApiKey?.trim() ? "backup" : "primary" } : {}) }
@@ -871,7 +871,7 @@ async function createSummaryWithProvider({ provider, apiKey, profile, model, ini
     const reportedStatus = Number(embeddedError.code);
     throw Object.assign(createProviderError(provider, `${provider.label} generation failed`, 502,
       Number.isInteger(reportedStatus) && reportedStatus >= 100 && reportedStatus <= 599 ? reportedStatus : null, "provider_generation_failed"),
-    initialResponse.errorDiagnostics, safeProviderError(embeddedError));
+    initialResponse.errorDiagnostics, safeProviderError(embeddedError, requestContext.allowEndpointContextError));
   }
   const finishReason = getProviderFinishReason(provider, data);
   const initialUsage = normalizeProviderUsage(provider, data);
@@ -979,6 +979,7 @@ function requestProviderSummary(provider, apiKey, messages, profile, model, opti
     onProviderFailure: options.onProviderFailure,
     inputChars: options.inputChars,
     routeIndex: options.routeIndex,
+    allowEndpointContextError: options.allowEndpointContextError,
     keySlot: options.keySlot,
     requestBytes: Buffer.byteLength(serializedBody, "utf8"),
     maxOutputTokens: body.max_tokens ?? body.generationConfig.maxOutputTokens,
@@ -1338,7 +1339,7 @@ async function fetchWithRetry(url, options, requestBudgetMs, context = {}) {
       const usage = normalizeProviderUsage({ id: context.provider }, payload);
       const finishReason = getProviderFinishReason({ id: context.provider }, payload || {});
       if (payload) {
-        Object.assign(observed, safeProviderError(embeddedProviderError(payload, context.provider)));
+        Object.assign(observed, safeProviderError(embeddedProviderError(payload, context.provider), context.allowEndpointContextError));
         observed.answer_chars ??= getProviderSummaryText({ id: context.provider }, payload).length;
         const reasoning = payload.choices?.[0]?.message?.reasoning_content ?? payload.choices?.[0]?.message?.reasoning;
         if (typeof reasoning === "string") observed.reasoning_chars ??= reasoning.length;
@@ -1427,7 +1428,8 @@ async function fetchWithRetry(url, options, requestBudgetMs, context = {}) {
         }
       } else {
         observed.phase = "http_error";
-        Object.assign(observed, await readSafeProviderError(response, Math.max(0, Math.min(150, attemptDeadline - Date.now()))));
+        Object.assign(observed, await readSafeProviderError(response,
+          Math.max(0, Math.min(150, attemptDeadline - Date.now())), context.allowEndpointContextError));
       }
       checkAttemptDeadline();
       const embedded = embeddedProviderError(payload, context.provider);
