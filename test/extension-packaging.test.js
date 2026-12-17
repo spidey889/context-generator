@@ -80,6 +80,10 @@ test("the shipped Chrome manifest wires capture and the Orb on every supported c
     "chat.deepseek.com": networkCapture
   };
   const allowedMatches = new Set(Object.keys(captureByHost).map(host => `https://${host}/*`));
+  assert.deepEqual([...manifest.host_permissions].sort(), [
+    ...allowedMatches,
+    "https://context-generator-five.vercel.app/*"
+  ].sort(), "Only the supported chat sites and summary backend may get host permissions");
   const chatScripts = manifest.content_scripts.filter(({ js }) => js.length !== 1 || js[0] !== "analysis-bridge.js");
   for (const { matches, js, exclude_matches, include_globs, exclude_globs } of chatScripts) {
     // Require exact HTTPS hosts. Wildcards and lookalike hosts must not silently
@@ -93,7 +97,6 @@ test("the shipped Chrome manifest wires capture and the Orb on every supported c
 
   for (const [host, [mainScripts, captureScript]] of Object.entries(captureByHost)) {
     const match = `https://${host}/*`;
-    assert.ok(manifest.host_permissions.includes(match), `${host} needs its host permission`);
     const scripts = chatScripts.filter(entry => entry.matches.includes(match))
       .map(({ js, world = "ISOLATED", run_at }) => ({ js, world, run_at }));
     assert.deepEqual(scripts, [
