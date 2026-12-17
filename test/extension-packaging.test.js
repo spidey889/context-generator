@@ -43,3 +43,41 @@ test("Chromium loads only its worker; Firefox packaging preserves identity and c
   }
   assert.equal(fs.readFileSync(path.join(source, "manifest.json"), "utf8"), original);
 });
+
+test("the shipped Chrome manifest wires capture and the Orb on every supported chat host", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "../extension/manifest.json"), "utf8"));
+  const networkCapture = [
+    ["network-json-data.js", "network-fetch-main.js"],
+    "network-json-capture.js"
+  ];
+  const captureByHost = {
+    "claude.ai": [["claude-fetch-main.js"], "claude-json-capture.js"],
+    "chatgpt.com": [["chatgpt-fetch-main.js"], "chatgpt-json-capture.js"],
+    "gemini.google.com": networkCapture,
+    "grok.com": networkCapture,
+    "chat.deepseek.com": networkCapture
+  };
+  const allowedMatches = new Set(Object.keys(captureByHost).map(host => `https://${host}/*`));
+  const chatScripts = manifest.content_scripts.filter(({ js }) => js.length !== 1 || js[0] !== "analysis-bridge.js");
+  for (const { matches, js, exclude_matches, include_globs, exclude_globs } of chatScripts) {
+    // Require exact HTTPS hosts. Wildcards and lookalike hosts must not silently
+    // expand coverage; filter rules must not narrow it to only some chat URLs.
+    for (const match of matches) {
+      assert.ok(allowedMatches.has(match), `Unexpected chat content-script match: ${match}`);
+    }
+    assert.ok(![exclude_matches, include_globs, exclude_globs].some(patterns => patterns?.length),
+      `Unexpected URL filters for ${js.join(", ")}`);
+  }
+
+  for (const [host, [mainScripts, captureScript]] of Object.entries(captureByHost)) {
+    const match = `https://${host}/*`;
+    assert.ok(manifest.host_permissions.includes(match), `${host} needs its host permission`);
+    const scripts = chatScripts.filter(entry => entry.matches.includes(match))
+      .map(({ js, world = "ISOLATED", run_at }) => ({ js, world, run_at }));
+    assert.deepEqual(scripts, [
+      { js: ["json-capture-metrics-main.js", ...mainScripts], world: "MAIN", run_at: "document_start" },
+      { js: ["transfer-diagnostics.js", "json-capture-metrics.js", captureScript], world: "ISOLATED", run_at: "document_start" },
+      { js: ["transfer-diagnostics.js", "remote-controls.js", "platform-content.js"], world: "ISOLATED", run_at: "document_end" }
+    ], `${host} must get capture and the Orb in the correct worlds at the correct time`);
+  }
+});
