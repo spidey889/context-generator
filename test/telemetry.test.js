@@ -6,7 +6,8 @@ const vm = require("node:vm");
 const { pathToFileURL } = require("node:url");
 
 const ROOT = path.join(__dirname, "..");
-const BACKGROUND_SOURCE = fs.readFileSync(path.join(ROOT, "extension", "transfer-diagnostics.js"), "utf8") + "\n"
+const BACKGROUND_SOURCE = fs.readFileSync(path.join(ROOT, "extension", "summary-request-limits.js"), "utf8") + "\n"
+  + fs.readFileSync(path.join(ROOT, "extension", "transfer-diagnostics.js"), "utf8") + "\n"
   + fs.readFileSync(path.join(ROOT, "extension", "background.js"), "utf8");
 // Reuse compiled code only; every worker keeps its own VM and storage.
 const COMPILED_WORKER = new vm.Script(BACKGROUND_SOURCE, { filename: "extension/background.js" });

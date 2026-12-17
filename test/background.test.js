@@ -6,6 +6,7 @@ const vm = require("node:vm");
 const { clockTest } = require("./helpers/clock");
 
 const source = fs.readFileSync(path.join(__dirname, "..", "extension", "user-notices.js"), "utf8") + "\n"
+  + fs.readFileSync(path.join(__dirname, "..", "extension", "summary-request-limits.js"), "utf8") + "\n"
   + fs.readFileSync(path.join(__dirname, "..", "extension", "transfer-diagnostics.js"), "utf8") + "\n"
   + fs.readFileSync(path.join(__dirname, "..", "extension", "background.js"), "utf8");
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "extension", "manifest.json"), "utf8"));
@@ -489,7 +490,7 @@ test("worker sends up to 3M once without trimming the newly eligible input or ch
     ["parts", 1500000], ["parts", 1100000]]);
 });
 
-test("3M single requests retain exact encoded text and serialized JSON byte limits", async () => {
+test("2-3M single requests split before fetch when the wrapped provider body exceeds the shared budget", async () => {
   const bodySizes = [], splitInputs = [];
   let expected;
   const send = loadBackgroundForSummaryTest(async (_url, request) => {
@@ -502,18 +503,24 @@ test("3M single requests retain exact encoded text and serialized JSON byte limi
     splitInputs.push(text.length);
     return { summary: "Multipart summary" };
   });
-  const textAtLimit = "x".repeat(2000000) + "é".repeat(1000000);
-  const escaped = 4400000 - 3000000 - Buffer.byteLength(JSON.stringify({ conversation: "" }));
-  const jsonAtLimit = '"'.repeat(escaped) + "x".repeat(3000000 - escaped);
+  // Exactly at the shared wrapped-body ceiling the worker still sends once.
+  const fits = "x".repeat(2000000) + "é".repeat(891805);
+  // One more two-byte character exceeds it. Raw bytes and the serialized
+  // request still fit the transport gates, so only the wrapped-provider check
+  // can avoid the guaranteed server 413.
+  const over = "x".repeat(2000000) + "é".repeat(891806);
+  // Escaped characters grow twice after wrapping while the raw transcript
+  // stays small, so this must also split before fetch.
+  const escapedOver = '"'.repeat(2000001);
   for (const [text, summary] of [
-    [textAtLimit, "Ordinary summary"], [textAtLimit.slice(0, -1) + "€", "Multipart summary"],
-    [jsonAtLimit, "Ordinary summary"], [jsonAtLimit.slice(0, -1) + '"', "Multipart summary"]
+    [fits, "Ordinary summary"], [over, "Multipart summary"], [escapedOver, "Multipart summary"]
   ]) {
     expected = text;
     assert.equal((await send(text)).summary, summary);
   }
-  assert.deepEqual(bodySizes, [4000000 + Buffer.byteLength(JSON.stringify({ conversation: "" })), 4400000]);
-  assert.deepEqual(splitInputs, [3000000, 3000000], "both one-byte excesses split before fetch");
+  assert.deepEqual(bodySizes, [Buffer.byteLength(JSON.stringify({ conversation: fits }))]);
+  assert.ok(bodySizes[0] < 4400000);
+  assert.deepEqual(splitInputs, [over.length, escapedOver.length]);
 });
 
 function streamedSummaryEvents(...events) {

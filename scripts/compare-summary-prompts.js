@@ -68,13 +68,15 @@ function loadBaseline(ref) {
     fs.rmSync(target, { recursive: true, force: true });
   };
   try {
-    // Newer backend validators import shared extension diagnostics. Older refs
-    // lack that file; avoid archiving the full extension and its large media.
-    const diagnostics = execFileSync("git", ["ls-tree", "--name-only", ref, "--", "extension/transfer-diagnostics.js"],
-      { cwd: root, encoding: "utf8" }).trim();
+    // Newer backend validators and limits import shared extension helpers.
+    // Older refs lack those files; avoid archiving the full extension and its
+    // large media.
+    const shared = execFileSync("git", ["ls-tree", "--name-only", ref, "--",
+      "extension/transfer-diagnostics.js", "extension/summary-request-limits.js"],
+      { cwd: root, encoding: "utf8" }).trim().split(/\r?\n/).filter(Boolean);
     const optional = execFileSync("git", ["ls-tree", "--name-only", ref, "--", "config", "lib"],
       { cwd: root, encoding: "utf8" }).trim().split(/\r?\n/).filter(Boolean);
-    const sources = ["api", "supabase/functions/_shared", ...optional, ...(diagnostics ? [diagnostics] : [])];
+    const sources = ["api", "supabase/functions/_shared", ...optional, ...shared];
     fs.writeFileSync(archive, execFileSync("git", ["archive", "--format=tar", ref, ...sources], { cwd: root }));
     execFileSync("tar", ["-xf", archive, "-C", directory]);
     const backend = require(path.join(directory, "api", "summarize.js")).__test;

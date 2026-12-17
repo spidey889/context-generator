@@ -3,6 +3,7 @@ const { getHeader } = require("./request-validation");
 const protocol = require("./large-summary-protocol");
 const { createProviderFailureLog, createProviderSkipReporter } = require("./provider-failure-log");
 const { schema: providerFailureSchema } = require("../supabase/functions/_shared/provider-failure");
+const { SINGLE_PROVIDER_MAX_BYTES } = require("../extension/summary-request-limits");
 const { createHash } = require("node:crypto");
 const { createSummaryWithProvider, getInitialSummaryMessages, getProviderRequestBody,
   getSummaryProfile, createLongSummaryResponse } = require("./summarize").__test;
@@ -145,7 +146,7 @@ async function handler(req, res) {
   // Part length was checked against the source-specific ceiling in the
   // protocol. Keep the separate merge bound and both wire checks intact.
   if ((!part && conversation.length > 1000000) || Buffer.byteLength(conversation, "utf8") > protocol.MAX_WIRE_BYTES
-    || routes.some(route => providerBodyBytes(conversation, profile, route.provider, route.model) > 3800000))
+    || routes.some(route => providerBodyBytes(conversation, profile, route.provider, route.model) > SINGLE_PROVIDER_MAX_BYTES))
     return res.status(413).json({ code: "request_too_large", error: "Conversation part needs a smaller encoded size" });
   const releaseSlot = acquireRequestSlot({ large: true });
   if (!releaseSlot) return res.status(503).json({ code: "service_busy", error: "Summary service is busy" });

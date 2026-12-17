@@ -29,7 +29,7 @@ const {
   acquireRequestSlot
 } = require("./request-security");
 // Same conservative wrapped-provider budget as the signed multipart endpoint.
-const SINGLE_LARGE_PROVIDER_MAX_BYTES = 3800000;
+const { SINGLE_PROVIDER_MAX_BYTES: SINGLE_LARGE_PROVIDER_MAX_BYTES } = require("../extension/summary-request-limits");
 const PROVIDER_RETRY_INTERVAL_MS = 450;
 const PROVIDER_ATTEMPT_TIMEOUT_MS = 90000;
 const PROVIDER_FIRST_ANSWER_TIMEOUT_MS = 30000;
