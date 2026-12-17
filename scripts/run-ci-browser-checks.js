@@ -6,7 +6,7 @@ const ROOT = path.resolve(__dirname, "..");
 const ARTIFACT_ROOT = path.join(ROOT, ".test-artifacts/browser-smoke");
 const check = (id, name, seconds, env = {}) => ({ id, name, timeoutMs: seconds * 1000, env });
 
-function getBrowserChecks(extended = false) {
+function getBrowserChecks(extended = false, pasteRecovery = false) {
   const regular = [
     // Native key delivery remains serial, as in the original gate.
     { ...check("escape-source", "Escape cancels the source transfer", 120, { CAP_CONTEXT_ESCAPE_SMOKE: "source" }), exclusive: true },
@@ -39,9 +39,13 @@ function getBrowserChecks(extended = false) {
     { ...check("local-transfer", "Local transfer: quick handoff and no backend request", 90, { CAP_CONTEXT_LOCAL_TRANSFER_SMOKE: "1" }), script: "scripts/run-big-file-note-smoke.js", exclusive: true },
     { ...check("handoff-copy", "Handoff copy, cancellation and timeout recovery", 90), script: "scripts/run-handoff-copy-smoke.js" }
   ];
+  if (extended) {
+    regular.push(check("paste-recovery", "Paste deadlines and delayed composer recovery", 120, { CAP_CONTEXT_PASTE_RECOVERY_SMOKE: "1" }));
+  } else if (pasteRecovery) {
+    regular.push(check("paste-recovery", "Replaced composer restores one exact draft without sending", 90, { CAP_CONTEXT_PASTE_RECOVERY_SMOKE: "detached" }));
+  }
   if (!extended) return regular;
   return regular.concat([
-    check("paste-recovery", "Paste deadlines and delayed composer recovery", 120, { CAP_CONTEXT_PASTE_RECOVERY_SMOKE: "1" }),
     check("early-handoff", "Streaming summary reveals the destination early", 120, { CAP_CONTEXT_EARLY_HANDOFF_SMOKE: "stream" }),
     check("chatgpt-paste-budget", "ChatGPT oversized paste recovery and re-upload request", 180, { CAP_CONTEXT_JSON_SMOKE: "chatgpt", CAP_CONTEXT_CHATGPT_FAILURE_SMOKE: "paste-oversize" }),
     check("chatgpt-declared-paste-budget", "ChatGPT declared paste exceeds the file budget", 180, { CAP_CONTEXT_JSON_SMOKE: "chatgpt", CAP_CONTEXT_CHATGPT_FAILURE_SMOKE: "paste-declared-oversize" }),
@@ -163,7 +167,7 @@ async function main() {
   const started = performance.now();
   let results;
   try {
-    results = await runChecks(getBrowserChecks(process.env.CI_EXTENDED_BROWSER_CHECKS === "true"),
+    results = await runChecks(getBrowserChecks(process.env.CI_EXTENDED_BROWSER_CHECKS === "true", process.env.CI_PASTE_RECOVERY === "true"),
       (item, index) => runCheck(item, index, { signal: controller.signal }),
       { signal: controller.signal, onResult: report });
   } finally {

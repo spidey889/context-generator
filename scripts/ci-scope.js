@@ -5,6 +5,15 @@ const { isDeepStrictEqual } = require("node:util");
 const PUBLIC_PAGES = new Set(["privacy.html"]);
 const DOCUMENTS = new Set(["README.md", "LOGIC.md", "CHANGELOG.md", "PRIVACY.md", "LICENSE", "CNAME", ".github/pull_request_template.md"]);
 const SHA = /^[0-9a-f]{40}$/;
+const PASTE_RECOVERY_PATHS = new Set([
+  "extension/platform-content.js", "extension/background.js",
+  "extension/transfer-diagnostics.js", "extension/remote-controls.js",
+  "scripts/run-extension-smoke.js", "scripts/run-ci-browser-checks.js", "scripts/ci-scope.js",
+  ".github/workflows/regression-gate.yml"
+]);
+
+// An unclassified diff must not skip a browser regression.
+const fullScope = (base = "") => ({ mode: "full", base, pasteRecovery: true });
 
 function git(args, cwd) {
   return execFileSync("git", args, { cwd, encoding: "utf8", timeout: 30000, stdio: ["ignore", "pipe", "pipe"] });
@@ -72,12 +81,12 @@ function classifyChanges(changes, readFile) {
 function getScope({ eventName, event, head, ref, cwd = process.cwd() }) {
   // Manual validation stays comprehensive. Missing/forced/unknown history also
   // keeps the full gate rather than guessing that the latest commit is enough.
-  if (!["push", "pull_request"].includes(eventName) || !SHA.test(head) || event?.forced) return { mode: "full", base: "" };
+  if (!["push", "pull_request"].includes(eventName) || !SHA.test(head) || event?.forced) return fullScope();
   try {
     let base = eventName === "pull_request" ? event.pull_request?.base?.sha : event.before;
     if (eventName === "push") {
       const defaultBranch = event.repository?.default_branch;
-      if (!defaultBranch || !SHA.test(base || "") || !ref?.startsWith("refs/heads/")) return { mode: "full", base: "" };
+      if (!defaultBranch || !SHA.test(base || "") || !ref?.startsWith("refs/heads/")) return fullScope();
       if (ref !== `refs/heads/${defaultBranch}`) {
         // Compare every feature-branch push with production. A docs-only push
         // after failed/unmerged code must not give that code a lightweight pass.
@@ -86,7 +95,7 @@ function getScope({ eventName, event, head, ref, cwd = process.cwd() }) {
         base = git(["rev-parse", "FETCH_HEAD"], cwd).trim();
       }
     }
-    if (!SHA.test(base || "") || base === "0".repeat(40)) return { mode: "full", base: "" };
+    if (!SHA.test(base || "") || base === "0".repeat(40)) return fullScope();
     try { git(["cat-file", "-e", `${base}^{commit}`], cwd); }
     catch { git(["fetch", "--no-tags", "--depth=1", "origin", base], cwd); }
     // No rename inference: both the removed and added path must qualify.
@@ -95,19 +104,23 @@ function getScope({ eventName, event, head, ref, cwd = process.cwd() }) {
     const changes = [];
     for (let index = 0; index < records.length - 1; index += 2) {
       const modes = /^:(\d{6}) (\d{6}) [0-9a-f]+ [0-9a-f]+ [A-Z]$/.exec(records[index]);
-      if (!modes || !records[index + 1]) return { mode: "full", base };
+      if (!modes || !records[index + 1]) return fullScope(base);
       changes.push({ path: records[index + 1], oldMode: modes[1], newMode: modes[2] });
     }
-    const mode = classifyChanges(changes, (path, side) => git(["show", `${side === "base" ? base : head}:${path}`], cwd));
-    return { mode, base };
+    const readFile = (path, side) => git(["show", `${side === "base" ? base : head}:${path}`], cwd);
+    const mode = classifyChanges(changes, readFile);
+    const pasteRecovery = mode === "full" && changes.some(change =>
+      PASTE_RECOVERY_PATHS.has(change.path)
+      || (change.path === "extension/manifest.json" && classifyChanges([change], readFile) === "full"));
+    return { mode, base, pasteRecovery };
   } catch {
     console.warn("Could not classify the complete diff; running full checks.");
-    return { mode: "full", base: "" };
+    return fullScope();
   }
 }
 
 if (require.main === module) {
-  let scope = { mode: "full", base: "" };
+  let scope = fullScope();
   try {
     scope = getScope({
       eventName: process.env.GITHUB_EVENT_NAME,
@@ -117,7 +130,7 @@ if (require.main === module) {
     });
   } catch { console.warn("Event metadata unavailable; running full checks."); }
   console.log(`Offline checks: ${scope.mode === "light" ? "lightweight manifest/site/documentation validation" : "full regression suite"}`);
-  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `mode=${scope.mode}\nbase=${scope.base}\n`);
+  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT, `mode=${scope.mode}\nbase=${scope.base}\npaste_recovery=${scope.pasteRecovery}\n`);
 }
 
 module.exports = { classifyChanges, getScope, pageStructure };
