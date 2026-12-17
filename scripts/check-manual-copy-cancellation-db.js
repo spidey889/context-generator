@@ -90,4 +90,45 @@ async function checkManualCopyCancellation(db, sql) {
   return checks;
 }
 
-module.exports = { checkManualCopyCancellation };
+async function checkOlderStageRecovery(db, sql) {
+  const install = "c0de1217-0000-4000-8000-000000000000";
+  const attempt = "c0de1217-0000-4000-8000-000000000981";
+  const copy = { event: "copy_succeeded", surface: "handoff_copy", side: "source", method: "clipboard", stop_confirmed: true, at_ms: 50 };
+  const progress = { version: 1, capture_ms: 33 };
+  const write = (status, stage, reason, diagnostics) => db.query(`
+    select public.record_transfer_event($1::uuid,$2,'2026-12-17T12:00:00Z'::timestamptz,'deepseek','claude',
+      10000,$3,$4,$5,'1.4.44',false,null,null,null,null,$6::jsonb)`,
+    [attempt, install, status, stage, reason, JSON.stringify(diagnostics)]);
+  const saved = async () => (await db.query("select status,last_stage,failure_reason,diagnostics from public.transfers where attempt_id=$1", [attempt])).rows[0];
+  const fingerprint = async () => (await db.query(`select
+    (select md5(jsonb_agg(to_jsonb(t) order by attempt_id)::text) from public.transfers t) transfers,
+    (select md5(jsonb_agg(to_jsonb(u) order by install_id)::text) from public.users u) users,
+    (select jsonb_agg(jsonb_build_array(oid,proowner,proacl,proconfig,prosecdef) order by oid)
+      from pg_proc where pronamespace='public'::regnamespace and proname='record_transfer_event') rpc`)).rows[0];
+
+  async function replay(expectedReason, expectedDiagnostics) {
+    await db.exec("begin; set local role service_role;");
+    try {
+      await write("started", "paste_started", null, progress);
+      const stale = { version: 1, capture_ms: 999, recovery_events: [copy] };
+      await write("started", "summary_completed", null, stale);
+      await write("started", "summary_completed", null, stale);
+      assert.deepEqual(await saved(), { status: "started", last_stage: "paste_started",
+        failure_reason: null, diagnostics: expectedDiagnostics });
+      await write("failed", "paste_started", "user_cancelled", { version: 1, error_code: "user_cancelled" });
+      assert.deepEqual(await saved(), { status: "failed", last_stage: "paste_started",
+        failure_reason: expectedReason, diagnostics: { ...expectedDiagnostics, error_code: "user_cancelled" } });
+    } finally {
+      await db.exec("rollback;");
+    }
+  }
+
+  await replay("user_cancelled", progress);
+  const before = await fingerprint();
+  await db.exec(sql);
+  assert.deepEqual(await fingerprint(), before, "keep existing rows and RPC owner, grants, security and settings unchanged");
+  await replay("user_cancelled_manual_copy", { ...progress, recovery_events: [copy] });
+  return 5;
+}
+
+module.exports = { checkManualCopyCancellation, checkOlderStageRecovery };

@@ -464,6 +464,8 @@ async function main() {
         checks += await require("./check-provider-logging-db.js").checkProviderLogging(db, sql);
       } else if (name.endsWith("_manual_copy_cancellation_reason.sql")) {
         checks += await require("./check-manual-copy-cancellation-db.js").checkManualCopyCancellation(db, sql);
+      } else if (name.endsWith("_preserve_older_stage_recovery_events.sql")) {
+        checks += await require("./check-manual-copy-cancellation-db.js").checkOlderStageRecovery(db, sql);
       } else if (name.endsWith("_request_location_diagnostics.sql")) {
         checks += await require("./check-request-location-db.js").checkRequestLocation(db, sql);
       } else await db.exec(sql);
