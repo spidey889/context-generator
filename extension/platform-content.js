@@ -2011,9 +2011,13 @@
   function recordTransferFailureDiagnostics(trace, error) {
     const contract = globalThis.CapTransferDiagnostics;
     const details = contract?.errorDetails(error, trace?.diagnostics?.last_operation);
-    // Merge the normalized observation so a broad wrapper cannot put a
-    // discarded network label back after recordJsonCaptureFailure.
-    mergeTransferDiagnostics(trace, details ? { version: 1, ...details } : error?.diagnostics);
+    const deliveryEvents = contract?.validate(error?.diagnostics)?.delivery_events;
+    // Keep the worker's validated delivery log in the terminal report. Error
+    // details are scalar-only, and late worker progress may be discarded.
+    // Don't let a broad wrapper restore a discarded capture/network label.
+    mergeTransferDiagnostics(trace, details ? {
+      version: 1, ...details, ...(deliveryEvents?.length ? { delivery_events: deliveryEvents } : {})
+    } : error?.diagnostics);
     const code = isNoConversationError(error) ? "no_conversation"
       : isExtensionContextInvalidated(error) ? "extension_reloaded"
       : details?.error_code || error?.diagnostics?.error_code || contract?.errorCode(error, contract.operationErrorCode(trace?.diagnostics?.last_operation)) || "unknown_error";

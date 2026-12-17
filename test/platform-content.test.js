@@ -3718,8 +3718,10 @@ test("source failure telemetry keeps the precise destination observation and nev
   const hooks = loadPlatformContent([], "chatgpt.com", { runtimeSendMessage: async message => { sent.push(message); return { ok: true }; } });
   const trace = hooks.beginTransferAttempt("claude", "destination tile");
   hooks.markCaptureDone(trace, "User: café 🙂");
+  const firstScriptError = { event: "script_inject", at_ms: 50, code: "client_not_allowed" };
   const error = Object.assign(new Error("PRIVATE editor details"), { code: "paste_failed", diagnostics: {
     version: 1, error_code: "paste_focus_changed", error_origin: "destination", last_operation: "paste_focus",
+    delivery_events: [firstScriptError],
     editor_seen: true, editor_connected: false, paste_populated: true, paste_events: [{ event: "paste_focus", at_ms: 650 }]
   } });
   hooks.recordTransferFailureDiagnostics(trace, error);
@@ -3729,6 +3731,8 @@ test("source failure telemetry keeps the precise destination observation and nev
   const terminal = sent.filter(message => message.type === "RECORD_TRANSFER_TELEMETRY").at(-1).event;
   assert.equal(terminal.diagnostics.error_code, "paste_focus_changed");
   assert.equal(terminal.diagnostics.error_origin, "destination");
+  assert.ok(terminal.diagnostics.delivery_events, "terminal telemetry must not wait for worker progress");
+  assert.deepEqual(JSON.parse(JSON.stringify(terminal.diagnostics.delivery_events)), [firstScriptError]);
   assert.equal(terminal.diagnostics.capture_bytes, Buffer.byteLength("User: café 🙂"));
   assert.equal(terminal.diagnostics.entry_point, "picker");
   assert.equal(terminal.diagnostics.paste_populated, true);
