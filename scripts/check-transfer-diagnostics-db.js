@@ -27,6 +27,13 @@ async function checkTransferDiagnostics(db, sql) {
       : [{ event: "admission", at_ms: 0 }]);
     samples.push({ label: `historical field ${key}`, value: { version: 1, [key]: value }, expected: true });
   }
+  for (const code of ["client_not_allowed", "destination_tab_unavailable", "destination_tab_closed", "extension_reloaded", "unknown_error", "PRIVATE browser URL"]) {
+    samples.push({ label: `delivery injection observation ${code}`, value: { version: 1,
+      error_code: "destination_tab_closed", delivery_events: [
+        { event: "script_inject", at_ms: 80, code },
+        { event: "failure", at_ms: 200, code: "destination_tab_closed" }
+      ] }, expected: !code.startsWith("PRIVATE") });
+  }
   // Real updates are sparse. Keep single-field acceptance so a newly required
   // companion field cannot hide inside a complete-record fixture.
   const malformed = [{}, [], null, { version: 2 }, { version: 1, raw_error: "PRIVATE" },

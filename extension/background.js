@@ -586,8 +586,16 @@ function mergePasteCheckpointEvents(first = [], second = [], key = "paste_events
   const records = new Map();
   for (const entry of [...first, ...second]) records.set(`${entry.event}:${entry.at_ms}:${entry.code || ""}`, entry);
   const ordered = [...records.values()].sort((a, b) => a.at_ms - b.at_ms);
-  return { [key]: ordered.length > 32 ? [...ordered.slice(0, 16), ...ordered.slice(-16)] : ordered,
-    ...(ordered.length > 32 ? { events_truncated: true } : {}) };
+  if (ordered.length <= 32) return { [key]: ordered };
+  const early = ordered.slice(0, 16);
+  const late = ordered.slice(-16);
+  const firstInjectionFailure = key === "delivery_events" && ordered.find(entry => entry.event === "script_inject" && entry.code);
+  if (firstInjectionFailure && !early.includes(firstInjectionFailure) && !late.includes(firstInjectionFailure)) {
+    // Keep the original evidence and newest outcomes if progress and delivery
+    // snapshots overlap enough to push the failure into the middle.
+    early[early.length - 1] = firstInjectionFailure;
+  }
+  return { [key]: [...early, ...late], events_truncated: true };
 }
 
 function mergeRecoveryDiagnostics(first, second) {
@@ -2364,6 +2372,7 @@ async function transferToDestination(destinationId, text, preparedTabId = null, 
   try {
     const result = await transferToDestinationObserved(destinationId, text, preparedTabId, transferId,
       deferFinalActivation, deadlineAt, sourceTab, trace);
+    saveFirstDestinationInjectionFailure(trace);
     globalThis.CapTransferDiagnostics?.update(trace.diagnostics, { delivery_ms: Math.round(nowMs() - trace.startedAt) });
     recordDeliveryDiagnostics(transferId, destinationId, sourceTab, trace.diagnostics);
     return { ...result, diagnostics: globalThis.CapTransferDiagnostics?.snapshot(trace.diagnostics) || null };
@@ -2373,6 +2382,7 @@ async function transferToDestination(destinationId, text, preparedTabId = null, 
     }
     globalThis.CapTransferDiagnostics?.update(trace.diagnostics, { delivery_ms: Math.round(nowMs() - trace.startedAt) });
     if (!trace.diagnostics.error_code) globalThis.CapTransferDiagnostics?.failure(trace.diagnostics, error, "background", nowMs() - trace.startedAt);
+    saveFirstDestinationInjectionFailure(trace);
     error.diagnostics = globalThis.CapTransferDiagnostics?.snapshot(trace.diagnostics) || null;
     recordDeliveryDiagnostics(transferId, destinationId, sourceTab, trace.diagnostics);
     throw error;
@@ -3011,13 +3021,33 @@ async function pingTab(tabId) {
   }
 }
 
-async function ensureContentScript(tabId, file = PLATFORM_CONTENT_SCRIPT) {
+function destinationInjectionFailureCode(message) {
+  // Use existing diagnostic codes so older relays and database validators can
+  // accept this event. Raw browser messages may contain private URLs or IDs.
+  if (/^No tab with id\b/i.test(message)) return "destination_tab_closed";
+  if (/^(?:Invalid tab ID\b|No frame with id\b|The frame was removed\b|The document was unloaded\b)/i.test(message)) return "destination_tab_unavailable";
+  if (/^(?:Cannot access (?:contents of|a chrome|a (?:browser|restricted) page)|Missing host permission\b)/i.test(message)) return "client_not_allowed";
+  if (/^Extension context invalidated\b/i.test(message)) return "extension_reloaded";
+  return "unknown_error";
+}
+
+function saveFirstDestinationInjectionFailure(trace) {
+  const observed = trace.firstDestinationInjectionFailure;
+  if (!observed) return;
+  const diagnostics = trace.diagnostics;
+  globalThis.CapTransferDiagnostics?.event(diagnostics, "script_inject", observed.at, "delivery_events", observed.code);
+  diagnostics.delivery_events?.sort((a, b) => a.at_ms - b.at_ms);
+}
+
+async function ensureContentScript(tabId, file = PLATFORM_CONTENT_SCRIPT, onFailure = null) {
   try {
     await chrome.scripting.executeScript({ target: { tabId }, files: file === PLATFORM_CONTENT_SCRIPT ? ["transfer-diagnostics.js", "remote-controls.js", file] : ["transfer-diagnostics.js", "json-capture-metrics.js", file] });
     return true;
   } catch (error) {
     const message = String(error?.message || error);
-    if (!message.includes("Cannot access") && !message.includes("No tab with id")) {
+    if (onFailure) {
+      onFailure(destinationInjectionFailureCode(message));
+    } else if (!message.includes("Cannot access") && !message.includes("No tab with id")) {
       console.debug("[Context Generator Relay] Content script injection skipped:", message);
     }
     return false;
@@ -3083,6 +3113,11 @@ async function sendMessageWhenReady(tabId, message, timeoutMs, name, trace = nul
   let attempts = 0;
   let injected = false;
 
+  // Retain one observation across delivery retries and fresh-tab recovery.
+  const onInjectionFailure = message.type === "PASTE_CONTEXT" && trace
+    ? code => { trace.firstDestinationInjectionFailure ||= { code, at: nowMs() - trace.startedAt }; }
+    : null;
+
   // Both attempts use the same deadline and error policy; injection stays between them.
   async function tryMessage(label) {
     try {
@@ -3145,7 +3180,7 @@ async function sendMessageWhenReady(tabId, message, timeoutMs, name, trace = nul
       // A toolbar source needs its JSON bridge as well as the picker receiver.
       injected = message.type === "OPEN_DESTINATION_PICKER"
         ? await ensureSourceContentScripts(tabId, getPlatformFromUrl((await chrome.tabs.get(tabId)).url))
-        : await ensureContentScript(tabId);
+        : await ensureContentScript(tabId, PLATFORM_CONTENT_SCRIPT, onInjectionFailure);
       globalThis.CapTransferDiagnostics?.update(trace?.diagnostics, { script_injected: injected });
       response = await tryMessage("tab ready/message response after inject");
       if (response !== undefined) return response;
