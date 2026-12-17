@@ -4,6 +4,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-18
+
+- **Ignore Gemini’s welcome banners and disclaimers during message detection (#161).** An empty landing page could be rejected before paste when its history scroller inherited an assistant role.
+  The signed-out page has dedicated banner and disclaimer containers beside its main zero-state card; they were empty when observed.
+  A synthetic browser fixture populated those native containers and reproduced a rejection in both the prepared and replacement tabs.
+  Exclude only those zero-state subtrees, even when a surrounding history scroller matches a message selector.
+  An installed Firefox fixture verifies one exact unsent draft on the prepared tab; separate tests still block real turns beside those containers. This does not identify a historical production failure.
+
 ## 2026-12-17
 
 - **Preserved the TokenHarbor opt-out for 2–3M chats.** Moving these chats to one request had bypassed the runtime opt-out because ordinary requests use the model catalog.

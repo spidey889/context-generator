@@ -1036,6 +1036,40 @@ clockTest("Gemini's native welcome screen stays empty and accepts a destination 
   }
 });
 
+clockTest("Gemini excludes native zero-state banners and disclaimers, but still protects real turns and unsent drafts", async () => {
+  const text = "Complete synthetic handoff";
+  const draft = "This unsent draft belongs to the user.";
+  for (const tag of ["zero-state-banners", "zero-state-disclaimers"]) {
+    for (const scenario of ["empty", "real-turn", "unsent-draft"]) {
+      const hasRealTurn = scenario === "real-turn";
+      const scaffold = new FakeElement({ tag });
+      const notice = new FakeElement({ text: "Gemini displays a notice in the empty chat.", attrs: { class: "message-text" } });
+      const history = new FakeElement({ tag: "infinite-scroller", attrs: { class: "enable-lr26-markdown-styling", "aria-label": "Gemini" } });
+      const turn = new FakeElement({ tag: "user-query", text: "A real earlier message." });
+      const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Ask Gemini" } });
+      if (scenario === "unsent-draft") editor.value = draft;
+      history.appendChild(scaffold);
+      scaffold.appendChild(notice);
+      if (hasRealTurn) history.appendChild(turn);
+      const hooks = loadPlatformContent([notice, editor, ...(hasRealTurn ? [turn] : [])], "gemini.google.com", { pathname: "/app" });
+      assert.equal(hooks.getDetectedConversationMessageCount(), hasRealTurn ? 1 : 0, tag);
+      if (scenario === "unsent-draft") {
+        hooks.registerElementId("context-generator-fallback-modal", new FakeElement());
+        await assert.rejects(hooks.pasteIntoPlatform(text, "gemini"), error => error.diagnostics.error_code === "editor_has_draft");
+        assert.equal(editor.value, draft);
+        assert.equal(editor.clicks, 0);
+      } else if (hasRealTurn) {
+        await assert.rejects(hooks.pasteIntoPlatform(text, "gemini"), error => error.diagnostics.error_code === "destination_not_new_chat");
+        assert.equal(editor.value, "");
+      } else {
+        await hooks.pasteIntoPlatform(text, "gemini");
+        assert.equal(editor.value, text);
+        assert.equal(editor.clicks, 1);
+      }
+    }
+  }
+});
+
 test("Gemini counts messages mentioning prompts but ignores standalone labels", () => {
   const count = text => loadPlatformContent([new FakeElement({ tag: "user-query", text })],
     "gemini.google.com", { pathname: "/app" }).getDetectedConversationMessageCount();
