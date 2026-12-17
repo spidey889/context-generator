@@ -334,7 +334,13 @@
     const entries = target[key] || (target[key] = []);
     const entry = { event: name, at_ms: Math.max(0, Math.min(2147483647, Math.round(atMs || 0))),
       ...(codes.includes(code) ? { code } : {}) };
-    if (entries.length >= 32) { entries.splice(1, 1); target.events_truncated = true; }
+    if (entries.length >= 32) {
+      const removable = entries.findIndex((item, index) => index > 0
+        && !(key === "delivery_events" && item?.event === "script_inject" && item.code));
+      target.events_truncated = true;
+      if (removable < 0) return;
+      entries.splice(removable, 1);
+    }
     entries.push(entry);
   }
   function errorCode(error, fallback = "unknown_error") {
