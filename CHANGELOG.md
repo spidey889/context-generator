@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-18
 
+- **Protect new-chat paste from short existing messages (#166).** The new-chat check could miss a submitted message like “Y” or “OK.” Count it when it belongs to a structurally recognized authored turn. Generic controls and zero-state UI still do not count; blank destinations still receive one unsent draft.
+
 - **Ignore Gemini’s welcome banners and disclaimers during message detection (#161).** An empty landing page could be rejected before paste when its history scroller inherited an assistant role.
   The signed-out page has dedicated banner and disclaimer containers beside its main zero-state card; they were empty when observed.
   A synthetic browser fixture populated those native containers and reproduced a rejection in both the prepared and replacement tabs.

@@ -2410,6 +2410,71 @@ test("expired destination paste leaves the existing draft untouched", async () =
   assert.equal(editor.value, "My unsent draft");
 });
 
+for (const [platform, hostname, pathname, user, assistant] of [
+  ["chatgpt", "chatgpt.com", "/", { attrs: { "data-message-author-role": "user" } }, { attrs: { "data-message-author-role": "assistant" } }],
+  ["claude", "claude.ai", "/new", { attrs: { "data-testid": "user-message" } }, { attrs: { class: "font-claude-response" } }],
+  ["gemini", "gemini.google.com", "/app", { tag: "user-query" }, { tag: "model-response" }],
+  ["grok", "grok.com", "/", { attrs: { "data-testid": "user-message" } }, { attrs: { "data-testid": "assistant-message" } }],
+  ["deepseek", "chat.deepseek.com", "/a/chat", { attrs: { "data-role": "user" } }, { attrs: { "data-role": "assistant" } }]
+]) {
+  clockTest(`${platform}: a one- or two-character authored turn blocks destination paste`, async () => {
+    for (const [shape, text] of [[user, "Y"], [assistant, "OK"]]) {
+      const turn = new FakeElement({ ...shape, text });
+      const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+      const hooks = loadPlatformContent([turn, editor], hostname, { pathname });
+      await assert.rejects(
+        hooks.pasteIntoPlatform("Exact complete carry", platform),
+        error => error.diagnostics.error_code === "destination_not_new_chat",
+        text
+      );
+      assert.equal(editor.clicks, 0, text);
+      assert.equal(editor.value, "", text);
+      // The extra protection is for destinations; the source admission heuristic is unchanged.
+      assert.equal(hooks.getDetectedConversationMessageCount(), 0, text);
+    }
+  });
+
+  clockTest(`${platform}: short non-chat UI still permits an exact unsent paste and preserves a draft`, async () => {
+    const carry = "Exact complete carry";
+    const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+    const ambiguous = new FakeElement({ text: "OK", attrs: { class: "assistant-message-helper" } });
+    const generic = new FakeElement({ text: "AI", attrs: { "data-testid": "assistant-message-action" } });
+    const button = new FakeElement({ tag: "button", text: "OK" });
+    const buttonLabel = new FakeElement({ ...assistant, text: "OK" });
+    button.appendChild(buttonLabel);
+    const suggestion = new FakeElement({ attrs: { "data-testid": "starter-suggestion" } });
+    const suggestionText = new FakeElement({ ...user, text: "Y" });
+    suggestion.appendChild(suggestionText);
+    const whitespace = new FakeElement({ ...user, text: " \u200b " });
+    const send = new FakeElement({ tag: "button", text: "Send", attrs: { "data-testid": "send-button" } });
+    const elements = [ambiguous, generic, button, buttonLabel, suggestion, suggestionText, whitespace, editor, send];
+    if (platform === "gemini") {
+      const banner = new FakeElement({ tag: "zero-state-banners" });
+      const bannerText = new FakeElement({ ...assistant, text: "OK" });
+      banner.appendChild(bannerText);
+      elements.push(banner, bannerText);
+    }
+    const writes = [];
+    editor.onValueSet = text => writes.push(text);
+    const hooks = loadPlatformContent(elements, hostname, { pathname });
+    await hooks.pasteIntoPlatform(carry, platform);
+    assert.deepEqual(writes, [carry]);
+    assert.equal(editor.value, carry);
+    assert.equal(send.clicks, 0);
+
+    editor.value = "This is the user's unsent draft";
+    writes.length = 0;
+    hooks.registerElementId("context-generator-fallback-modal", new FakeElement());
+    await assert.rejects(
+      hooks.pasteIntoPlatform(carry, platform),
+      error => error.diagnostics.error_code === "editor_has_draft"
+    );
+    assert.deepEqual(writes, []);
+    assert.equal(editor.value, "This is the user's unsent draft");
+    assert.equal(send.clicks, 0);
+  });
+}
+
 clockTest("destination ownership rejects saved chats and navigation during focus", async () => {
   for (const [hostname, destination, otherPath] of [
     ["claude.ai", "claude", "/chat/other"], ["chatgpt.com", "chatgpt", "/c/other"],

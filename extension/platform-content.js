@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-gemini-welcome-v251";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-short-destination-turns-v252";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -245,6 +245,9 @@
   const HANDOFF_FINAL_PAINT_WAIT_MS = 120;
   // Banners and disclaimers can be siblings of the main zero-state container.
   const GEMINI_WELCOME_SELECTOR = "modular-zero-state, .zero-state-container, zero-state-banners, zero-state-disclaimers";
+  const SHORT_TURN_CONTROL_SELECTOR = "button, [role='button'], select, input, textarea";
+  const AUTHORED_TURN_ROLE_SELECTOR = ["data-message-author-role", "data-role"].flatMap(attribute =>
+    ["user", "human", "assistant", "model", "bot"].map(role => `[${attribute}='${role}' i]`)).join(",");
   const GENERIC_CONVERSATION_SELECTORS = [
     "[data-message-author-role]",
     "[data-testid*='conversation' i]",
@@ -939,7 +942,7 @@
       if (message.destination !== currentPlatform.id || message.phase !== "polishing"
           || !message.transferId || !Number.isFinite(message.deadlineAt) || message.deadlineAt <= Date.now()
           || !landingPaths.includes(window.location.pathname.replace(/\/+$/, "") || "/")
-          || getDetectedConversationMessageCount() > 0) {
+          || getDestinationConversationMessageCount() > 0) {
         sendResponse({ ok: false });
         return false;
       }
@@ -2231,6 +2234,10 @@
 
   function getDetectedConversationMessageCount() {
     return getConversationTurns().filter((turn) => isDetectedConversationMessage(turn)).length;
+  }
+
+  function getDestinationConversationMessageCount() {
+    return getConversationTurns({ destinationHistory: true }).filter(isUsefulConversationTurn).length;
   }
 
   function scrollSourceConversationToTop() {
@@ -3687,7 +3694,7 @@
       await guard?.checkActive();
       if (guard?.userHandled) return getTiming();
       guard?.check();
-      const destinationMessageCount = getDetectedConversationMessageCount();
+      const destinationMessageCount = getDestinationConversationMessageCount();
       if (destination.id === "claude" || destination.id === "gemini") observe({ destination_message_count: destinationMessageCount });
       if (destinationMessageCount > 0) throw createDiagnosticError("The destination is no longer a new chat.", "destination_not_new_chat");
       const input = findReadyPlatformInput(destination, diagnostics);
@@ -3893,7 +3900,7 @@
     const recoveryDeadlineAt = Math.min(pending.deadlineAt || Infinity,
       Date.now() + (destination.pasteRetryTimeoutMs || PASTE_RETRY_TIMEOUT_MS));
     const checkRecovery = async (beforeWrite = false) => {
-      if (pendingPasteRecheck !== pending || pending.guard?.userHandled || getDetectedConversationMessageCount() > 0) {
+      if (pendingPasteRecheck !== pending || pending.guard?.userHandled || getDestinationConversationMessageCount() > 0) {
         needsCopy = false;
         return false;
       }
@@ -3902,7 +3909,7 @@
       // an already delivered carry into a false copy fallback.
       if (beforeWrite) await pending.guard?.checkActive();
       else pending.guard?.check();
-      if (pendingPasteRecheck !== pending || pending.guard?.userHandled || getDetectedConversationMessageCount() > 0) {
+      if (pendingPasteRecheck !== pending || pending.guard?.userHandled || getDestinationConversationMessageCount() > 0) {
         needsCopy = false;
         return false;
       }
@@ -4293,13 +4300,14 @@
       .replace(/[^\p{L}\p{N}]+/gu, " ").trim().toLowerCase();
   }
 
-  function getCleanVisibleText(element) {
+  function getCleanVisibleText(element, extraExclusion = null) {
     if (!element) return "";
     const clone = element.cloneNode(true);
     // Gemini’s history scroller can match the generic markdown selector. Strip
     // welcome text from its copy while retaining any real messages beside it.
     clone.querySelectorAll?.([
       ...(currentPlatform.id === "gemini" ? [GEMINI_WELCOME_SELECTOR] : []),
+      ...(extraExclusion ? [extraExclusion] : []),
       `#${BUBBLE_ID}`,
       `#${OVERLAY_ID}`,
       `#${ONBOARDING_ID}`,
@@ -4961,7 +4969,7 @@
     ].join(",");
   }
 
-  function getConversationTurns({ includeShort = false } = {}) {
+  function getConversationTurns({ includeShort = false, destinationHistory = false } = {}) {
     const selectors = [...currentPlatform.conversationSelectors, ...GENERIC_CONVERSATION_SELECTORS];
     const candidates = [];
     const platformInput = findPlatformInput();
@@ -4970,10 +4978,21 @@
       if (!isConversationCandidateElement(element, platformInput)) return;
 
       const role = getConversationRole(element);
-      const text = attachCapturedPastedContent(element, role, getCleanVisibleText(element));
-      if (!text || (!includeShort && text.length < 2)) return;
-      // A button label can inherit the surrounding message role; it is not a turn.
-      if (includeShort && text.length < 3 && element.closest("button, [role='button'], select, input, textarea")) return;
+      let text = attachCapturedPastedContent(element, role, getCleanVisibleText(element));
+      if (!text || (!includeShort && !destinationHistory && text.length < 2)) return;
+      if (text.length < 3 && (includeShort || destinationHistory)) {
+        // A button label can inherit the surrounding message role; it is not a turn.
+        if (element.closest(SHORT_TURN_CONTROL_SELECTOR)) return;
+        if (destinationHistory) {
+          // Generic message-shaped UI can inherit a guessed author. For short
+          // history, require the actual authored turn boundary, not its children.
+          if (!isShortAuthoredTurnBoundary(element)) return;
+          if (element.querySelector(SHORT_TURN_CONTROL_SELECTOR)) {
+            text = getCleanVisibleText(element, SHORT_TURN_CONTROL_SELECTOR);
+          }
+          if (!text.replace(/[\s\u200b-\u200d\u2060]/gu, "")) return;
+        }
+      }
 
       const candidate = {
         element,
@@ -5321,8 +5340,16 @@
     return turn?.role === "User" || turn?.role === currentPlatform.name;
   }
 
-  // Short verified turns matter even in long chats; keep this scoped to capture.
-  // The separate destination/empty-chat detection keeps its existing threshold.
+  function isShortAuthoredTurnBoundary(element) {
+    if (element.matches(AUTHORED_TURN_ROLE_SELECTOR)) return true;
+    if (currentPlatform.id === "gemini") return element.matches("user-query, model-response");
+    if (currentPlatform.id === "claude" && element.matches(".font-claude-response")) return true;
+    return (currentPlatform.id === "claude" || currentPlatform.id === "grok")
+      && element.matches("[data-testid='user-message' i], [data-testid='assistant-message' i]");
+  }
+
+  // Capture and destination safety both require a role and nonempty text. The
+  // destination additionally checks the authored boundary for short candidates.
   function isUsefulConversationTurn(turn) {
     if (!turn?.text) return false;
     const text = cleanText(turn.text);
