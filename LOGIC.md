@@ -244,7 +244,7 @@ A coded `script_inject` delivery event records the browser's first bundled-scrip
 | Active check has no usable reply | The destination needs an explicit positive source check before it writes. An unconfirmed check stops the attempt and leaves Copy Summary available instead of trying a fresh tab. |
 | Live tab or worker loses its paste reply | Insertion may already have happened. Keep the full Copy Summary with the unconfirmed warning, and do not mark the source complete or blindly replay. An explicitly missing destination receiver before delivery is a different case. |
 | Draft, sign-in, navigation or wrong editor | Protect existing content. Revalidate after focus and remount. Never replace a draft or use a search field as a fallback. |
-| Automatic delivery exhausted | Offer manual recovery where safe. Check `recovery_events` for `box_shown` versus `copy_succeeded`. Copy success does not change the original paste outcome. |
+| Automatic delivery exhausted | Offer manual recovery where safe. Bind the full destination paste-failure copy dialog to its original chat/query and transfer; a different chat or matching cancellation closes it before it can copy. Equivalent blank landing paths are still one chat. Check `recovery_events` for `box_shown` versus `copy_succeeded`. Copy success does not change the original paste outcome. |
 
 `pasteIntoPlatformObserved` checks the active composer, writes and verifies normalized content. Inspect editor candidate counts and rejection reasons before changing selectors. Preserve the bounded recovery write and cancellation checks. **Copy instead** stops pending delivery. Never infer success from a completed progress bar.
 

@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-18
 
+- **Retire stale destination copy dialogs (#167).** The full paste-failure dialog stays usable on the same landing, and closes on a different chat or matching cancellation. A delayed clipboard callback cannot reopen it or copy via native fallback in the wrong chat.
+
 - **Require paste acknowledgements (#164).** A missing, invalid, or lost reply no longer authorizes a destination write or records a completed transfer. Keep the full summary available with the existing unconfirmed copy warning, without retrying the paste.
 
 - **Protect new-chat paste from short existing messages (#166).** The new-chat check could miss a submitted message like “Y” or “OK.” Recognize it as authored history and offer the existing Copy Summary dialog without retrying in a new tab. Generic controls and zero-state UI still do not count; blank destinations still receive one unsent draft.

@@ -4483,6 +4483,103 @@ function installRecoveryDialogDom(hooks) {
   hooks.document.createElementNS = (_namespace, tag) => create(tag);
 }
 
+function showDestinationPasteRecovery(hooks, transferId = "recovery-attempt", text = "Exact previous summary", destination = "chatgpt") {
+  let response;
+  hooks.runtimeMessageListeners[0]({ type: "SHOW_PASTE_RECOVERY", destination, transferId, text },
+    {}, value => { response = value; });
+  assert.equal(response.ok, true);
+  assert.equal(hooks.document.getElementById("context-generator-fallback-title").textContent, "Pasting failed");
+  return hooks.document.getElementById("context-generator-fallback-copy");
+}
+
+clockTest("destination recovery retires the full dialog before copying in a different chat or after cancellation", async () => {
+  const observations = [];
+  const scenarios = [
+    ["navigation", hooks => { hooks.navigate("/c/another"); hooks.navigate("/"); }, true],
+    ["popstate", hooks => hooks.popstate("/c/another"), true],
+    ["unobserved URL", hooks => { hooks.window.location.pathname = "/c/another"; }, false],
+    ["changed query", hooks => { hooks.window.location.search = "?different=1"; }, false],
+    ["matching cancellation", hooks => {
+      hooks.runtimeMessageListeners[0]({ type: "CANCEL_TRANSFER", transferId: "recovery-attempt" }, {}, () => {});
+    }, true]
+  ];
+  for (const [scenario, invalidate, immediate] of scenarios) {
+    const clipboard = [];
+    const hooks = loadPlatformContent([], "chatgpt.com", { clipboardWrite: async text => clipboard.push(text) });
+    installRecoveryDialogDom(hooks);
+    const copy = showDestinationPasteRecovery(hooks);
+    const box = hooks.document.getElementById("context-generator-fallback-modal");
+    invalidate(hooks);
+    const closedImmediately = !box.isConnected;
+    copy.click(); // Even a previously queued handler must not write stale text.
+    await new Promise(setImmediate);
+    observations.push([scenario, !immediate || closedImmediately,
+      hooks.document.getElementById("context-generator-fallback-modal") === null, clipboard]);
+  }
+  assert.deepEqual(observations, scenarios.map(([scenario]) => [scenario, true, true, []]));
+});
+
+clockTest("destination recovery still copies in the original chat and across empty landing aliases", async () => {
+  const text = "Exact summary for the current chat";
+  for (const variant of ["same", "alias", "unrelated-cancellation", "source-loss-preserves-backup"]) {
+    const clipboard = [];
+    const platform = variant === "alias" ? "claude" : "chatgpt";
+    const hooks = loadPlatformContent([], platform === "claude" ? "claude.ai" : "chatgpt.com",
+      { clipboardWrite: async value => clipboard.push(value) });
+    installRecoveryDialogDom(hooks);
+    const copy = showDestinationPasteRecovery(hooks, "recovery-attempt", text, platform);
+    if (variant === "alias") hooks.navigate("/new/");
+    if (variant.endsWith("cancellation") || variant.startsWith("source-loss")) {
+      const preserve = variant.startsWith("source-loss");
+      const unrelatedId = !preserve && hooks.beginTransferAttempt("gemini", "test").id;
+      hooks.runtimeMessageListeners[0]({ type: "CANCEL_TRANSFER", transferId: preserve ? "recovery-attempt" : unrelatedId,
+        preservePasteBackup: preserve }, { id: "cap-context-test" }, () => {});
+    }
+    assert.ok(hooks.document.getElementById("context-generator-fallback-modal")?.isConnected, variant);
+    copy.click();
+    await new Promise(setImmediate);
+    assert.deepEqual(clipboard, [text], variant);
+  }
+});
+
+clockTest("navigation during the full destination dialog's Clipboard fallback cannot invoke native Copy", async () => {
+  for (const phase of ["pending-rejection", "native-focus"]) {
+    let rejectCopy;
+    let nativeCopies = 0;
+    const hooks = loadPlatformContent([], "chatgpt.com", { clipboardWrite: () => new Promise((_, reject) => { rejectCopy = reject; }) });
+    installRecoveryDialogDom(hooks);
+    const copy = showDestinationPasteRecovery(hooks);
+    hooks.document.execCommand = () => { nativeCopies++; return true; };
+    if (phase === "native-focus") {
+      hooks.document.getElementById("context-generator-fallback-text").focus = () => hooks.navigate("/c/another");
+    }
+    copy.click();
+    assert.equal(typeof rejectCopy, "function");
+    if (phase === "pending-rejection") hooks.navigate("/c/another");
+    rejectCopy(new Error("Clipboard denied"));
+    await new Promise(setImmediate);
+    assert.equal(nativeCopies, 0, phase);
+    assert.equal(hooks.document.getElementById("context-generator-fallback-modal"), null, phase);
+    assert.equal(hooks.document.getElementById("context-generator-error-overlay"), null, phase);
+  }
+});
+
+clockTest("replacing a destination recovery dialog with a source copy resets its old route and cancellation owner", async () => {
+  const clipboard = [];
+  const hooks = loadPlatformContent([], "chatgpt.com", { clipboardWrite: async text => clipboard.push(text) });
+  installRecoveryDialogDom(hooks);
+  const sameNode = showDestinationPasteRecovery(hooks);
+  hooks.showContextTransferFailure({ code: "paste_unconfirmed" }, {
+    destinationId: "gemini", stage: "paste", summary: "Current source recovery", transferId: "source-attempt"
+  });
+  assert.equal(sameNode, hooks.document.getElementById("context-generator-fallback-copy"));
+  hooks.runtimeMessageListeners[0]({ type: "CANCEL_TRANSFER", transferId: "recovery-attempt" }, {}, () => {});
+  hooks.navigate("/c/new-chat");
+  sameNode.click();
+  await new Promise(setImmediate);
+  assert.deepEqual(clipboard, ["Current source recovery"]);
+});
+
 clockTest("copy dialog opens without focusing Copy and keeps forward/backward Tab inside", async (t) => {
   const hooks = loadPlatformContent([], "claude.ai");
   installRecoveryDialogDom(hooks);

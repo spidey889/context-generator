@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-paste-acknowledgements-v253";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-paste-recovery-ownership-v254";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -786,6 +786,7 @@
     try { extensionRuntime.onMessage.removeListener?.(handleRuntimeMessage); } catch {}
     if (remoteControlsStorageListener) chrome.storage?.onChanged?.removeListener?.(remoteControlsStorageListener);
     if (activeCopyNotice) releaseCopyNotice(activeCopyNotice);
+    document.getElementById("context-generator-fallback-modal")?.contextGeneratorPasteRecovery?.dismiss();
     if (!preserveSharedUi) disableFloatingButtonMonitoring();
     clearOwnedLifecycleResources();
     if (!preserveSharedUi) cleanupContextGeneratorNodes();
@@ -1708,7 +1709,10 @@
       trace.cancelled = true;
       if (activeTransferTrace === trace) {
         resetRunningFlag({ immediate: true });
-        document.getElementById("context-generator-fallback-modal")?.remove();
+        const modal = document.getElementById("context-generator-fallback-modal");
+        const destinationRecovery = modal?.contextGeneratorPasteRecovery;
+        if (destinationRecovery?.transferId === transferId) destinationRecovery.dismiss();
+        else if (!destinationRecovery) modal?.remove();
       }
     }
     // Dispatch the small close/cancel request before serializing the local
@@ -1735,6 +1739,8 @@
       && activeCopyNotice.contextGeneratorCopyNoticeOwner?.transferId === transferId) {
       hideErrorOverlay(activeCopyNotice, { immediate: true });
     }
+    const recovery = document.getElementById("context-generator-fallback-modal")?.contextGeneratorPasteRecovery;
+    if (!preservePasteBackup && recovery?.transferId === transferId) recovery.dismiss();
     endDestinationWaitingStatus(transferId);
     if (ownsStatus) document.getElementById(DESTINATION_STATUS_ID)?.remove();
     cancelSourceTransfer(transferId, activeTransferTrace, { notifyWorker });
@@ -10907,6 +10913,31 @@
     }, 280);
   }
 
+  function watchDestinationPasteRecovery(modal, transferId) {
+    const dismiss = () => {
+      if (modal.contextGeneratorPasteRecovery !== owner) return;
+      if (modal.contextGeneratorClose) modal.contextGeneratorClose({ restoreFocus: false });
+      else { owner.dispose(); modal.remove(); }
+    };
+    const guard = createConversationGuard("The destination conversation changed.",
+      location => getPasteLandingIdentity(location, currentPlatform.id), dismiss);
+    const owner = {
+      transferId,
+      dismiss,
+      check() {
+        if (cancelledTransferIds.get(transferId) === false) { dismiss(); return false; }
+        try { guard.check(); return true; } catch { return false; }
+      },
+      dispose() {
+        guard.dispose();
+        removeOwnedEventListener(window, "pagehide", dismiss);
+        if (modal.contextGeneratorPasteRecovery === owner) modal.contextGeneratorPasteRecovery = null;
+      }
+    };
+    modal.contextGeneratorPasteRecovery = owner;
+    addOwnedEventListener(window, "pagehide", dismiss);
+  }
+
   function showFallbackModal(text, destinationName, isBackup = false, pasteUnconfirmed = false, draftPresent = false,
     { destinationCopy = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false } = {}) {
     // A new destination recovery owns the carry. A pending Copy again from an
@@ -11130,6 +11161,9 @@
 
       addOwnedEventListener(copyBtn, "click", async () => {
         const copyOwner = modal.contextGeneratorCopyOwner;
+        const ownsCopy = () => ensureLiveExtensionInstance() && modal.isConnected
+          && modal.contextGeneratorCopyOwner === copyOwner && modal.contextGeneratorPasteRecovery?.check() !== false;
+        if (!ownsCopy()) return;
         const recovery = modal.contextGeneratorRecovery;
         // A concise preview must not shorten a carry. Large-chat copying also
         // avoids textarea.value's CRLF normalization of the exact source.
@@ -11138,15 +11172,19 @@
         try {
           if (!navigator.clipboard?.writeText) throw new Error("Clipboard API unavailable.");
           recordRecoveryCheckpoint(recovery, "copy_started", "dialog", "clipboard");
+          if (!ownsCopy()) return;
           await navigator.clipboard.writeText(currentText);
           copied = true;
         } catch (_error) {
-          if (!ensureLiveExtensionInstance() || !modal.isConnected || modal.contextGeneratorCopyOwner !== copyOwner) return;
+          if (!ownsCopy()) return;
           modal.contextGeneratorSetExpanded?.(true);
           textarea.focus();
           textarea.select();
           method = "native";
+          // Native focus/selection can navigate synchronously before Copy runs.
+          if (!ownsCopy()) return;
           recordRecoveryCheckpoint(recovery, "copy_started", "dialog", "native");
+          if (!ownsCopy()) return;
           try {
             copied = document.execCommand("copy") === true;
           } catch {
@@ -11154,7 +11192,7 @@
           }
         }
 
-        if (!ensureLiveExtensionInstance() || !modal.isConnected || modal.contextGeneratorCopyOwner !== copyOwner) return;
+        if (!ownsCopy()) return;
         recordRecoveryCheckpoint(recovery, copied ? "copy_succeeded" : "copy_failed", "dialog",
           copied ? method : "manual_selection");
         if (!copied) {
@@ -11172,7 +11210,7 @@
           const copiedContext = { text: currentText, destinationName: modal.contextGeneratorDestinationName, draftPresent, recovery,
             signInRequired: modal.contextGeneratorSignInRequired };
           const finish = () => {
-            if (!modal.isConnected || modal.contextGeneratorCopyOwner !== copyOwner) return;
+            if (!ownsCopy()) return;
             closeModal();
             showErrorOverlay(copiedContext.signInRequired
               ? `Sign in to ${copiedContext.destinationName}, then paste it into a new chat.`
@@ -11195,12 +11233,17 @@
         }, 2000);
       });
 
-      const closeModal = () => {
+      const closeModal = ({ restoreFocus = true } = {}) => {
         clearTimeout(modal.contextGeneratorCopyCloseTimer);
         removeOwnedEventListener(document, "keydown", modal.contextGeneratorKeydownHandler);
         const previousFocus = modal.contextGeneratorPreviousFocus;
+        if (modal.contextGeneratorPasteRecovery) {
+          modal.contextGeneratorPasteRecovery.dispose();
+          modal.contextGeneratorCopyOwner = null;
+          modal.contextGeneratorCopyText = modal.contextGeneratorPreviewText = textarea.value = "";
+        }
         modal.remove();
-        setTimeout(() => previousFocus?.focus?.({ preventScroll: true }), 0);
+        if (restoreFocus) setTimeout(() => previousFocus?.focus?.({ preventScroll: true }), 0);
       };
 
       modal.contextGeneratorKeydownHandler = (event) => {
@@ -11270,7 +11313,8 @@
       }
     }
 
-    // Reusing a box cancels any older copy/closing animation for that box.
+    // Reusing a box cancels any older route owner and copy/closing animation.
+    modal.contextGeneratorPasteRecovery?.dispose();
     clearTimeout(modal.contextGeneratorCopyCloseTimer);
     modal.contextGeneratorCopyOwner = {};
     modal.contextGeneratorRecovery = recovery;
@@ -11316,6 +11360,10 @@
       textarea.value = modal.contextGeneratorPreviewText;
       modal.contextGeneratorSetExpanded?.(false);
       textarea.scrollTop = 0;
+    }
+
+    if (destinationCopy && pasteFailed && recovery?.destination === currentPlatform.id) {
+      watchDestinationPasteRecovery(modal, recovery.transferId);
     }
 
     // Announce the dialog without automatically highlighting its Copy button.
