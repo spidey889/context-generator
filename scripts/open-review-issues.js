@@ -397,7 +397,8 @@ async function createReviewIssues({ reviewer, findings, prNumber, prUrl, commitS
   return results;
 }
 
-async function runOpenCode({ request, repo, prNumber, verifyRunId, serverUrl = "https://github.com" }) {
+async function runOpenCode({ request, repo, prNumber, verifyRunId, allowUnpublished = false, serverUrl = "https://github.com" }) {
+  if (allowUnpublished && !verifyRunId) throw new Error("Missing review run ID");
   const comments = await listAll(request, `/repos/${repo}/issues/${prNumber}/comments`);
   const reviews = comments.filter(
     comment =>
@@ -414,7 +415,14 @@ async function runOpenCode({ request, repo, prNumber, verifyRunId, serverUrl = "
     const path = "/" + repo + "/actions/runs/" + verifyRunId;
     const linked = reviews.some(({ body }) => [path, serverUrl + path].some(url =>
       body.trimEnd().endsWith("[github run](" + url + ")")));
-    if (!linked) throw new Error("No matching OpenCode run link on the selected PR");
+    if (!linked) {
+      // An interrupted run may not have posted. Do not sweep unrelated reviews on its behalf.
+      if (allowUnpublished) {
+        console.log("No linked comment from the interrupted OpenCode run; no issues opened.");
+        return { created: [], skipped: [] };
+      }
+      throw new Error("No matching OpenCode run link on the selected PR");
+    }
   }
   const prUrl = pullRequestUrl(serverUrl, repo, prNumber);
   // Sweep every OpenCode review comment on the PR, not only the triggering one,
@@ -483,9 +491,11 @@ async function main(argv = process.argv.slice(2)) {
   const request = args => githubRequest({ apiUrl, token, ...args });
   let result;
   if (mode === "opencode") {
-    const verifyRunId = process.env.PR_NUMBER ? undefined : process.env.REVIEW_RUN_ID;
+    const runConclusion = process.env.REVIEW_RUN_CONCLUSION;
+    const allowUnpublished = Boolean(runConclusion && runConclusion !== "success");
+    const verifyRunId = allowUnpublished || !process.env.PR_NUMBER ? process.env.REVIEW_RUN_ID : undefined;
     if (!process.env.PR_NUMBER && !verifyRunId) throw new Error("Missing review run ID");
-    result = await runOpenCode({ request, repo, prNumber, serverUrl, verifyRunId });
+    result = await runOpenCode({ request, repo, prNumber, serverUrl, verifyRunId, allowUnpublished });
   } else if (mode === "coderabbit") {
     result = await runCodeRabbit({ request, repo, prNumber, serverUrl });
   } else {

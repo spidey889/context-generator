@@ -493,3 +493,55 @@ test("a run title alone cannot redirect OpenCode publication", async () => {
   const request = async () => [{ user: { login: "github-actions[bot]" }, body: openCodeBody }];
   await assert.rejects(runOpenCode({ request, repo: "o/r", prNumber: 88, verifyRunId: "123" }), /run link/);
 });
+
+test("interrupted review without its own bot comment does not sweep older findings", async () => {
+  const bot = { login: "github-actions[bot]" };
+  const linked = openCodeBody.replace("/spidey889/context-generator/actions/runs/49750865563", "/o/r/actions/runs/123");
+  for (const comments of [
+    [],
+    [{ user: bot, body: openCodeBody }],
+    [{ user: { login: "someone" }, body: linked }, { user: bot, body: linked + "\nnot a footer" }]
+  ]) {
+    const result = await runOpenCode({
+      repo: "o/r", prNumber: 88, verifyRunId: "123", allowUnpublished: true,
+      request: async ({ path }) => {
+        assert.match(path, /^\/repos\/o\/r\/issues\/88\/comments\?/);
+        return comments;
+      }
+    });
+    assert.deepEqual(result, { created: [], skipped: [] });
+  }
+  await assert.rejects(runOpenCode({ allowUnpublished: true }), /Missing review run ID/);
+});
+
+test("interrupted review with its own bot comment publishes exactly once across replays", async () => {
+  const bot = { login: "github-actions[bot]" };
+  const body = "OpenCode review abc1234\n\n- **P2 — Missing setting** (`sample.js:2`): Example.\n\n[github run](https://github.com/o/r/actions/runs/123)";
+  const issues = [];
+  const request = async ({ method = "GET", path, body: issue }) => {
+    if (path.startsWith("/repos/o/r/issues/88/comments?")) return [{ user: bot, body }];
+    if (path.startsWith("/repos/o/r/issues?")) return issues;
+    assert.equal(method, "POST");
+    assert.equal(path, "/repos/o/r/issues");
+    issues.push({ ...issue, number: 99, user: bot });
+    return issues.at(-1);
+  };
+  const options = { request, repo: "o/r", prNumber: 88, verifyRunId: "123", allowUnpublished: true };
+  assert.equal((await runOpenCode(options)).created.length, 1);
+  const replay = await runOpenCode(options);
+  assert.equal(replay.created.length, 0);
+  assert.equal(replay.skipped.length, 1);
+  assert.equal(issues.length, 1);
+});
+
+test("the automatic workflow admits interrupted reviews and passes their run identity", () => {
+  const { readFileSync } = require("node:fs");
+  const { resolve } = require("node:path");
+  const workflow = readFileSync(resolve(__dirname, "../.github/workflows/opencode-issues.yml"), "utf8");
+  const conclusions = workflow.match(/contains\(fromJSON\('([^']+)'\), github\.event\.workflow_run\.conclusion\)/);
+  assert.ok(conclusions, "automatic run must gate on explicit conclusions");
+  assert.deepEqual(JSON.parse(conclusions[1]).sort(), ["cancelled", "failure", "success", "timed_out"]);
+  for (const [variable, field] of [["REVIEW_RUN_CONCLUSION", "conclusion"], ["REVIEW_RUN_ID", "id"]]) {
+    assert.ok(workflow.includes(variable + ": ${{ github.event.workflow_run." + field + " }}"));
+  }
+});
