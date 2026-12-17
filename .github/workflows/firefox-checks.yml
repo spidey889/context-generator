@@ -1,0 +1,75 @@
+name: Firefox checks
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [master]
+    paths:
+      - ".github/workflows/firefox-checks.yml"
+      - "extension/**"
+      - "package.json"
+      - "package-lock.json"
+      - "api/request-security.js"
+      - "scripts/*firefox*.js"
+      - "scripts/run-extension-smoke.js"
+      - "scripts/smoke-failure-artifacts.js"
+      - "scripts/telemetry-smoke-fixture.js"
+      - "test/background.test.js"
+      - "test/extension-packaging.test.js"
+      - "test/large-transfer.test.js"
+      - "test/network-json-fixtures.js"
+      - "test/platform-content.test.js"
+      - "test/request-security.test.js"
+      - "test/telemetry-delivery.test.js"
+
+permissions:
+  contents: read
+
+jobs:
+  firefox:
+    name: Firefox browser and code checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    concurrency:
+      group: firefox-${{ github.ref }}
+      cancel-in-progress: true
+    env:
+      FIREFOX_VERSION: "162.0.1"
+      FIREFOX_SHA512: "9886154c6c3cda41814f36f32f4009447101fb8440e4ce528b142aee4f72797d958cf24025a6e13fb3c1cee2196ec2680057aeab2e2dcbc3406a7ed8336e987c"
+      WEB_EXT_VERSION: "10.8.0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install locked test dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Firefox code checks
+        run: |
+          node --test --test-timeout=30000 --test-name-pattern=Firefox \
+            test/background.test.js test/extension-packaging.test.js test/large-transfer.test.js \
+            test/platform-content.test.js test/request-security.test.js test/telemetry-delivery.test.js
+      - name: Install and verify Firefox and web-ext
+        run: |
+          root="$RUNNER_TEMP/cap-context-firefox"
+          mkdir -p "$root"
+          archive="$root/firefox.tar.xz"
+          curl --fail --location --silent --show-error --proto '=https' \
+            --retry 2 --retry-all-errors --retry-max-time 90 --connect-timeout 10 --max-time 60 \
+            --output "$archive" \
+            "https://archive.mozilla.org/pub/firefox/releases/$FIREFOX_VERSION/linux-x86_64/en-US/firefox-$FIREFOX_VERSION.tar.xz"
+          printf '%s  %s\n' "$FIREFOX_SHA512" "$archive" | sha512sum --check --strict
+          tar -xJf "$archive" -C "$root"
+          "$root/firefox/firefox" --version
+          npm install --prefix "$root/tools" --ignore-scripts --no-audit --no-fund "web-ext@$WEB_EXT_VERSION"
+          {
+            echo "FIREFOX_PATH=$root/firefox/firefox"
+            echo "WEB_EXT_BIN=$root/tools/node_modules/web-ext/bin/web-ext.js"
+          } >> "$GITHUB_ENV"
+      - name: Installed Firefox transfer smoke
+        env:
+          MOZ_HEADLESS: "1"
+        run: npm run test:firefox-smoke

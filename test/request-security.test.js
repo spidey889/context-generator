@@ -21,7 +21,7 @@ const {
 const CHROME_ORIGIN = `chrome-extension://${"a".repeat(32)}`;
 const FIREFOX_ORIGIN = "moz-extension://4f6cd370-29a4-4ea1-bf5d-548f5f79f112";
 
-test("CORS accepts extension schemes and never reflects ordinary web origins", () => {
+test("CORS accepts Chrome and Firefox extension schemes and never reflects ordinary web origins", () => {
   assert.equal(isAllowedExtensionOrigin(CHROME_ORIGIN), true);
   assert.equal(isAllowedExtensionOrigin(FIREFOX_ORIGIN), true);
   assert.equal(isAllowedExtensionOrigin("https://spidey889.github.io"), false);
@@ -69,7 +69,7 @@ test("preflight is limited to POST and the two required extension headers", () =
   })), false);
 });
 
-test("extension origins remain compatible with workers started before the client marker shipped", () => {
+test("Chrome and Firefox extension origins remain compatible with workers started before the client marker shipped", () => {
   assert.equal(isTrustedExtensionRequest(makeRequest()), true);
   assert.equal(isTrustedExtensionRequest(makeRequest({ headers: { origin: FIREFOX_ORIGIN } })), true);
   assert.equal(isTrustedExtensionRequest(makeRequest({

@@ -44,6 +44,28 @@ test("Chromium loads only its worker; Firefox packaging preserves identity and c
   assert.equal(fs.readFileSync(path.join(source, "manifest.json"), "utf8"), original);
 });
 
+test("Firefox packaging loads every Chromium worker helper in order", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "cap-context-firefox-helpers-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const source = path.join(root, "extension");
+  fs.cpSync(path.join(__dirname, "../extension"), source, { recursive: true });
+  const chromium = JSON.parse(fs.readFileSync(path.join(source, "manifest.json"), "utf8"));
+  const worker = chromium.background.service_worker;
+  const workerSource = fs.readFileSync(path.join(source, worker), "utf8");
+  const helpers = [...workerSource.matchAll(/\bimportScripts\(([^)]*)\)/g)].flatMap(([, args]) => {
+    // Worker imports are static literals. If the pattern changes, don't
+    // silently omit a helper from the Firefox comparison.
+    assert.match(args, /^\s*(["'][^"'\r\n]+["'])(?:\s*,\s*["'][^"'\r\n]+["'])*\s*,?\s*$/);
+    return [...args.matchAll(/(["'])([^"'\r\n]+)\1/g)].map(match => match[2]);
+  });
+  assert.ok(helpers.length > 0, "Expected worker startup helpers");
+  const output = prepareFirefoxExtension(root);
+  const firefox = JSON.parse(fs.readFileSync(path.join(output, "manifest.json"), "utf8"));
+  assert.deepEqual(firefox.background.scripts, [...helpers, worker],
+    "Firefox must load all Chromium worker helpers before its background script");
+  for (const file of helpers) assert.ok(fs.existsSync(path.join(output, file)), file);
+});
+
 test("the shipped Chrome manifest wires capture and the Orb on every supported chat host", () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "../extension/manifest.json"), "utf8"));
   const networkCapture = [
