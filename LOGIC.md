@@ -237,7 +237,7 @@ A coded `script_inject` delivery event records the browser's first bundled-scrip
 | Observation | Expected behavior |
 | --- | --- |
 | Prepared tab usable | Recheck platform and new-chat route. Focus Claude, ChatGPT, Gemini and Grok before paste. DeepSeek can paste inactive. Short local transfers require focus. |
-| Gemini welcome screen | Ignore native zero-state nodes and strip their contents from cloned ancestor candidates. The history scroller can match the generic markdown selector and inherit an assistant role. Real turns outside the welcome subtree still block insertion. |
+| Gemini welcome screen | Ignore the native zero-state card, banners and disclaimers, and strip their contents from cloned ancestor candidates. The history scroller can match the generic markdown selector and inherit an assistant role. Real turns outside the welcome subtree still block insertion. |
 | Tab ID gone | `sendMessageWhenReady` checks `chrome.tabs.get` after a transport error. “No tab with id” confirms absence. It cannot explain who closed it. Reuse the carry in one fresh tab when eligible. |
 | ChatGPT reloads before finding the editor | Retry once in the same tab only after an explicit pre-editor reload signal and renewed URL, source and deadline checks. |
 | Live tab loses its reply | Insertion may already have happened. Never blindly replay an unconfirmed paste. A missing receiver before delivery is a different case. |

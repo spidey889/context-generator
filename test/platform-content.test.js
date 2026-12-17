@@ -1036,6 +1036,32 @@ clockTest("Gemini's native welcome screen stays empty and accepts a destination 
   }
 });
 
+clockTest("Gemini excludes native zero-state banners and disclaimers, but still protects real turns", async () => {
+  const text = "Complete synthetic handoff";
+  for (const tag of ["zero-state-banners", "zero-state-disclaimers"]) {
+    for (const hasRealTurn of [false, true]) {
+      const scaffold = new FakeElement({ tag });
+      const notice = new FakeElement({ text: "Gemini displays a notice in the empty chat.", attrs: { class: "message-text" } });
+      const history = new FakeElement({ tag: "infinite-scroller", attrs: { class: "enable-lr26-markdown-styling", "aria-label": "Gemini" } });
+      const turn = new FakeElement({ tag: "user-query", text: "A real earlier message." });
+      const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Ask Gemini" } });
+      history.appendChild(scaffold);
+      scaffold.appendChild(notice);
+      if (hasRealTurn) history.appendChild(turn);
+      const hooks = loadPlatformContent([notice, editor, ...(hasRealTurn ? [turn] : [])], "gemini.google.com", { pathname: "/app" });
+      assert.equal(hooks.getDetectedConversationMessageCount(), hasRealTurn ? 1 : 0, tag);
+      if (hasRealTurn) {
+        await assert.rejects(hooks.pasteIntoPlatform(text, "gemini"), error => error.diagnostics.error_code === "destination_not_new_chat");
+        assert.equal(editor.value, "");
+      } else {
+        await hooks.pasteIntoPlatform(text, "gemini");
+        assert.equal(editor.value, text);
+        assert.equal(editor.clicks, 1);
+      }
+    }
+  }
+});
+
 test("Gemini counts messages mentioning prompts but ignores standalone labels", () => {
   const count = text => loadPlatformContent([new FakeElement({ tag: "user-query", text })],
     "gemini.google.com", { pathname: "/app" }).getDetectedConversationMessageCount();

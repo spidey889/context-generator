@@ -620,7 +620,7 @@ function destinationFixture() {
 </head>
 <body>
   ${process.env.CAP_CONTEXT_DRAFT_TRANSFER_SMOKE === "1" ? '<button type="button">Sign in</button>' : ''}
-  ${GEMINI_DESTINATION_SMOKE ? '<infinite-scroller class="chat-history enable-lr26-markdown-styling" aria-label="Gemini"><modular-zero-state><div class="zero-state-container"><assistant-messages-primary><div class="assistant-messages-primary-container visible-primary-message"><h1><span class="message-text">Where should we start?</span></h1></div></assistant-messages-primary></div></modular-zero-state></infinite-scroller>' : ''}
+  ${GEMINI_DESTINATION_SMOKE ? '<infinite-scroller data-test-id="chat-history-container" class="chat-history enable-lr26-markdown-styling" aria-label="Gemini"><zero-state-banners><span class="message-text">Synthetic welcome banner.</span></zero-state-banners><modular-zero-state><div class="zero-state-container"><assistant-messages-primary><div class="assistant-messages-primary-container visible-primary-message"><h1><span class="message-text">Where should we start?</span></h1></div></assistant-messages-primary></div></modular-zero-state><zero-state-disclaimers><span class="message-text">Synthetic welcome disclaimer.</span></zero-state-disclaimers></infinite-scroller>' : ''}
   <form data-testid="composer">
     ${CHATGPT_DELAYED_COMPOSER_SMOKE ? '<div id="chatgpt-typing-area"></div>' : GEMINI_DESTINATION_SMOKE ? '<div class="text-input-field"><rich-textarea><div id="gemini-editor" class="ql-editor" role="textbox" aria-label="Enter a prompt for Gemini" contenteditable="false" aria-disabled="true"></div></rich-textarea></div>' : '<textarea aria-label="Message Claude"></textarea>'}
     <button id="send-button" type="button">Send</button>

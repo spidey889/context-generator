@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-11-02-notice-dismiss-v250";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-gemini-welcome-v251";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -243,7 +243,8 @@
   const HANDOFF_ACTIVITY_LINE_START = 0.05;
   const HANDOFF_ACTIVITY_LINE_MAX = 0.9;
   const HANDOFF_FINAL_PAINT_WAIT_MS = 120;
-  const GEMINI_WELCOME_SELECTOR = "modular-zero-state, .zero-state-container";
+  // Banners and disclaimers can be siblings of the main zero-state container.
+  const GEMINI_WELCOME_SELECTOR = "modular-zero-state, .zero-state-container, zero-state-banners, zero-state-disclaimers";
   const GENERIC_CONVERSATION_SELECTORS = [
     "[data-message-author-role]",
     "[data-testid*='conversation' i]",
