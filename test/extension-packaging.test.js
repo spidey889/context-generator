@@ -5,7 +5,7 @@ const path = require("node:path");
 const test = require("node:test");
 const { prepareFirefoxExtension } = require("../scripts/prepare-firefox-extension");
 
-test("Chromium loads only its worker; Firefox packaging preserves identity and current source files", t => {
+test("Firefox: Chromium loads only its worker; packaging preserves identity and current source files", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cap-context-packaging-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const source = path.join(root, "extension");
@@ -44,7 +44,7 @@ test("Chromium loads only its worker; Firefox packaging preserves identity and c
   assert.equal(fs.readFileSync(path.join(source, "manifest.json"), "utf8"), original);
 });
 
-test("Firefox packaging loads every Chromium worker helper in order", t => {
+test("Firefox: packaging loads every Chromium worker helper in order", t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "cap-context-firefox-helpers-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const source = path.join(root, "extension");

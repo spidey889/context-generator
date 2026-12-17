@@ -331,7 +331,7 @@ test("background cannot count completed parts after final summary failure", asyn
   assert.equal(state.proofs.size, 0);
 });
 
-test("large Firefox transfers recheck consent for each part and the final request", async () => {
+test("Firefox: large transfers recheck consent for each part and the final request", async () => {
   let granted = true;
   const requests = [];
   const state = backgroundFixture(async (_url, options) => {

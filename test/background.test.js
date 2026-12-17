@@ -134,7 +134,7 @@ test("production worker never imports the absent local preview dependency", () =
   assert.deepEqual(imports, [], "Chromium must not discover a nonexistent preview dependency at installation.");
 });
 
-test("Firefox summaries still work after declining diagnostics and omit even a prepared identity", async () => {
+test("Firefox: summaries still work after declining diagnostics and omit even a prepared identity", async () => {
   const requests = [];
   const consent = { granted: true };
   const send = loadBackgroundForSummaryTest(async (_url, options) => {
