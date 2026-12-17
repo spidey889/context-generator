@@ -241,7 +241,8 @@ A coded `script_inject` delivery event records the browser's first bundled-scrip
 | Gemini welcome screen | Ignore the native zero-state card, banners and disclaimers, and strip their contents from cloned ancestor candidates. The history scroller can match the generic markdown selector and inherit an assistant role. Real turns outside the welcome subtree still block insertion. |
 | Tab ID gone | `sendMessageWhenReady` checks `chrome.tabs.get` after a transport error. “No tab with id” confirms absence. It cannot explain who closed it. Reuse the carry in one fresh tab when eligible. |
 | ChatGPT reloads before finding the editor | Retry once in the same tab only after an explicit pre-editor reload signal and renewed URL, source and deadline checks. |
-| Live tab loses its reply | Insertion may already have happened. Never blindly replay an unconfirmed paste. A missing receiver before delivery is a different case. |
+| Active check has no usable reply | The destination needs an explicit positive source check before it writes. An unconfirmed check stops the attempt and leaves Copy Summary available instead of trying a fresh tab. |
+| Live tab or worker loses its paste reply | Insertion may already have happened. Keep the full Copy Summary with the unconfirmed warning, and do not mark the source complete or blindly replay. An explicitly missing destination receiver before delivery is a different case. |
 | Draft, sign-in, navigation or wrong editor | Protect existing content. Revalidate after focus and remount. Never replace a draft or use a search field as a fallback. |
 | Automatic delivery exhausted | Offer manual recovery where safe. Check `recovery_events` for `box_shown` versus `copy_succeeded`. Copy success does not change the original paste outcome. |
 
