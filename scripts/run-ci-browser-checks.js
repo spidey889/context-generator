@@ -16,6 +16,9 @@ function getBrowserChecks(extended = false) {
     check("handoff-palette", "Handoff palette under strict CSP", 60, { CAP_CONTEXT_HANDOFF_PALETTE_SMOKE: "1", CAP_CONTEXT_HANDOFF_CSP_SMOKE: "1" }),
     check("gemini-dense-paste", "Gemini retains a 9,000-line carry before timeout", 120, { CAP_CONTEXT_GEMINI_LARGE_PASTE_SMOKE: "dense" }),
     check("chatgpt-paste", "ChatGPT long paste stays in the editor once", 120, { CAP_CONTEXT_CHATGPT_PASTE_SMOKE: "1" }),
+    check("chatgpt-delayed-composer", "DeepSeek Orb to a delayed ChatGPT composer without sending", 90, {
+      CAP_CONTEXT_JSON_SMOKE: "deepseek", CAP_CONTEXT_CHATGPT_DELAYED_COMPOSER_SMOKE: "1"
+    }),
     check("deepseek-paste", "DeepSeek verified Send and deferred activation", 90, { CAP_CONTEXT_DEEPSEEK_PASTE_SMOKE: "1" }),
     check("draft-transfer", "First draft opens both copy dialogs", 120, { CAP_CONTEXT_DRAFT_TRANSFER_SMOKE: "1", CAP_CONTEXT_TELEMETRY_SMOKE: "1" }),
     { ...check("sign-in-recovery", "Login redirect, full copy recovery and sign-in reminder", 90), script: "scripts/run-sign-in-recovery-smoke.js" },
