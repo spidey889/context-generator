@@ -81,3 +81,13 @@ test("the shipped Chrome manifest wires capture and the Orb on every supported c
     ], `${host} must get capture and the Orb in the correct worlds at the correct time`);
   }
 });
+
+test("the analysis bridge runs only on the Analysis pages", () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "../extension/manifest.json"), "utf8"));
+  const bridges = manifest.content_scripts.filter(({ js }) => js.includes("analysis-bridge.js"));
+  assert.equal(bridges.length, 1, "Expected exactly one analysis bridge entry");
+  assert.deepEqual([...bridges[0].matches].sort(), [
+    "https://spreadz.in/analysis*",
+    "https://spidey889.github.io/context-generator/analysis*"
+  ].sort(), "The analysis bridge must not run outside the Analysis pages");
+});
