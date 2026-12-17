@@ -19,6 +19,20 @@ test("specific incomplete-history reasons survive both relays and reject arbitra
   }
 });
 
+test("delivery injection observations fit both relay contracts without leaking browser strings", async () => {
+  const edge = await import("../supabase/functions/transfer-telemetry/validation.mjs");
+  const terminal = { event: "failure", at_ms: 200, code: "destination_tab_closed" };
+  for (const code of ["client_not_allowed", "destination_tab_unavailable", "destination_tab_closed", "extension_reloaded", "unknown_error", "PRIVATE browser URL"]) {
+    const observed = { event: "script_inject", at_ms: 80, code };
+    const report = payload({ diagnostics: { version: 1, error_code: "destination_tab_closed", delivery_events: [observed, terminal] } });
+    for (const validate of [validateTelemetryPayload, edge.validateTelemetryPayload]) {
+      const accepted = validate(report);
+      if (code.startsWith("PRIVATE")) assert.equal(accepted, null);
+      else assert.deepEqual(accepted.diagnostics, report.diagnostics);
+    }
+  }
+});
+
 test("source failure page flags admit booleans only through both relays", async () => {
   const edge = await import("../supabase/functions/transfer-telemetry/validation.mjs");
   for (const key of ["source_loading", "source_auth_prompt", "source_error_prompt", "source_challenge_prompt"]) {

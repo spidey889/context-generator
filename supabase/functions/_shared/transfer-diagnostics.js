@@ -316,10 +316,15 @@
     // envelope bound. Validation still rejects every unknown key/value.
     while (JSON.stringify(result).length > 12288) {
       const lists = [result, result.prepared_diagnostics].filter(Boolean)
-        .flatMap(owner => ["events", "delivery_events", "paste_events"].map(key => ({ owner, list: owner[key] })))
-        .filter(({ list }) => Array.isArray(list) && list.length > 2).sort((a, b) => b.list.length - a.list.length);
+        .flatMap(owner => ["events", "delivery_events", "paste_events"].map(key => {
+          const list = owner[key];
+          const removable = Array.isArray(list) ? list.findIndex((entry, index) => index > 0 && index < list.length - 1
+            && !(key === "delivery_events" && entry?.event === "script_inject" && entry.code)) : -1;
+          return { owner, list, removable };
+        }))
+        .filter(({ removable }) => removable > 0).sort((a, b) => b.list.length - a.list.length);
       if (!lists.length) return null;
-      lists[0].list.splice(1, 1); lists[0].owner.events_truncated = true;
+      lists[0].list.splice(lists[0].removable, 1); lists[0].owner.events_truncated = true;
     }
     return validate(result);
   }
