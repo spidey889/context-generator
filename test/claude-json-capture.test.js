@@ -5,6 +5,7 @@ const vm = require("node:vm");
 const test = require("node:test");
 const { webcrypto, createHash } = require("node:crypto");
 const { clockTest } = require("./helpers/clock");
+const { controlledHistoryReads } = require("./helpers/native-picker-cancellation");
 const shouldRetryJson = require("./helpers/transfer-flow").loadTransferFlow().shouldRetrySourceJson;
 const scripts = new Map(["transfer-diagnostics.js", "json-capture-metrics.js", "claude-fetch-main.js", "claude-json-capture.js"].map(file =>
   [file, new vm.Script(fs.readFileSync(path.join(__dirname, "..", "extension", file), "utf8"), { filename: file })]));
@@ -121,6 +122,18 @@ test("Claude cancelling a background count releases the native read before a new
   controller.abort(); stalled = false;
   assert.equal(await stopped, true);
   assert.ok((await h.window.__capCaptureClaudeJson()).text.includes("Selected answer"));
+});
+
+test("Claude releasing an abandoned picker aborts history without cancelling the next selected read", { timeout: 3000 }, async () => {
+  const control = controlledHistoryReads();
+  const data = fixture();
+  const prompt = "Synthetic conversation details. ".repeat(31000);
+  data.chat_messages[0].content[0].text = prompt;
+  const h = setup(data, { resources: [endpoint], beforeMessage: control.observe, async fetchImpl(_url, options) {
+    await control.hold(options.signal);
+    return Response.json(data);
+  } });
+  await control.verify("claude", h, `Claude conversation:\n\nUser: ${prompt}\n\nAssistant: Private reasoning\n\nSelected answer`);
 });
 
 test("Claude follows the selected leaf despite malformed IDs and duplicate unused replies", async () => {

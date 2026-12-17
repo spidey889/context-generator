@@ -3,7 +3,7 @@
   if (!platform || !globalThis.__capNetworkJsonData) return;
   // Advance readiness version with adapter/contract changes: old MAIN closures
   // can survive extension reloads and must be replaced before a new capture.
-  const version = platform === "deepseek" ? 39 : platform === "grok" ? 25 : 22, channel = "cap-context-network-json-v1";
+  const version = platform === "deepseek" ? 40 : platform === "grok" ? 26 : 23, channel = "cap-context-network-json-v1";
   // Keep the bridge's reply timeout two seconds beyond this download budget.
   const captureTimeoutMs = platform === "deepseek" ? 60000 : 25000;
   // Bound the whole download, including unused branches, separately from text.
@@ -23,7 +23,7 @@
     const pattern = platform === "gemini" ? /\/app\/([^/]+)\/?$/ : platform === "grok" ? /\/c\/([^/]+)\/?$/ : /\/a\/chat\/s\/([^/]+)\/?$/;
     return { chat: location.pathname.match(pattern)?.[1], selected: platform === "grok" ? new URL(location.href).searchParams.get("rid") : null };
   };
-  let active = null, activeAuth = null, activeMeasurementId = null, onAuthObserved = null;
+  let active = null, activeAuth = null, activeMeasurementId = null, activeCaptureId = null, onAuthObserved = null;
   // A cached chat or extension reload can precede our request observer. Use
   // DeepSeek's own current session, not a request that may never happen again.
   // Keep this credential in MAIN memory and send it only to same-origin history.
@@ -127,6 +127,10 @@
       if (activeMeasurementId === request.id) active?.abort("measurement_cancelled");
       return;
     }
+    if (request.type === "cancel_capture") {
+      if (activeCaptureId === request.id) active?.abort("capture_cancelled");
+      return;
+    }
     if (request.type === "ping") {
       publishReplyState();
       if (platform === "grok" || ownsObservation()) window.postMessage({ channel, type: "pong", platform, version, id: request.id }, location.origin);
@@ -158,6 +162,7 @@
     };
     active = controller;
     activeMeasurementId = measureOnly ? request.id : null;
+    activeCaptureId = measureOnly ? null : request.id;
     const timer = setTimeout(() => controller.abort("capture_timeout"), captureTimeoutMs);
     const check = () => {
       const now = current();
@@ -541,7 +546,7 @@
       window.navigation?.removeEventListener("navigate", changed);
       window.removeEventListener("popstate", changed);
       if (platform === "deepseek") window.removeEventListener("storage", sessionChanged);
-      if (active === controller) { active = null; activeAuth = null; activeMeasurementId = null; }
+      if (active === controller) { active = null; activeAuth = null; activeMeasurementId = null; activeCaptureId = null; }
       // Release the native read before resolving its count, so a new transfer
       // cannot race cancelled sibling downloads and get a false busy failure.
       if (measureOnly) {

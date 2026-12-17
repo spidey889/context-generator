@@ -484,6 +484,48 @@ test("ChatGPT queued picker cancellation skips its download and selection retain
   }
 });
 
+test("picker dismissal aborts unselected work but keeps a destination click's pending read", async () => {
+  const start = source.indexOf("  function hideDestinationSheet(");
+  const end = source.indexOf("  function trackDestinationBackdropCutout(", start);
+  const hide = new vm.Script(source.slice(start, end));
+  for (const selected of [false, true]) {
+    const { context, calls } = harness("claude", { mode: "success" });
+    Object.assign(context, {
+      destinationSheetWarmupTimer: null, destinationSheetHideTimer: null, destinationSheetPathname: null,
+      DESTINATION_SHEET_ID: "picker", DESTINATION_SHEET_BACKDROP_ID: "backdrop", BUBBLE_ID: "orb",
+      inlineBubble: null, claudeInlineMount: null, chatGptInlineMount: null, providerInlineMount: null,
+      releaseDestinationSheetBackdrop() {}
+    });
+    hide.runInContext(context);
+    const settings = deferred(), started = deferred(), response = deferred();
+    context.remoteControlsReady = settings.promise;
+    let signal;
+    context.window.__capCaptureClaudeJson = (_path, currentSignal) => {
+      calls.json++;
+      signal = currentSignal;
+      started.resolve();
+      return response.promise;
+    };
+    context.startPickerJsonCapture();
+    await started.promise;
+    const entry = context.pickerJsonCapture, pending = entry.promise;
+    const transfer = selected ? context.start("chatgpt") : null;
+    context.hideDestinationSheet({ immediate: true });
+    assert.equal(signal.aborted, !selected);
+    assert.equal(context.pickerJsonCapture, selected ? entry : null);
+    response.resolve({ text: "Original read", messageTurnCount: 2 });
+    settings.resolve();
+    if (selected) {
+      await transfer;
+      assert.equal(calls.json, 1);
+      assert.equal(calls.flows[0].text, "Original read");
+    } else {
+      assert.equal((await pending).capture, undefined);
+      assert.equal(calls.flows.length, 0);
+    }
+  }
+});
+
 test("closing the picker immediately releases its snapshot and drops late results", async () => {
   for (const ready of [false, true]) {
     const { context, calls } = harness("chatgpt", { mode: "success" });
