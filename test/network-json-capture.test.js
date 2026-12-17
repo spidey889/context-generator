@@ -6,6 +6,7 @@ const vm = require("node:vm");
 const test = require("node:test");
 const { webcrypto } = require("node:crypto");
 const { clockTest } = require("./helpers/clock");
+const { controlledHistoryReads } = require("./helpers/native-picker-cancellation");
 const { fixtures, rpcFrame, geminiTurn, prompt } = require("./network-json-fixtures");
 const files = ["network-json-data.js", "network-fetch-main.js", "network-json-capture.js"];
 const scripts = new Map(["transfer-diagnostics.js", "json-capture-metrics.js", ...files].map(file =>
@@ -22,6 +23,18 @@ for (const platform of ["grok", "deepseek"]) test(`${platform}: incomplete histo
     return true;
   });
 });
+
+for (const platform of ["gemini", "grok", "deepseek"]) {
+  test(`${platform} releasing an abandoned picker aborts history without cancelling the next selected read`, { timeout: 3000 }, async () => {
+    const control = controlledHistoryReads();
+    const h = setup(platform, undefined, { beforeMessage: control.observe, async responseTransform(response) {
+      await control.hold(h.requests.at(-1).options.signal);
+      return response;
+    } });
+    await h.observe();
+    await control.verify(platform, h, h.fixture.expected);
+  });
+}
 
 test("Gemini incomplete RPC frames retain distinct guard reasons", async () => {
   const h = setup("gemini");
@@ -1162,7 +1175,7 @@ test("DeepSeek: one incomplete upload preserves siblings and a fresh capture ret
   assert.ok(!capture.text.includes(f.files[f.uploads[0].id]));
   assert.equal(h.requests.length, 8, "only the failed file retries before the missing-file notice");
   assert.equal(aborted.length, 0);
-  assert.equal(h.window.__capNetworkFetchState.version, 39);
+  assert.equal(h.window.__capNetworkFetchState.version, 40);
   assert.equal(h.navigationListeners(), 0);
   assert.equal(h.listeners.size, 2);
   healthy = true;
@@ -1303,7 +1316,7 @@ for (const platform of ["gemini", "grok", "deepseek"]) test(`${platform}: the pr
   old.version = platform === "deepseek" ? 38 : platform === "gemini" ? 21 : 24;
   h.reinstall(files[1]);
   assert.notEqual(h.window.__capNetworkFetchState, old);
-  assert.equal(h.window.__capNetworkFetchState.version, platform === "deepseek" ? 39 : platform === "grok" ? 25 : 22);
+  assert.equal(h.window.__capNetworkFetchState.version, platform === "deepseek" ? 40 : platform === "grok" ? 26 : 23);
   assert.equal(h.listeners.size, 2);
   assert.equal((await h.window.__capCaptureNetworkJson()).text, h.fixture.expected);
 });

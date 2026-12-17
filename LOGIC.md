@@ -52,7 +52,7 @@ foreach ($line in Get-Content -Encoding utf8 LOGIC.md) {
 
 | Event | What survives | Guard to preserve |
 | --- | --- | --- |
-| Picker closes before selection | No transfer owns the prefetch | Abort the discarded read. Do not cancel a read already claimed by selection. |
+| Picker closes before selection | No transfer owns the prefetch | Abort the discarded read on all five platforms and wait for the native reader to release its slot before starting another. Do not cancel a read already claimed by selection. |
 | Same source starts another request | The active attempt owns the lock | A repeat click cannot create another attempt, failure or receipt. A late result must match the owner even if the URL matches again. |
 | Escape or source tab closes | Reporting can finish independently | Revoke the operation before waiting on storage or network. A tab created after cancellation must be cleaned up. Only remove tabs created by that operation. |
 | Source tab starts a new document | The tab ID may stay the same | Treat the old document as interrupted. Never paste its delayed result into the new flow. |

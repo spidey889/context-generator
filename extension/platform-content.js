@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-11-02-notice-dismiss-v249";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-11-02-notice-dismiss-v250";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -8221,7 +8221,9 @@
   function hideDestinationSheet({ immediate = false, preserveBackdrop = false, restoreFocus = true } = {}) {
     clearTimeout(destinationSheetWarmupTimer);
     destinationSheetWarmupTimer = null;
-    if (!preserveBackdrop) clearPickerJsonCapture();
+    // The tile click claims its prefetch before the handoff (or controls) can yield.
+    const selectionOwnsCapture = isRunning && activeTransferTrace && pickerJsonCapture?.trace === activeTransferTrace;
+    if (!preserveBackdrop && !selectionOwnsCapture) clearPickerJsonCapture();
     destinationSheetPathname = null;
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
     const backdrop = document.getElementById(DESTINATION_SHEET_BACKDROP_ID);
@@ -8536,8 +8538,8 @@
     traceChatGptCapture("picker_close", { selected: entry.selected });
     entry.discarded = true;
     entry.guard.dispose();
-    // ChatGPT must stop an abandoned native read, not just discard its text:
-    // otherwise reopening queues behind work the owner already dismissed.
+    // Stop the abandoned read, not just its result. Reopening must not wait
+    // behind a history request the user already dismissed.
     entry.controller?.abort();
     // Release source text now; the shared queue still awaits native cleanup.
     entry.promise = null;
@@ -8641,9 +8643,11 @@
         : currentPlatform.id === "claude" ? window.__capCaptureClaudeJson
           : currentPlatform.id === "chatgpt" ? window.__capCaptureChatGptJson : window.__capCaptureNetworkJson;
       if (typeof captureJson !== "function") throw createDiagnosticError(`Refresh ${currentPlatform.name} to enable JSON capture.`, "capture_json_unavailable");
-      const read = captureJson(expectedPath, measureOnly ? transferTrace?.domSizeCheck?.controller.signal
-        : currentPlatform.id === "chatgpt" ? signal || undefined : omitLargeFiles || undefined,
-        measureOnly ? transferTrace?.domSizeCheck?.onEstimate : onProgress);
+      const read = measureOnly
+        ? captureJson(expectedPath, transferTrace?.domSizeCheck?.controller.signal, transferTrace?.domSizeCheck?.onEstimate)
+        : currentPlatform.id === "claude" || currentPlatform.id === "chatgpt"
+          ? captureJson(expectedPath, signal || undefined, onProgress)
+          : captureJson(expectedPath, omitLargeFiles || undefined, onProgress, signal || undefined);
       return Promise.resolve(read).then(capture => {
         if (remoteFeatureDisabled("jsonCapture")) throw remoteDisabledError("jsonCapture");
         traceChatGptCapture("queue_done", { queue, ok: true, elapsed_ms: Date.now() - queuedAt });
@@ -8673,7 +8677,7 @@
       url: window.location.href,
       state: getPickerConversationState(),
       guard: createConversationGuard("The conversation changed during capture."),
-      ...(currentPlatform.id === "chatgpt" ? { controller: new AbortController() } : {}),
+      controller: new AbortController(),
       selected: false
     };
     pickerJsonCapture = entry;
