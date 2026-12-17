@@ -21,6 +21,23 @@ test("regular CI selects one composer recovery case while the extended run keeps
   assert.equal(extended[0].env.CAP_CONTEXT_PASTE_RECOVERY_SMOKE, "1");
 });
 
+test("the exact 3M installed-browser fixture runs once in the full offline suite", () => {
+  for (const extended of [false, true]) {
+    const checks = getBrowserChecks(extended);
+    const cases = checks.filter(check => check.id === "chatgpt-three-million");
+    assert.equal(cases.length, 1);
+    const previous = checks[checks.indexOf(cases[0]) - 1];
+    assert.equal(previous.id, "chatgpt-million");
+    assert.equal(previous.env.CAP_CONTEXT_LARGE_CHAT_SMOKE, "1000000");
+    const env = childEnvironment(cases[0], "artifacts", { CAP_CONTEXT_LIVE_TELEMETRY_SMOKE: "1" });
+    assert.deepEqual(env, {
+      CAP_CONTEXT_JSON_SMOKE: "chatgpt",
+      CAP_CONTEXT_LARGE_CHAT_SMOKE: "3000000",
+      CAP_CONTEXT_SMOKE_ARTIFACT_DIR: "artifacts"
+    });
+  }
+});
+
 test("ordinary transfer fixtures answer notice polling without counting summary or telemetry requests", async t => {
   const fixture = await startFixtureServer();
   t.after(async () => {

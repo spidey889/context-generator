@@ -127,7 +127,7 @@ During eligible DOM recovery, a fresh native measurement runs alongside scrollin
 | Native history response | 32,000,000 bytes | Includes metadata and unselected branches |
 | Supported text file | 4,100,000 bytes | Eligibility and decoding are separate checks |
 | Verified transcript | 8,000,000 JS string units and 32,000,000 UTF-8 bytes | Includes role labels and captured file text |
-| Ordinary API | 2,000,000 units, 4,000,000 text bytes, 4,400,000 request bytes | JSON escaping and metadata add bytes |
+| Ordinary API | 3,000,000 units, 4,000,000 text bytes, 4,400,000 request bytes | Above 2M, also enforce a 3,800,000-byte wrapped provider request limit |
 | Large API | 3,000,000 request bytes per call | The provider wraps the content again |
 
 Claude pasted cards, ChatGPT large pastes and DeepSeek supported files can produce `skippedFiles`. Keep readable content. Names alone cannot make an empty capture usable. DeepSeek → ChatGPT also uses `omittedFiles` for oversized files. The source combines both lists **after** carry assembly and quotes filenames as data in a re-upload request. Exclude unsupported bodies such as PDFs. Never upload files automatically.
@@ -155,11 +155,12 @@ Route on the untrimmed captured JavaScript `String.length` before JSON escaping.
 | Below 10,000 | Exact local carry. No summary request. | Paste recovery still applies |
 | 10,000–350,000 | `/api/summarize` · ordinary provider chain | Eligible failures retain the verified transcript for delivery |
 | 350,001–2,000,000 | Same endpoint · primary OpenRouter model then one available TokenHarbor key | Same ordinary recovery |
-| 2,000,001–4,000,000 | `/api/large-summary` · parallel parts | Mixed carry or manual copy as described below |
+| 2,000,001–3,000,000 | `/api/summarize` · one complete flat transcript if the request fits | Signed parallel parts on eligible size or context limits; otherwise existing full-text manual copy |
+| 3,000,001–4,000,000 | `/api/large-summary` · parallel parts | Mixed carry or manual copy as described below |
 | 4,000,001–8,000,000 | `/api/large-summary` · parallel parts up to 2M each | Full manual copy if any part or the merge fails |
 | Above 8,000,000 | Reject at capture | Never truncate to fit |
 
-For chats above 1M through 2M, the worker uses parts if the transcript exceeds 4,000,000 UTF-8 bytes or the serialized request exceeds 4,400,000 bytes. The server still accepts multipart requests above 1M from older extensions. OpenRouter reasoning stays disabled.
+For eligible ordinary chats above 1M through 3M, the worker uses parts if the transcript exceeds 4,000,000 UTF-8 bytes or the serialized request exceeds 4,400,000 bytes. In the new 2–3M range, a provider body that exceeds the wrapped byte limit, the old server's explicit size rejection, or an explicit pre-answer context refusal on every attempted route may also use parts under the original deadline. Do not split on a generic error, quota error, interruption, cancellation or after answer text has arrived. Byte limits do not guarantee that a model can fit the tokens. The first provider succeeding takes one provider call; the existing alternate route can add an attempt within the same ordinary request. Older clients can still send parts above 1M. OpenRouter reasoning stays disabled. The source handoff and full-text manual recovery above 2M are unchanged.
 
 An ordinary request can fail before reaching a provider. Check payload bytes, cancellation and extension reload first. The worker can reuse an ordinary summary from its two-minute memory cache. Check `summary_cache_hit`, `summary_mode` and `summary_fallback` before attributing a result to a model.
 
@@ -177,7 +178,7 @@ Use `createSummaryWithFallback` for route selection and `fetchWithRetry` for an 
 | --- | --- | --- |
 | Through 350k, both gateways | 270 s chain. With one OpenRouter model, start TokenHarbor at 45 s if still pending, or immediately on failure. The first complete accepted result cancels its peer. If neither completes, return the first useful token-limited answer before funded fallback. Both share 90 s including request setup. Overlap preserves the preview without resetting it or mixing deltas. Multiple OpenRouter candidates retain their sequential 45 s allocation. TokenHarbor keys share 45 s. | A temporary failure gets at most one same-model retry after 450 ms inside its existing slice. |
 | Through 350k, one gateway missing | TokenHarbor alone gets up to 90 s. Without TokenHarbor the first configured route gets up to 90 s. Remaining routes divide 180 s, at most 90 s each. | Enabling a candidate or switching keys does not extend the chain. |
-| 350,001 through 2M | One NVIDIA attempt and one TokenHarbor attempt, up to 90 s each. | No same-model retry. A configured backup key can stand in for an absent primary. No second TokenHarbor attempt. |
+| 350,001 through 3M when admitted on `/api/summarize` | One NVIDIA attempt and one TokenHarbor attempt, up to 90 s each. | No same-model retry. A configured backup key can stand in for an absent primary. No second TokenHarbor attempt. |
 
 With both gateways and all three funded routes available, the funded routes get up to 60 s each. A reservation in [funded-summary-budget.js](api/funded-summary-budget.js) precedes every Gemini or Mistral attempt, including retries. Shared IP and global UTC-day budgets must succeed before dispatch. A disconnected caller cancels pending work.
 
@@ -186,7 +187,7 @@ With both gateways and all three funded routes available, the funded routes get 
 **Which layer retries?**
 
 - Provider HTTP 500, 502, 503, 504 and 529 or equivalent transient error envelopes can qualify for the 450 ms retry. Authentication, billing and rate limits advance instead. OpenRouter 401/402 skips remaining candidates on that account.
-- The worker separately retries an interrupted ordinary response body once under the original overall deadline. It discards partial output and near-end hints. An initial fetch error, HTTP rejection or invalid result does not qualify for this body retry.
+- Through 2M, the worker separately retries an interrupted ordinary response body once under the original overall deadline. It discards partial output and near-end hints. An initial fetch error, HTTP rejection or invalid result does not qualify. The 2–3M ordinary route does not replay a lost body or advance to another provider after answer text is exposed.
 - The cache and in-flight sharing key includes the complete serialized model input. Native turn boundaries can distinguish identical flattened text. Keep at most eight cached results. One caller can cancel without aborting other waiters. The last waiter aborts unused work. A cache hit carries timing, never another attempt's signed proof.
 
 **Configuration traps.** `OPENROUTER_MAIN_API_KEY` can override `OPENROUTER_API_KEY` for ordinary calls only. The historical `OPENROUTER_DOTS_ENABLED` flag now controls the default NVIDIA candidate. Only the exact configured NVIDIA model allows OpenRouter data collection. A replacement defaults to deny. Check the [privacy disclosure](PRIVACY.md) before changing routing or collection.
@@ -292,7 +293,7 @@ Follow [queue and delivery](extension/background.js) from `persistActiveTransfer
 
 **Trust boundary.** `TELEMETRY_RELAY_SECRET` authenticates the private relay. `TELEMETRY_SIGNING_KEY` authenticates summary receipts. Mixing them up can leave valid-looking client reports without proof. A client model label, cached answer or successful paste cannot authenticate a remote model. Preserve the signed version with its receipt when compacting old reports. Do not infer a model or signed day for legacy evidence that lacks it.
 
-**Rollout order.** Verify a restorable backup and local migration replay. Apply additive SQL, align secrets, then update Edge, Vercel and the extension in that order. Keep older validators and receipts compatible with queued clients. Inspect [Edge handling](supabase/functions/transfer-telemetry/handler.mjs) and [database verification](scripts/check-verified-telemetry-db.js) before treating a successful local test as proof of a hosted rollout.
+**Rollout order.** Verify a restorable backup and local migration replay. Apply additive SQL, align secrets, then update Edge, Vercel and the extension in that order. Keep older validators and receipts compatible with queued clients. For the 3M ordinary route, the additive provider-failure limit and matching Edge validator come first, then the API and extension. Older extensions still split above 2M. Inspect [Edge handling](supabase/functions/transfer-telemetry/handler.mjs) and [database verification](scripts/check-verified-telemetry-db.js) before treating a successful local test as proof of a hosted rollout.
 
 ### Daily counts
 

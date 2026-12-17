@@ -93,12 +93,21 @@ if (GEMINI_LARGE_PASTE_SMOKE) {
 }
 const CHATGPT_FAILURE_SMOKE = JSON_SOURCE === "chatgpt" ? process.env.CAP_CONTEXT_CHATGPT_FAILURE_SMOKE || "" : "";
 const CHATGPT_PASTE_OVERSIZE_SMOKE = CHATGPT_FAILURE_SMOKE === "paste-oversize";
-// Opt-in native capture/worker/backend-admission/paste coverage at the new
-// boundary. Unicode also exercises the raised text-file and UTF-8 byte limits.
+// Opt-in native capture/worker/backend-admission/paste coverage. The 500k
+// and 1M cases preserve Unicode; the 3M ordinary route uses byte-safe filler.
 const LARGE_CHAT_SMOKE_CHARS = Number(process.env.CAP_CONTEXT_LARGE_CHAT_SMOKE || 0);
+const SINGLE_3M_SMOKE = LARGE_CHAT_SMOKE_CHARS === 3000000;
+const SINGLE_3M_FACTS = [
+  "SYNTHETIC_EARLY_3M: keep the approved fixture owner.\n",
+  "SYNTHETIC_MIDDLE_3M: preserve the verified middle decision.\n",
+  "SYNTHETIC_LATE_3M: leave the final draft unsent.\n"
+];
 if (LARGE_CHAT_SMOKE_CHARS) {
-  assert.ok(JSON_SOURCE === "chatgpt" && [500000, 1000000].includes(LARGE_CHAT_SMOKE_CHARS), "Large-chat smoke requires ChatGPT JSON and 500000 or 1000000 characters.");
-  const padding = "漢".repeat(LARGE_CHAT_SMOKE_CHARS - expectedChatGptConversation().length);
+  assert.ok(JSON_SOURCE === "chatgpt" && [500000, 1000000, 3000000].includes(LARGE_CHAT_SMOKE_CHARS),
+    "Large-chat smoke requires ChatGPT JSON and 500000, 1000000 or 3000000 characters.");
+  if (SINGLE_3M_SMOKE) assert.notEqual(process.env.CAP_CONTEXT_LIVE_TELEMETRY_SMOKE, "1", "The 3M fixture must stay local.");
+  const remaining = LARGE_CHAT_SMOKE_CHARS - expectedChatGptConversation().length;
+  const padding = SINGLE_3M_SMOKE ? single3mFixturePadding(remaining) : "漢".repeat(remaining);
   CHATGPT_PASTED_TEXT = CHATGPT_PASTED_TEXT.replace("CHATGPT_PASTE_END", `${padding}CHATGPT_PASTE_END`);
   CHATGPT_USER_PASTE = `${SOURCE_SENTINEL}\nJSON_ONLY_SENTINEL: earliest API-only turn.\n${CHATGPT_PASTED_TEXT}`;
   assert.equal(expectedChatGptConversation().length, LARGE_CHAT_SMOKE_CHARS);
@@ -618,6 +627,16 @@ function destinationFixture() {
   </form>
   <script>
     window.__capContextSmokeSendClicks = 0;
+    if (${SINGLE_3M_SMOKE}) {
+      const composer = document.querySelector("form textarea");
+      window.__capContextSmokeDraftWrites = 0;
+      window.__capContextSmokeSubmits = 0;
+      composer.addEventListener("input", () => { if (composer.value) window.__capContextSmokeDraftWrites++; });
+      composer.form.addEventListener("submit", event => {
+        event.preventDefault();
+        window.__capContextSmokeSubmits++;
+      });
+    }
     if (${GEMINI_DESTINATION_SMOKE}) {
       // Model Gemini mounting/restoring its native editor only after activation.
       // This keeps the fixture cold while preparation runs in a background tab.
@@ -676,6 +695,15 @@ function destinationFixture() {
   ${EARLY_HANDOFF_SMOKE ? '<script defer src="/destination-ready.js"></script>' : ""}
 </body>
 </html>`;
+}
+
+function single3mFixturePadding(size) {
+  const filler = "Synthetic workshop notes for checking a complete transcript. ";
+  const repeatTo = count => filler.repeat(Math.ceil(count / filler.length)).slice(0, count);
+  const remaining = size - SINGLE_3M_FACTS.reduce((total, fact) => total + fact.length, 0);
+  const half = Math.floor(remaining / 2);
+  return SINGLE_3M_FACTS[0] + repeatTo(half) + SINGLE_3M_FACTS[1]
+    + repeatTo(remaining - half) + SINGLE_3M_FACTS[2];
 }
 
 function expectedChatGptConversation() {
@@ -814,7 +842,7 @@ function serveEmptyUserNotice(request, response) {
 }
 
 async function startFixtureServer() {
-  const state = { summaryRequests: [], destinationRequests: 0, jsonRequests: 0, sessionRequests: 0, pasteDescriptorRequests: 0, pasteContentRequests: 0, fileReadsActive: 0, fileReadsPeak: 0, fileRedirects: 0, chatgptRequestUrls: [], claudeRequestUrls: [] };
+  const state = { summaryRequests: [], largeSummaryRequests: 0, destinationRequests: 0, jsonRequests: 0, sessionRequests: 0, pasteDescriptorRequests: 0, pasteContentRequests: 0, fileReadsActive: 0, fileReadsPeak: 0, fileRedirects: 0, chatgptRequestUrls: [], claudeRequestUrls: [] };
   const pickerLoadResponses = new Set();
   const pickerLoadImage = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>';
   state.pickerPreloadChecked = false;
@@ -950,6 +978,13 @@ async function startFixtureServer() {
         "Access-Control-Allow-Headers": "Content-Type, X-Cap-Context-Client"
       });
       response.end();
+      return;
+    }
+    if (SINGLE_3M_SMOKE && request.method === "POST" && url.pathname === "/api/large-summary") {
+      state.largeSummaryRequests++;
+      request.resume();
+      response.writeHead(400, { "Access-Control-Allow-Origin": "*", "Content-Type": "application/json" });
+      response.end(JSON.stringify({ code: "invalid_schema", error: "The 3M smoke expects no part or merge requests." }));
       return;
     }
     if (request.method === "POST" && url.pathname === "/api/summarize") {
@@ -3990,7 +4025,9 @@ async function run() {
       process.stdout.write("✓ JSON capture failure stops without DOM fallback or summary submission.\n");
       return;
     }
-    await waitFor(() => state.summaryRequests.length === 1, "one summary backend request");
+    await waitFor(() => state.summaryRequests.length === 1 || SINGLE_3M_SMOKE && state.largeSummaryRequests > 0,
+      "one summary backend request");
+    if (SINGLE_3M_SMOKE) assert.equal(state.largeSummaryRequests, 0, "The exact 3M transcript must not use the part or merge route.");
     const summaryInput = state.summaryRequests[0];
     const capturedConversation = validateSummarizeRequest({ headers: { "content-type": "application/json" }, body: summaryInput }).conversation;
     if (JSON_SOURCE === "chatgpt") {
@@ -4012,10 +4049,15 @@ async function run() {
         "Only failed capture and the independent DOM size check may read native history.");
       process.stdout.write(`✓ ${JSON_SOURCE} failed fast capture fell back to DOM within the same transfer.\n`);
     } else if (JSON_CAPTURE_SMOKE) {
-      assert.equal(summaryInput.conversation, undefined, "JSON capture sends one structured history, without a duplicate transcript.");
-      assert.ok(summaryInput.messages.length >= 2);
-      assert.equal(summaryInput.messages[0].role, GROK_FILE_ONLY_SMOKE || CHATGPT_PASTE_OVERSIZE_SMOKE ? "assistant" : "user");
-      assert.equal(summaryInput.messages.at(-1).role, "assistant");
+      if (SINGLE_3M_SMOKE) {
+        assert.equal(summaryInput.messages, undefined, "The 3M route sends one flat transcript, without a duplicate history.");
+        assert.equal(summaryInput.conversation, expectedChatGptConversation());
+      } else {
+        assert.equal(summaryInput.conversation, undefined, "JSON capture sends one structured history, without a duplicate transcript.");
+        assert.ok(summaryInput.messages.length >= 2);
+        assert.equal(summaryInput.messages[0].role, GROK_FILE_ONLY_SMOKE || CHATGPT_PASTE_OVERSIZE_SMOKE ? "assistant" : "user");
+        assert.equal(summaryInput.messages.at(-1).role, "assistant");
+      }
       assert.match(capturedConversation, new RegExp(`^${({claude:"Claude",chatgpt:"ChatGPT",gemini:"Gemini",grok:"Grok",deepseek:"DeepSeek"})[JSON_SOURCE]} conversation:`));
       if (!GROK_FILE_ONLY_SMOKE && !CHATGPT_PASTE_OVERSIZE_SMOKE) assert.match(capturedConversation, /JSON_ONLY_SENTINEL/);
       if (JSON_SOURCE === "claude") {
@@ -4031,7 +4073,12 @@ async function run() {
         assert.equal(capturedConversation, expectedChatGptConversation(), "Every own turn must reach the backend exactly once, including all middle history.");
         if (LARGE_CHAT_SMOKE_CHARS) {
           assert.equal(capturedConversation.length, LARGE_CHAT_SMOKE_CHARS);
-          process.stdout.write(`✓ Exact ${LARGE_CHAT_SMOKE_CHARS.toLocaleString("en-US")}-character Unicode transcript reached the backend in one request.\n`);
+          if (SINGLE_3M_SMOKE) {
+            const [early, middle, late] = SINGLE_3M_FACTS.map(fact => capturedConversation.indexOf(fact));
+            assert.ok(early >= 0 && early < 100000 && middle > 1400000 && middle < 1600000 && late > 2900000,
+              "The complete 3M transcript must include all three distributed facts.");
+          }
+          process.stdout.write(`✓ Exact ${LARGE_CHAT_SMOKE_CHARS.toLocaleString("en-US")}-character ${SINGLE_3M_SMOKE ? "flat" : "Unicode"} transcript reached the local backend in one request.\n`);
         }
         if (CHATGPT_PASTE_OVERSIZE_SMOKE) {
           assert.ok(!capturedConversation.includes(CHATGPT_PASTED_TEXT), "No prefix of the rejected attachment may enter capture.");
@@ -4213,7 +4260,15 @@ async function run() {
     if (LARGE_CHAT_SMOKE_CHARS) {
       assert.equal(remoteStats.capture.messageTurnCount, 122);
       assert.equal(remoteStats.capture.usefulTurnCount, 122);
-      assert.equal(state.summaryRequests[0].messages.length, 128, "Grouped counts must preserve every payload block.");
+      if (!SINGLE_3M_SMOKE)
+        assert.equal(state.summaryRequests[0].messages.length, 128, "Grouped counts must preserve every payload block.");
+    }
+    if (SINGLE_3M_SMOKE) {
+      assert.equal(state.largeSummaryRequests, 0, "No part or merge request should run before or after the ordinary response.");
+      assert.equal(state.destinationRequests, 1, "A 3M transfer opens exactly one destination.");
+      assert.deepEqual(await destinationSession.evaluate(`({
+        writes: window.__capContextSmokeDraftWrites, sends: window.__capContextSmokeSendClicks, submits: window.__capContextSmokeSubmits
+      })`), { writes: 1, sends: 0, submits: 0 }, "Insert exactly one unsent draft for a 3M transfer.");
     }
     if (JSON_SOURCE === "gemini") {
       if (JSON_FALLBACK_SMOKE) {

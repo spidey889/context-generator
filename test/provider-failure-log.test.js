@@ -40,9 +40,10 @@ test("provider rejection logs keep the specific cause without rejected output", 
 
 test("provider failure schema rejects private content, invalid limits and mismatched models", () => {
   assert.ok(schema.validate(event()));
+  assert.equal(schema.validate(event({ input_chars: 3000000 }))?.input_chars, 3000000);
   for (const changes of [{ error: "PRIVATE_BODY" }, { prompt: "PRIVATE_CHAT" }, { reasoning: "PRIVATE_THINKING" },
     { elapsed_ms: -1 }, { max_output_tokens: 0 }, { phase: "https://private.invalid" }, { provider: "gemini" },
-    { request_attempt: 3 }, { input_chars: 2000001 }, { occurred_at: "2026-02-31T00:00:00.000Z" },
+    { request_attempt: 3 }, { input_chars: 3000001 }, { occurred_at: "2026-02-31T00:00:00.000Z" },
     { failure_reason: "provider_empty", timeout_kind: "completion" }]) assert.equal(schema.validate(event(changes)), null);
 });
 
@@ -121,9 +122,11 @@ test("the private Edge writer accepts failure logs but rejects spoofed or expand
   assert.equal((await send({ kind: "provider_failure", event: event() }, "wrong")).status, 401);
   assert.equal((await send({ kind: "provider_failure", event: event({ message: "PRIVATE_CHAT" }) })).status, 400);
   assert.equal((await send({ kind: "provider_failure", event: event(), extra: true })).status, 400);
+  assert.equal((await send({ kind: "provider_failure", event: event({ input_chars: 3000001 }) })).status, 400);
   assert.equal(calls.length, 0);
-  assert.equal((await send({ kind: "provider_failure", event: event() })).status, 204);
-  assert.deepEqual(calls[0], { name: "record_provider_failure", args: { p_event: event() } });
+  const boundary = event({ input_chars: 3000000 });
+  assert.equal((await send({ kind: "provider_failure", event: boundary })).status, 204);
+  assert.deepEqual(calls[0], { name: "record_provider_failure", args: { p_event: boundary } });
 });
 
 for (const answerStarted of [false, true]) test(`provider timeout records ${answerStarted ? "answer stall" : "thinking wait"} before successful fallback`, async t => {

@@ -3,6 +3,7 @@ const test = require("node:test");
 
 const summarize = require("../api/summarize.js");
 const {
+  LEGACY_MAX_CONVERSATION_CHARS,
   MAX_CONVERSATION_CHARS,
   MAX_CONVERSATION_BYTES,
   MAX_REQUEST_BYTES,
@@ -113,7 +114,8 @@ test("summary endpoint accepts the exact pre-marker Chrome worker request shape"
 });
 
 test("backend schema accepts exactly one conversation string at the canonical limit", () => {
-  assert.equal(MAX_CONVERSATION_CHARS, 2000000);
+  assert.equal(LEGACY_MAX_CONVERSATION_CHARS, 2000000);
+  assert.equal(MAX_CONVERSATION_CHARS, 3000000);
   assert.equal(MAX_CONVERSATION_BYTES, 4000000);
   assert.equal(MAX_REQUEST_BYTES, 4400000);
 
@@ -121,12 +123,15 @@ test("backend schema accepts exactly one conversation string at the canonical li
     body: { conversation: "x".repeat(MAX_CONVERSATION_CHARS) }
   }));
   assert.equal(exactLimit.ok, true);
-  assert.equal(exactLimit.conversation.length, 2000000);
+  assert.equal(exactLimit.conversation.length, 3000000);
 
   const multibyteLimit = validateSummarizeRequest(makeRequest({
-    body: { conversation: "é".repeat(MAX_CONVERSATION_CHARS) }
+    body: { conversation: "é".repeat(MAX_CONVERSATION_BYTES / 2) }
   }));
   assert.equal(multibyteLimit.ok, true);
+  assert.equal(validateSummarizeRequest(makeRequest({
+    body: { conversation: multibyteLimit.conversation + "x" }
+  })).code, "conversation_too_large");
 
   const jsonEscapedLimit = validateSummarizeRequest(makeRequest({
     body: { conversation: "\u0001".repeat(350000) }
@@ -161,7 +166,7 @@ test("structured summary input preserves boundaries and enforces the two-million
   assert.equal(accepted.conversation, `ChatGPT conversation:\n\nUser: ${messages[0].text}\n\nAssistant: ${messages[1].text}`);
   const overhead = "ChatGPT conversation:\n\nUser: ".length;
   for (const character of ["x", "é"]) {
-    const limited = { platform: "ChatGPT", messages: [{ role: "user", text: character.repeat(MAX_CONVERSATION_CHARS - overhead) }] };
+    const limited = { platform: "ChatGPT", messages: [{ role: "user", text: character.repeat(LEGACY_MAX_CONVERSATION_CHARS - overhead) }] };
     assert.equal(validateSummarizeRequest(makeRequest({ body: limited })).ok, true);
     limited.messages[0].text += character;
     assert.equal(validateSummarizeRequest(makeRequest({ body: limited })).code, "conversation_too_large");

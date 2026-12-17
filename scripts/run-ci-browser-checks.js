@@ -28,6 +28,8 @@ function getBrowserChecks(extended = false, pasteRecovery = false) {
     check("json-retry", "JSON retry after offline picker capture", 120, { CAP_CONTEXT_JSON_SMOKE: "chatgpt", CAP_CONTEXT_JSON_RETRY_SMOKE: "1" }),
     check("source-reload", "Source reload and tab closure retain their database reports", 120, { CAP_CONTEXT_SOURCE_RELOAD_SMOKE: "1", CAP_CONTEXT_TELEMETRY_SMOKE: "1" }),
     check("chatgpt-million", "Pending capture handoff, million-character summary request and paste", 180, { CAP_CONTEXT_JSON_SMOKE: "chatgpt", CAP_CONTEXT_LARGE_CHAT_SMOKE: "1000000", CAP_CONTEXT_JSON_HANDOFF_SMOKE: "1" }),
+    check("chatgpt-three-million", "Exact 3M ChatGPT capture, one summary request and one unsent draft", 180,
+      { CAP_CONTEXT_JSON_SMOKE: "chatgpt", CAP_CONTEXT_LARGE_CHAT_SMOKE: "3000000" }),
     { ...check("large-transfer", "4M and 8M capture, complete part summaries and full local recovery", 120), script: "scripts/run-large-transfer-smoke.js" },
     check("deepseek-unavailable", "DeepSeek JSON recovery after an unavailable history", 120, { CAP_CONTEXT_JSON_SMOKE: "deepseek", CAP_CONTEXT_NETWORK_FAILURE_SMOKE: "unavailable" }),
     check("deepseek-files", "DeepSeek to new DeepSeek chat with retry, cached session and concurrent file capture", 180, { CAP_CONTEXT_JSON_SMOKE: "deepseek", CAP_CONTEXT_REPLY_SNAPSHOT_SMOKE: "1", CAP_CONTEXT_DEEPSEEK_SESSION_SMOKE: "1", CAP_CONTEXT_SAME_PLATFORM_SMOKE: "1", CAP_CONTEXT_RATE_LIMIT_RETRY_SMOKE: "1" }),

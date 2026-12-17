@@ -465,19 +465,129 @@ test("summary worker rejects oversized JSON before fetch and admits a full Unico
   assert.equal(calls, 1);
 });
 
-test("worker sends 2M in one request and partitions larger or byte-heavy chats", async () => {
+test("worker sends up to 3M once without trimming the newly eligible input or changing larger routing", async () => {
   const routes = [];
+  let expected;
   const send = loadBackgroundForSummaryTest(async (_url, request) => {
-    routes.push(["single", JSON.parse(request.body).conversation.length]);
+    const payload = JSON.parse(request.body);
+    assert.deepEqual(Object.keys(payload), ["conversation"]);
+    assert.equal(payload.conversation === expected, true, "send the complete verified transcript");
+    routes.push(["single", payload.conversation.length]);
     return Response.json({ summary: "Ordinary summary" });
   });
   send.stubLargeSummary(async text => {
+    assert.equal(text === expected, true, "the splitter also receives the complete original");
     routes.push(["parts", text.length]);
     return { summary: "Large summary" };
   });
-  for (const text of ["x".repeat(2000000), "x".repeat(2000001), "漢".repeat(1500000), "\u0001".repeat(1100000)])
+  const exact3M = " \r\n" + "x".repeat(2999995) + "\r\n";
+  for (const text of ["x".repeat(2000000), "x".repeat(2000001), exact3M, exact3M + "x", "漢".repeat(1500000), "\u0001".repeat(1100000)]) {
+    expected = text;
     assert.equal((await send(text)).ok, true);
-  assert.deepEqual(routes, [["single", 2000000], ["parts", 2000001], ["parts", 1500000], ["parts", 1100000]]);
+  }
+  assert.deepEqual(routes, [["single", 2000000], ["single", 2000001], ["single", 3000000], ["parts", 3000001],
+    ["parts", 1500000], ["parts", 1100000]]);
+});
+
+test("3M single requests retain exact encoded text and serialized JSON byte limits", async () => {
+  const bodySizes = [], splitInputs = [];
+  let expected;
+  const send = loadBackgroundForSummaryTest(async (_url, request) => {
+    assert.equal(JSON.parse(request.body).conversation === expected, true);
+    bodySizes.push(Buffer.byteLength(request.body));
+    return Response.json({ summary: "Ordinary summary" });
+  });
+  send.stubLargeSummary(async text => {
+    assert.equal(text === expected, true);
+    splitInputs.push(text.length);
+    return { summary: "Multipart summary" };
+  });
+  const textAtLimit = "x".repeat(2000000) + "é".repeat(1000000);
+  const escaped = 4400000 - 3000000 - Buffer.byteLength(JSON.stringify({ conversation: "" }));
+  const jsonAtLimit = '"'.repeat(escaped) + "x".repeat(3000000 - escaped);
+  for (const [text, summary] of [
+    [textAtLimit, "Ordinary summary"], [textAtLimit.slice(0, -1) + "€", "Multipart summary"],
+    [jsonAtLimit, "Ordinary summary"], [jsonAtLimit.slice(0, -1) + '"', "Multipart summary"]
+  ]) {
+    expected = text;
+    assert.equal((await send(text)).summary, summary);
+  }
+  assert.deepEqual(bodySizes, [4000000 + Buffer.byteLength(JSON.stringify({ conversation: "" })), 4400000]);
+  assert.deepEqual(splitInputs, [3000000, 3000000], "both one-byte excesses split before fetch");
+});
+
+function streamedSummaryEvents(...events) {
+  return new Response(events.map(event => JSON.stringify(event) + "\n").join(""),
+    { headers: { "content-type": "application/x-ndjson" } });
+}
+
+test("expanded ordinary summaries split once for typed body, legacy, and pre-output model capacity refusals", async () => {
+  const text = " \r\n" + "x".repeat(2000000) + "\r\n";
+  const deadline = Date.now() + 60000;
+  const contextRefusal = { type: "result", data: { ok: false, status: 413, code: "summary_failed", contextLengthExceeded: true } };
+  for (const response of [
+    Response.json({ code: "conversation_too_large" }, { status: 413 }),
+    Response.json({ code: "request_too_large" }, { status: 413 }),
+    streamedSummaryEvents({ type: "delta", text: "\n " }, contextRefusal)
+  ]) {
+    let ordinary = 0, parts = 0;
+    const send = loadBackgroundForSummaryTest(async (_url, request) => {
+      ordinary++;
+      assert.equal(JSON.parse(request.body).conversation === text, true);
+      return response;
+    });
+    send.stubLargeSummary(async (conversation, transferId, deadlineAt) => {
+      parts++;
+      assert.equal(conversation === text, true, "retry split with the same untrimmed transcript");
+      assert.equal(transferId, "cache-test");
+      assert.equal(deadlineAt, deadline);
+      return { summary: "Multipart recovery" };
+    });
+    assert.equal((await send(text, deadline)).summary, "Multipart recovery");
+    assert.deepEqual([ordinary, parts], [1, 1]);
+  }
+});
+
+test("expanded ordinary failures never split on untyped errors, after output, or take a body-read retry", async () => {
+  const text = "x".repeat(2000001);
+  for (const [kind, respond] of [
+    ["ordinary upstream error", () => Response.json({ code: "summary_failed" }, { status: 502 })],
+    ["bare transport limit", () => new Response("Payload Too Large", { status: 413 })],
+    ["mislabelled capacity", () => Response.json({ code: "conversation_too_large" }, { status: 400 })],
+    ["authorization", () => Response.json({ code: "client_not_allowed" }, { status: 403 })],
+    ["quota", () => Response.json({ code: "rate_limited" }, { status: 429 })],
+    ["provider output followed by reset and refusal", () => streamedSummaryEvents(
+      { type: "delta", text: "Partial provider output" }, { type: "reset" },
+      { type: "result", data: { ok: false, status: 413, code: "summary_failed", contextLengthExceeded: true } }
+    )],
+    ["interrupted body", () => ({ ok: true, status: 200, json: async () => { throw new TypeError("network error"); } })]
+  ]) {
+    let ordinary = 0, parts = 0;
+    const send = loadBackgroundForSummaryTest(async () => { ordinary++; return respond(); });
+    send.stubLargeSummary(async () => { parts++; return { summary: "Unexpected retry" }; });
+    assert.equal((await send(text)).ok, false, kind);
+    assert.deepEqual([ordinary, parts], [1, 0], kind);
+  }
+});
+
+test("expanded capacity fallback preserves owner cancellation and the original deadline", async () => {
+  for (const interruption of ["cancelled", "expired"]) {
+    let start, finish, parts = 0, fetches = 0, now = Date.now();
+    const ready = new Promise(resolve => { start = resolve; });
+    class Clock extends Date { static now() { return now; } }
+    const send = loadBackgroundForSummaryTest(async () => {
+      fetches++;
+      return new Promise(resolve => { finish = resolve; start(); });
+    }, { clock: Clock, tabs: [{ id: 9 }] });
+    send.stubLargeSummary(async () => { parts++; return { summary: "Unexpected split" }; });
+    const pending = send("x".repeat(2000001), now + 10000, 9);
+    await ready;
+    if (interruption === "cancelled") assert.equal((await send.cancel(9)).ok, true);
+    else now += 10000;
+    finish(Response.json({ code: "conversation_too_large" }, { status: 413 }));
+    assert.equal((await pending).code, interruption === "cancelled" ? "user_cancelled" : "transfer_timeout");
+    assert.deepEqual([fetches, parts], [1, 0]);
+  }
 });
 
 test("toolbar opens the picker on supported tabs without starting a transfer or RUN badge", async () => {
