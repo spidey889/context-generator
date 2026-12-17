@@ -273,7 +273,7 @@ These timers are nested. The destination checks source ownership before writing,
 
 1. Read `status`, `last_stage` and `failure_reason`. Match the installed `extension_version` to the source before using file and line numbers. A `started` row has no terminal report. Do not count it as a confirmed failure.
 2. Read `diagnostics.events` and the relevant subtrace. Use `json_attempts` for capture, `summary_response_failures` for transport, `provider_failures` for upstream responses, and `delivery_events` and `recovery_events` for paste and copy. Timings can have different starting points. See [field meanings](docs/transfer-diagnostics.md).
-3. Separate observed evidence from inference. A successful capture may include a failed file. A verified summary may precede a failed paste. A manual copy may succeed after both automatic tabs fail.
+3. Separate observed evidence from inference. A successful capture may include a failed file. A verified summary may precede a failed paste. A manual copy may succeed after both automatic tabs fail. In Supabase, `user_cancelled_manual_copy` distinguishes a confirmed “Copy instead” clipboard write and delivery stop from a plain cancellation. It does not mean the user pasted the text.
 
 ### Outbox and receipt recovery
 
