@@ -5456,7 +5456,7 @@ test("slow paste offers one passive source copy for the original ready handoff o
     "      runContextFlow, scrapeConversationText,"));
   const transcript = "Synthetic source conversation. ".repeat(450);
   const carry = "An exact summary.\n\nSecond line with  two spaces.";
-  for (const scenario of ["fast", "slow", "copy", "denied", "close", "fail", "early-fail", "cancel", "switch", "late-switch", "sent", "timeout", "existing"]) {
+  for (const scenario of ["fast", "slow", "copy", "denied", "close", "fail", "early-fail", "cancel", "switch", "late-switch", "sent", "timeout", "existing", "settled-copy", "newer-attempt"]) {
     const summary = Promise.withResolvers(), paste = Promise.withResolvers();
     const messages = [], writes = [];
     const hooks = loadPlatformContent([], "claude.ai", { initialScript, visibilityState: "hidden", pathname: "/chat/source",
@@ -5527,9 +5527,18 @@ test("slow paste offers one passive source copy for the original ready handoff o
       assert.equal(messages.length, before, "offer does not call worker, switch tabs, or change the attempt");
       assert.equal(writes.length, 0, "showing the offer does not touch the clipboard");
       if (scenario === "copy" || scenario === "denied") {
-        byId("copy").click(); await drain();
-        assert.deepEqual(writes, [carry]);
-        if (scenario === "denied") assert.match(byId("copy").textContent, /manually/);
+        byId("copy").click();
+        assert.deepEqual(writes, [carry], "clipboard starts in the click without waiting on cancellation");
+        const stops = messages.filter(m => m.type === "CANCEL_TRANSFER");
+        assert.equal(stops.length, 1);
+        assert.equal(stops[0].transferId, trace.id);
+        assert.equal(stops[0].preserveDestination, true, "no closing the target tab");
+        await drain();
+        if (scenario === "denied") {
+          assert.match(byId("copy").textContent, /manually/);
+          byId("copy").click(); await drain();
+          assert.deepEqual(writes, [carry, carry], "retry keeps the exact complete summary");
+        }
         else assert.equal(byId("modal"), null, "source copy success dismisses immediately");
       } else if (scenario === "close") byId("dismiss").click();
       else if (scenario === "late-switch") { hooks.navigate("/chat/other"); hooks.navigate("/chat/source"); }
@@ -5539,7 +5548,14 @@ test("slow paste offers one passive source copy for the original ready handoff o
       if (["close", "copy", "late-switch", "sent"].includes(scenario)) assert.equal(byId("modal"), null, scenario);
       else assert.equal(byId("modal")?.contextGeneratorCopyOwner, owner, "late outcome does not replace the box or clipboard owner");
       assert.equal(messages.filter(m => m.type === "TRANSFER_TO_DESTINATION").length, 1);
-      assert.equal(messages.filter(m => m.type === "CANCEL_TRANSFER").length, scenario === "timeout" ? 1 : 0, "only the pre-existing deadline can stop delivery");
+      if (["settled-copy", "newer-attempt"].includes(scenario)) {
+        const newer = scenario === "newer-attempt" && hooks.beginTransferAttempt("gemini", "new transfer");
+        byId("copy").click(); await drain();
+        assert.deepEqual(writes, [carry], "settled source backup is clipboard-only");
+        if (newer) assert.equal(newer.cancelled, undefined, "a new attempt is not cancelled by the old box");
+      }
+      assert.equal(messages.filter(m => m.type === "CANCEL_TRANSFER").length, ["copy", "denied", "timeout"].includes(scenario) ? 1 : 0,
+        "only deliberate Copy of the pending attempt or its existing hard timeout stops delivery");
     } finally {
       summary.resolve({ ok: true, summary: carry }); paste.resolve(ok);
       hooks.teardownContextGeneratorInstance();

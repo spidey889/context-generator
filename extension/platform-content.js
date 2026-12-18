@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-pending-source-copy-v277";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-pending-source-copy-takeover-v277b";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1774,16 +1774,18 @@
     return error;
   }
 
-  function cancelSourceTransfer(transferId, trace = activeTransferTrace, { notifyWorker = false } = {}) {
+  function cancelSourceTransfer(transferId, trace = activeTransferTrace, { notifyWorker = false, keepSourceCopy = false } = {}) {
     const ownsTrace = trace && trace.id === transferId && !trace.completed;
     if (ownsTrace) {
       trace.cancelled = true;
       if (activeTransferTrace === trace) {
         resetRunningFlag({ immediate: true });
-        const modal = document.getElementById("context-generator-fallback-modal");
-        const destinationRecovery = modal?.contextGeneratorPasteRecovery;
-        if (destinationRecovery?.transferId === transferId) destinationRecovery.dismiss();
-        else if (!destinationRecovery) modal?.remove();
+        if (!keepSourceCopy) {
+          const modal = document.getElementById("context-generator-fallback-modal");
+          const recovery = modal?.contextGeneratorPasteRecovery;
+          if (recovery?.transferId === transferId) recovery.dismiss();
+          else if (!recovery) modal?.remove();
+        }
       }
     }
     // Dispatch the small close/cancel request before serializing the local
@@ -1932,9 +1934,24 @@
   function stopPendingSourceCopy(trace) {
     const offer = trace?.pendingSourceCopy;
     if (!offer) return;
+    offer.pending = false;
     clearTimeout(offer.timer);
     offer.timer = null;
     removeOwnedEventListener(window, "pagehide", offer.revoke);
+  }
+
+  function takeOverPendingSourceCopy(recovery) {
+    const trace = activeTransferTrace;
+    if (!trace || trace.id !== recovery?.transferId || !trace.pendingSourceCopy?.pending
+        || !trace.pendingSourceCopy.offered || trace.cancelled || trace.expired || trace.completed) return;
+    try { checkTransferDeadline(trace); } catch { return; }
+    trace.manualCopy = trace.cancelled = true;
+    stopPendingSourceCopy(trace);
+    clearRunningResetTimer();
+    // Revoke this delivery immediately, including its destination write guard.
+    // Never await the worker (or serialize the receipt) before clipboard access.
+    notifyBackground({ type: "CANCEL_TRANSFER", transferId: trace.id, preserveDestination: true }).catch(() => {});
+    Promise.resolve().then(() => cancelSourceTransfer(trace.id, trace, { keepSourceCopy: true }));
   }
 
   function showSourcePasteFallback(trace, show) {
@@ -1951,7 +1968,7 @@
 
   function schedulePendingSourceCopy(trace, text, recovery) {
     if (trace.pendingSourceCopy) return;
-    const offer = trace.pendingSourceCopy = { offered: false, stale: false, timer: null, revoke() {
+    const offer = trace.pendingSourceCopy = { pending: true, offered: false, stale: false, timer: null, revoke() {
       offer.stale = true;
       stopPendingSourceCopy(trace);
       dismissPendingSourceCopy(trace);
@@ -11498,6 +11515,7 @@
         if (sourceSummary && copyOwner.copyPending) return;
         if (sourceSummary) copyOwner.copyPending = true;
         const recovery = modal.contextGeneratorRecovery;
+        if (sourceSummary && modal.contextGeneratorPendingSourceCopy) takeOverPendingSourceCopy(recovery);
         // Copy the original carry rather than a shortened preview or a textarea-normalized value.
         const currentText = (sourceSummary || draftPresent || modal.contextGeneratorLargeTranscript
           ? modal.contextGeneratorCopyText : textarea.value) || "";
@@ -11538,8 +11556,12 @@
 
         if (sourceSummary) {
           if (!ownsCopy()) return;
-          closeModal();
-          showErrorOverlay("Your summary is ready to paste.", { copyConfirmed: true });
+          const passiveOffer = modal.contextGeneratorPendingSourceCopy;
+          closeModal({ restoreFocus: !passiveOffer });
+          // A prior backup can remain usable during a newer attempt. Its feedback
+          // must not dismiss the newer handoff or move focus back to the old one.
+          if (!passiveOffer || !activeTransferTrace || activeTransferTrace.id === recovery?.transferId)
+            showErrorOverlay("Your summary is ready to paste.", { copyConfirmed: true });
           return;
         }
 
@@ -11660,6 +11682,7 @@
     modal.contextGeneratorCopyOwner = {};
     modal.contextGeneratorRecovery = recovery;
     modal.contextGeneratorDestinationCopy = destinationCopy;
+    modal.contextGeneratorPendingSourceCopy = pendingSourceCopy;
     modal.contextGeneratorSignInRequired = signInRequired;
     modal.contextGeneratorDestinationName = destinationName;
     modal.contextGeneratorResetCopyFeedback?.();
@@ -11686,7 +11709,7 @@
         : pasteFailed
         ? `Your context is ready. Copy it and paste it into ${destinationName}'s message box.`
         : pendingSourceCopy
-        ? `You can copy your context here. Check ${destinationName} before pasting it yourself.`
+        ? `Copy stops a pending paste. Check ${destinationName} before pasting it yourself.`
         : isBackup
         ? `If anything got lost on the way to ${destinationName}, no worries—your context is right here. Copy it from here.`
         : `Auto-paste did not land in ${destinationName}. The context is safe here - copy it, paste it into the message box, then send when ready.`;
