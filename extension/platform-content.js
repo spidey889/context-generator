@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-chatgpt-composer-preference-v281";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-bounded-clear-recovery-v282";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1095,9 +1095,11 @@
         try {
           showErrorOverlay("Copy your summary and paste it manually.", { text: message.text, destinationName: currentPlatform.name,
             recovery: { transferId: message.transferId, destination: message.destination }, pasteBackup: true, pendingCopy: true,
-            ...(currentPlatform.id === "deepseek" && message.restoreCopyOnReload === true ? {
-              onUserDismiss: () => { destinationCopyDismissed = true; }
-            } : {}) });
+            onUserDismiss: () => {
+              destinationCopyDismissed = true;
+              const guard = activePasteGuards.get(message.transferId);
+              if (guard) guard.copyDismissed = true;
+            } });
         } catch {} // Optional backup UI must not interrupt pasting.
       };
       if (document.visibilityState === "hidden") {
@@ -3848,12 +3850,12 @@
         if (editorContainsText(input, text)
             && (destination.id !== "chatgpt" || isLiveChatGptPasteEditor(input))) verified = true;
       },
-      insert(input) {
+      insert(input, singleWrite = false) {
         this.check();
         // execCommand can emit trusted input even for our own insertion.
         writing = true;
         let inserted;
-        try { inserted = setEditorText(input, text, destination, guard); }
+        try { inserted = setEditorText(input, text, destination, guard, singleWrite); }
         finally { writing = false; }
         this.observe(input);
         return inserted;
@@ -3933,6 +3935,7 @@
           observe({ draft_present: true });
           throw createDiagnosticError(`${destination.name} editor already contains text. Use an empty chat or copy the context manually.`, "editor_has_draft");
         }
+        let recoveringClear = false;
         try {
           observe({ draft_present: false, last_operation: "editor_insert", ...(alreadyPasted ? { insertion_method: "already_present" } : {}) }, "editor_insert");
           let mayHaveDraft = alreadyPasted;
@@ -3987,8 +3990,28 @@
                   editor_remounts: (diagnostics?.editor_remounts || 0) + (current.isConnected ? 0 : 1),
                   editor_last_error_code: reason }, "editor_remounted", reason);
                 if (current !== input) throw createPasteReplyError("PASTE_CONTEXT", reason);
-                lastError = createDiagnosticError(`${destination.name} editor cleared the pasted context after first insert.`, reason);
-                continue;
+                if (destination.id !== "chatgpt") {
+                  lastError = createDiagnosticError(`${destination.name} editor cleared the pasted context after first insert.`, reason);
+                  continue;
+                }
+                // We saw the carry in this composer. Do not restart editor discovery
+                // or open a replacement tab. Only this same, still-empty editor
+                // may receive one recovery write after rechecking ownership.
+                recoveringClear = true;
+                const unconfirmed = () => createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
+                if (alreadyPasted || guard.copyDismissed || !isLiveChatGptPasteEditor(input) || editorHasExistingDraft(input)) throw unconfirmed();
+                await guard.checkActive();
+                if (guard.userHandled) return getTiming();
+                guard.check();
+                if (guard.copyDismissed || findReadyPlatformInput(destination) !== input || getDestinationConversationMessages().length) throw unconfirmed();
+                if (!editorContainsText(input, text, true)) {
+                  if (editorHasExistingDraft(input) || guard.insert(input, true) === false || !editorContainsText(getReadbackInput(), text, true)) throw unconfirmed();
+                  await delay(stabilityMs);
+                  if (guard.userHandled) return getTiming();
+                  guard.check();
+                  const retained = getReadbackInput();
+                  if (!retained.isConnected || !editorContainsText(retained, text, true)) throw unconfirmed();
+                }
               }
               observe({ paste_stable: true });
             }
@@ -4009,7 +4032,10 @@
             observe({ editor_last_error_code: "paste_not_populated" }, "failure", "paste_not_populated");
           }
         } catch (error) {
-          if (["conversation_changed", "transfer_timeout", "user_cancelled", "paste_unconfirmed"].includes(error?.code)) throw error;
+          if (recoveringClear && !["user_cancelled", "transfer_timeout", "feature_disabled", "paste_unconfirmed"].includes(error?.code)) {
+            throw createPasteReplyError("PASTE_CONTEXT", error.diagnosticCode || error.code || "paste_not_retained");
+          }
+          if (recoveringClear || ["conversation_changed", "transfer_timeout", "user_cancelled", "paste_unconfirmed"].includes(error?.code)) throw error;
           if (!error.diagnosticCode && diagnostics?.last_operation === "editor_insert") error.diagnosticCode = "insertion_exception";
           observe({ editor_last_error_code: globalThis.CapTransferDiagnostics?.errorCode(error, "insertion_exception") }, "failure", globalThis.CapTransferDiagnostics?.errorCode(error, "insertion_exception"));
           lastError = error;
@@ -4303,7 +4329,7 @@
     return true;
   }
 
-  function setEditorText(element, text, destination = currentPlatform, guard = null) {
+  function setEditorText(element, text, destination = currentPlatform, guard = null, singleWrite = false) {
     const observe = changes => globalThis.CapTransferDiagnostics?.update(guard?.diagnostics, changes);
     const remount = () => { observe({ editor_connected: false, editor_remounts: (guard?.diagnostics?.editor_remounts || 0) + 1, editor_last_error_code: "editor_detached" }); insertionBlocked(guard, "detached"); };
     guard?.check();
@@ -4344,7 +4370,8 @@
       // second edit request into a retired editor; verify its successor above.
       if (destination.id === "chatgpt" && isRetiredMountedPasteEditor(element)) return true;
       const hasText = editorContainsText(element, text, true);
-      if (applied) {
+      if (singleWrite && !hasText) throw createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
+      if (applied || singleWrite) {
         observe({ insertion_method: "insert_html" });
         dispatchEditorEvents(element, text, { nativeInputConfirmed: emittedInput && hasText });
         return true;
@@ -4353,7 +4380,7 @@
 
     if (destination?.id === "chatgpt") {
       observe({ insertion_method: "chatgpt" });
-      setChatGptEditorText(element, text, guard);
+      setChatGptEditorText(element, text, guard, singleWrite);
       return true;
     }
 
@@ -4426,7 +4453,7 @@
     return true;
   }
 
-  function setChatGptEditorText(element, text, guard = null) {
+  function setChatGptEditorText(element, text, guard = null, singleWrite = false) {
     const canWrite = () => canWriteEditor(element, guard);
     const prepareRetry = () => {
       guard?.check();
@@ -4456,6 +4483,8 @@
     let emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
     if (isRetiredMountedPasteEditor(element)) return;
     let hasText = editorContainsText(element, text, true);
+    // The one recovery edit cannot turn into more native/DOM fallback writes.
+    if (singleWrite && !hasText) throw createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
 
     if (!hasText) {
       if (!prepareRetry()) return;
@@ -11102,6 +11131,11 @@
         copyAgain.onclick = async () => {
           if (!ownsNotice()) return;
           copyAgain.disabled = true;
+          // A click hands this transfer to the user even if the clipboard later
+          // rejects. Merely displaying the backup never stops an automatic paste.
+          if (copiedContext.pasteBackup && activePasteGuards.has(owner.transferId)) {
+            cancelLocalTransfer(owner.transferId, { preservePasteBackup: true });
+          }
           try {
             if (!navigator.clipboard?.writeText) throw new Error("Clipboard API unavailable.");
             recordRecoveryCheckpoint(copiedContext.recovery, "copy_started", "copy_notice", "clipboard");
