@@ -1995,6 +1995,10 @@ clockTest("DeepSeek paste chooses the interactive textarea, never the visible in
     if (mode === "ancestor" || mode === "inert-only") form.setAttribute("inert", "");
     if (mode === "disabled") old.disabled = true;
     if (mode === "during-focus") old.focus = () => { form.setAttribute("inert", ""); };
+    if (["ancestor", "self", "inert-only"].includes(mode)) {
+      assert.equal(hooks.findPlatformInput(), mode === "inert-only" ? null : real,
+        "The orb and notices must not select or retain an inactive editor either.");
+    }
     old.onValueSet = () => { writes.push("old"); if (mode === "after-write") form.setAttribute("inert", ""); };
     real.onValueSet = () => writes.push("real");
     const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
@@ -5153,35 +5157,64 @@ test("paste handoff bounds delivery to sixty seconds without extending an earlie
   }
 });
 
-test("handoff copy starts clipboard access on click, waits for revocation and ignores double clicks", async () => {
+test("handoff copy confirms in the source Zen notice before revocation replies and ignores double clicks", async () => {
   const copied = [], messages = [];
-  let acknowledge;
-  const hooks = loadPlatformContent([], "claude.ai", {
+  let acknowledge, finishPaste;
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const carry = "Complete prepared carry.\
+Keep whitespace.";
+  const transcript = "Synthetic source message. ".repeat(500);
+  const hooks = loadPlatformContent([], "claude.ai", { initialScript, visibilityState: "hidden",
     clipboardWrite: text => { copied.push(text); return Promise.resolve(); },
     runtimeSendMessage: message => {
       messages.push(message);
+      if (message.type === "SUMMARIZE_WITH_BACKEND") return Promise.resolve({ ok: true, summary: carry });
+      if (message.type === "TRANSFER_TO_DESTINATION") return new Promise(resolve => { finishPaste = resolve; });
       return message.type === "CANCEL_TRANSFER" ? new Promise(resolve => { acknowledge = resolve; }) : Promise.resolve({ ok: true });
     }
   });
-  hooks.document.createElement = () => new FakeElement();
-  const button = new FakeElement({ tag: "button" });
-  hooks.registerElementId("context-generator-handoff-copy", button);
-  const trace = hooks.beginTransferAttempt("grok", "test");
-  const carry = "  Complete prepared carry.\nKeep whitespace.  ";
-  hooks.startPasteHandoff(trace, carry);
+  installRecoveryDialogDom(hooks);
+  const button = hooks.document.createElement("button");
+  button.id = "context-generator-handoff-copy";
+  const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+  overlay.classList = { remove() {} };
+  hooks.registerElementId("context-generator-overlay", overlay);
+  hooks.document.querySelector = () => null;
+  const trace = hooks.beginTransferAttempt("grok", "destination tile");
+  hooks.markCaptureDone(trace, transcript);
+  const flow = hooks.runContextFlow("grok", Promise.resolve({ tabId: 41 }), transcript, trace);
+  await new Promise(setImmediate);
+  assert.equal(typeof finishPaste, "function", "The destination had a pending paste when the user chose manual copy.");
   const click = button.onclick;
   const pending = click();
   assert.deepEqual(copied, [carry], "Clipboard must start before yielding the click's user activation.");
   await click();
-  assert.equal(trace.completed, false);
-  assert.equal(button.disabled, true);
-  assert.equal(messages.filter(message => message.type === "CANCEL_TRANSFER").length, 1);
-  assert.equal(messages.find(message => message.type === "CANCEL_TRANSFER").preserveDestination, true);
-  acknowledge({ ok: true });
-  await pending;
-  assert.equal(trace.completed, true);
-  assert.equal(button.style.display, "none");
-  assert.equal(button.onclick, null, "Hidden action must release its prepared carry closure.");
+  await new Promise(setImmediate);
+  try {
+    assert.equal(trace.completed, true, "Do not wait for the worker before releasing the handoff.");
+    assert.equal(button.style.display, "none");
+    assert.equal(button.onclick, null);
+    const notice = hooks.document.getElementById("context-generator-error-overlay");
+    assert.equal(notice.dataset.contextGeneratorCopyGlass, "true");
+    assert.equal(notice.getAttribute("role"), "status");
+    assert.equal(notice.getAttribute("aria-hidden"), "false");
+    assert.equal(hooks.document.getElementById("context-generator-error-title").textContent, "Copied.");
+    assert.match(hooks.document.getElementById("context-generator-error-text").textContent, /paste.*new chat/i);
+    assert.equal(hooks.document.getElementById("context-generator-fallback-modal"), null);
+    assert.equal(messages.filter(message => message.type === "CANCEL_TRANSFER").length, 1);
+    assert.equal(messages.find(message => message.type === "CANCEL_TRANSFER").preserveDestination, true);
+  } finally {
+    acknowledge({ ok: true });
+    finishPaste({ ok: true, timing: { tabId: 41 } });
+    await flow;
+    await pending;
+    await new Promise(setImmediate);
+  }
+  assert.equal(hooks.document.getElementById("context-generator-fallback-modal"), null, "Late paste cannot reopen recovery.");
+  assert.equal(overlay.style.display, "none");
+  assert.deepEqual(messages.filter(m => m.type === "TRANSFER_TO_DESTINATION" || m.type === "ACTIVATE_DESTINATION_TAB")
+    .map(m => m.type), ["TRANSFER_TO_DESTINATION"], "Never paste again or switch tabs after the late positive reply.");
   const recovery = messages.filter(message => message.type === "RECORD_RECOVERY_CHECKPOINT");
   assert.deepEqual(recovery.map(message => [message.checkpoint, message.surface, message.method, message.stopConfirmed]),
     [["copy_started", "handoff_copy", "clipboard", undefined], ["copy_succeeded", "handoff_copy", "clipboard", true]]);
@@ -5190,6 +5223,34 @@ test("handoff copy starts clipboard access on click, waits for revocation and ig
   assert.doesNotMatch(JSON.stringify(recovery), /Complete prepared carry|Keep whitespace/);
   assert.ok(hooks.beginTransferAttempt("grok", "after copy"));
   hooks.resetRunningFlag();
+});
+
+test("a refused handoff copy offers a retry before a delayed stop reply and never claims success", async () => {
+  let acknowledge, writes = 0;
+  const carry = "The entire prepared carry";
+  const hooks = loadPlatformContent([], "claude.ai", {
+    clipboardWrite: async text => { assert.equal(text, carry); if (!writes++) throw new Error("Clipboard denied"); },
+    runtimeSendMessage: message => message.type === "CANCEL_TRANSFER"
+      ? new Promise(resolve => { acknowledge = resolve; }) : Promise.resolve({ ok: true })
+  });
+  installRecoveryDialogDom(hooks);
+  const button = hooks.document.createElement("button");
+  button.id = "context-generator-handoff-copy";
+  const trace = hooks.beginTransferAttempt("grok", "test");
+  hooks.startPasteHandoff(trace, carry);
+  const pending = button.onclick();
+  await new Promise(setImmediate);
+  try {
+    assert.equal(trace.completed, true);
+    assert.equal(hooks.document.getElementById("context-generator-error-overlay"), null);
+    assert.equal(hooks.document.getElementById("context-generator-fallback-text").value, carry);
+    const retry = hooks.document.getElementById("context-generator-fallback-copy");
+    assert.match(retry.textContent, /copy/i);
+    retry.click();
+    await new Promise(setImmediate);
+    assert.equal(writes, 2);
+    assert.equal(retry.textContent, "Copied!");
+  } finally { acknowledge({ ok: true }); await pending; }
 });
 
 clockTest("a still-pending handoff clipboard call is logged as unconfirmed, never failed", async () => {

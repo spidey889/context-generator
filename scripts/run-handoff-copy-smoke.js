@@ -69,6 +69,18 @@ async function run() {
     if (window.__handoffScenario === 'timeout') trace.deadlineAt = Date.now() + 2500;`);
     // A lost delivery reply must still reach the source's own timeout recovery.
     installed = installed.replace("  async function notifyBackground(message) {", `  async function notifyBackground(message) {
+    if (window.__handoffScenario === 'copy' && message.type === 'CANCEL_TRANSFER' && message.preserveDestination) {
+      const gate = new Promise(resolve => { window.__releaseStop = resolve; });
+      const reply = await extensionRuntime.sendMessage(message);
+      await gate;
+      return reply;
+    }
+    if (window.__handoffScenario === 'copy' && message.type === 'TRANSFER_TO_DESTINATION') {
+      const gate = new Promise(resolve => { window.__releasePaste = resolve; });
+      await extensionRuntime.sendMessage(message).catch(() => {});
+      await gate;
+      return { ok: true }; // Synthetic stale positive reply after the real cancellation.
+    }
     if (['timeout', 'clipboard-failure-after-insert'].includes(window.__handoffScenario) && message.type === 'TRANSFER_TO_DESTINATION') {
       extensionRuntime.sendMessage(message).catch(() => {}); return new Promise(() => {});
     }
@@ -145,16 +157,23 @@ async function run() {
           error.message += ` ${JSON.stringify(await source.evaluate("({cancelled:window.__handoffTrace.cancelled,manual:window.__handoffTrace.manualCopy,completed:window.__handoffTrace.completed,copies:window.__handoffCopied.length,button:document.getElementById('context-generator-handoff-copy').textContent})", context))}`;
           throw error;
         }
-        if (scenario === "copy") {
+        if (scenario === "copy" || scenario === "stop-unconfirmed") {
           assert.deepEqual(await source.evaluate("window.__handoffCopied", context), [expected]);
-          assert.equal(await source.evaluate("document.getElementById('context-generator-fallback-modal')?.style.display === 'flex'"), false, "Successful copying needs no extra copy box.");
-          assert.match(await source.evaluate("document.getElementById('context-generator-destination-status').textContent"), /copied.*stopped/);
+          const isConfirmed = () => source.evaluate(`(() => {
+            const card = document.getElementById('context-generator-error-overlay');
+            return card?.getAttribute('aria-hidden') === 'false' && card.dataset.contextGeneratorCopyGlass === 'true'
+              && document.getElementById('context-generator-error-title').textContent === 'Copied.'
+              && !document.getElementById('context-generator-fallback-modal');
+          })()`);
+          assert.equal(await isConfirmed(), true, "Clipboard success confirms in the source Zen notice without requiring a stop reply.");
+          if (scenario === "copy") {
+            assert.equal(await source.evaluate("document.hasFocus()"), true);
+            await source.evaluate("window.__releaseStop(); window.__releasePaste(); window.__handoffWork", context);
+            assert.equal(await isConfirmed(), true, "A stale paste reply cannot reopen the handoff or invite another copy.");
+          }
         } else {
           assert.equal(await source.evaluate("document.getElementById('context-generator-fallback-text').value"), expected, "Clipboard failure preserves the full carry in the existing box.");
-          if (scenario === "stop-unconfirmed") {
-            assert.deepEqual(await source.evaluate("window.__handoffCopied", context), [expected]);
-            assert.match(await source.evaluate("document.getElementById('context-generator-fallback-title').textContent"), /check.*destination/i);
-          }
+          assert.match(await source.evaluate("document.getElementById('context-generator-fallback-desc').textContent"), /try again/i);
           if (scenario === "clipboard-failure-after-insert") {
             assert.equal(await destination.evaluate("document.getElementById('prompt-textarea').value"), expected, "Manual takeover preserves an already-landed paste.");
             assert.match(await source.evaluate("document.getElementById('context-generator-fallback-title').textContent"), /check.*destination/i,
