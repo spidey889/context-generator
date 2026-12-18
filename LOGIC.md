@@ -228,6 +228,8 @@ The normal carry ends with `Reply only: "Context loaded. Let's pick up right whe
 
 ## Destination and paste
 
+After selection, the original tab names the chosen destination. The existing handoff card becomes visible before the picker fades; the next animation frame moves it but does not reveal it. Preparing or focusing the destination never waits for that frame.
+
 The destination's **Copy Summary** backup has no timeout. It survives tab switches and opening the picker. Successful copying shows a 700 ms confirmation. Dismissal, explicit cancellation of its transfer, a different destination chat or query, or starting another transfer clears the backup and releases its text. Equivalent empty-chat landing redirects with the same query do not clear it. Closing or reloading the source stops transfer work, but does not clear the backup for a settled delivery in the same destination chat. A canceled older transfer cannot clear a newer backup. The full **Copy Context** summary box on the source tab closes as soon as its clipboard write succeeds and shows a brief **Copied** notice, without switching tabs. Failed copies leave the box available for retry or manual selection; an older pending copy cannot close a replacement box.
 
 [Worker delivery](extension/background.js) owns tab choice. [Destination content script](extension/platform-content.js) owns editor discovery, insertion and verification. Read `delivery_events` in sequence. Compare `recovery_error_code` for the first attempt with `error_code` for the final outcome.

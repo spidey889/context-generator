@@ -67,13 +67,21 @@ test("destination picker opens one authorized background tab without waiting on 
     });
     try {
       installRecoveryDialogDom(hooks);
+      hooks.document.querySelector = selector => hooks.document.querySelectorAll(selector)[0] || null;
+      if (mode === "cold allow") hooks.window.matchMedia = query => ({ matches: query.includes("prefers-reduced-motion") });
       hooks.window.__capCaptureChatGptJson = () => capture.promise;
       hooks.toggleDestinationSheet();
       await drain();
       assert.ok(checks >= 1, "opening the picker warms the worker");
       assert.deepEqual(worker.operations.created, [], "opening the picker alone cannot open a tab");
-      const tile = hooks.document.getElementById("context-generator-destination-sheet").querySelectorAll(".context-generator-destination-tile")[1];
-      tile.click(); tile.click();
+      const sheet = hooks.document.getElementById("context-generator-destination-sheet");
+      const [other, tile] = sheet.querySelectorAll(".context-generator-destination-tile");
+      const name = tile.querySelector(".context-generator-destination-tile-name").textContent;
+      const originalFocus = hooks.document.activeElement;
+      tile.click(); tile.click(); other.click();
+      assert.equal(hooks.document.getElementById("context-generator-destination-title").textContent, `Continuing in ${name}`);
+      assert.equal(other.dataset.contextGeneratorSelected, undefined, "only the chosen destination is highlighted");
+      assert.equal(sheet.querySelector(".context-generator-destination-helper").textContent, "Press Esc to cancel this transfer.");
       await drain();
       if (!warm) {
         assert.equal(worker.operations.gotten.includes(source.id), false, "pending worker policy is not permission");
@@ -97,6 +105,25 @@ test("destination picker opens one authorized background tab without waiting on 
       }
       assert.deepEqual(worker.operations.updated, []);
       assert.ok(worker.operations.sent.every(({message}) => message.type !== "PASTE_CONTEXT"));
+      if (!paused) {
+        // Withhold browser frames and the actual capture. When the picker starts
+        // disappearing, the next surface must already be readable without a frame.
+        t.mock.timers.tick(150); await drain();
+        const overlay = hooks.document.getElementById("context-generator-overlay");
+        assert.equal(sheet.getAttribute("aria-hidden"), "true");
+        assert.equal(overlay?.getAttribute("aria-hidden"), "false");
+        assert.equal(overlay.style.display, "flex");
+        assert.equal(overlay.style.opacity, "1");
+        assert.equal(overlay.dataset.contextGeneratorDestinationName, name);
+        assert.equal(hooks.document.activeElement, originalFocus);
+        assert.deepEqual(worker.operations.updated, [], "showing the handoff must not activate the destination");
+        assert.equal(worker.operations.created.length, 1);
+        hooks.dispatchDocumentEvent("keydown", { key: "Escape", isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });
+        hooks.toggleDestinationSheet({ openOnly: true });
+        assert.equal(hooks.document.getElementById("context-generator-destination-title").textContent, "Where to continue?");
+        assert.equal(sheet.querySelector(".context-generator-destination-helper").textContent, "Context goes straight into the input box");
+        assert.equal(tile.dataset.contextGeneratorSelected, undefined);
+      }
     } finally {
       hooks.teardownContextGeneratorInstance();
       loadedInstances.delete(hooks);
@@ -905,7 +932,7 @@ test("empty chats are rejected before handoff UI or destination preparation", ()
   assert.ok(pickerStart >= 0 && pickerEnd > pickerStart);
   assert.ok(pickerEmptyGuard >= 0, "picker transfer must check for zero real messages");
   assert.ok(pickerSource.indexOf("beginTransferAttempt(destinationId") < pickerEmptyGuard);
-  assert.ok(pickerEmptyGuard < pickerSource.indexOf("showOverlay(destinationId)"));
+  assert.ok(pickerEmptyGuard < pickerSource.indexOf("showOverlay(destinationId, { replacePicker: true })"));
   assert.ok(pickerEmptyGuard < pickerSource.indexOf("prepareDestinationTab(destinationId, trace)"));
   assert.match(pickerSource.slice(pickerEmptyGuard), /showErrorOverlay\(NO_CONVERSATION_ERROR_MESSAGE\)/);
 

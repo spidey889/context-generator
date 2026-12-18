@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-rich-retry-write-boundary-v289";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-visible-picker-handoff-v290";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -104,7 +104,6 @@
   const DESTINATION_SHEET_CLOSED_TRANSFORM = "translate3d(0,6px,0)";
   const DESTINATION_SHEET_EXIT_MS = 200;
   const DESTINATION_TRANSFER_PRESS_MS = 150;
-  const DESTINATION_HANDOFF_OVERLAP_MS = 40;
   const HANDOFF_OVERLAY_CLOSED_TRANSFORM = "translate3d(-50%,-50%,0) translateY(10px) scale(0.985)";
   const HANDOFF_OVERLAY_EXIT_MS = 220;
   // Default JSON transfer budget; also reserved after the DOM capture allowance.
@@ -1405,7 +1404,7 @@
       } else if (!isHandoffOverlayVisible()) {
         await transitionDestinationSheetToHandoff();
         checkTransferDeadline(transferTrace);
-        showOverlay(destinationId);
+        showOverlay(destinationId, { replacePicker: true });
         releaseDestinationSheetBackdrop();
       }
       transferStage = "summary";
@@ -8529,7 +8528,7 @@
       addOwnedEventListener(button, "click", (event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (button.dataset.contextGeneratorLoading === "true") return;
+        if (sheet.dataset.contextGeneratorPhase === "choosing" || isRunning) return;
         button.dataset.contextGeneratorLoading = "true";
         button.setAttribute("aria-busy", "true");
         sheet.dataset.contextGeneratorPhase = "choosing";
@@ -8548,7 +8547,9 @@
           tile.tabIndex = -1;
           tile.setAttribute("aria-disabled", "true");
         });
-        detail.textContent = "Opening…";
+        title.textContent = `Continuing in ${option.name}`;
+        detail.textContent = "Selected";
+        footer.textContent = "Press Esc to cancel this transfer.";
         startDestinationTransfer(option.id);
       });
 
@@ -8869,8 +8870,6 @@
   async function transitionDestinationSheetToHandoff(trace = null) {
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       pendingHandoffOrigin = null;
-      // Selection still owns the prefetched JSON when animations are skipped.
-      hideDestinationSheet({ immediate: true, preserveBackdrop: true, restoreFocus: false });
       return;
     }
 
@@ -8888,8 +8887,7 @@
           height: sheetRect.height
         }
       : null;
-    hideDestinationSheet({ preserveBackdrop: true, restoreFocus: false });
-    await delay(DESTINATION_HANDOFF_OVERLAP_MS);
+    // The selected picker stays readable until showOverlay has mounted its replacement.
   }
 
   function warmDestinationConnections() {
@@ -8975,6 +8973,10 @@
   function resetDestinationTiles(sheet) {
     delete sheet.dataset.contextGeneratorPhase;
     sheet.removeAttribute("aria-busy");
+    const title = sheet.querySelector(".context-generator-destination-title");
+    if (title) title.textContent = DESTINATION_TITLE_TEXT;
+    const helper = sheet.querySelector(".context-generator-destination-helper");
+    if (helper) helper.textContent = DESTINATION_HELPER_TEXT;
     sheet.querySelectorAll(".context-generator-destination-tile").forEach((tile) => {
       const accent = tile.dataset.contextGeneratorAccent || "#ffffff";
       const aura = tile.querySelector(".context-generator-tile-aura");
@@ -9432,7 +9434,7 @@
       // still pending. Preserve its ownership while the picker fades away.
       await transitionDestinationSheetToHandoff(trace);
       checkTransferDeadline(trace);
-      showOverlay(destinationId);
+      showOverlay(destinationId, { replacePicker: true });
       releaseDestinationSheetBackdrop();
       reportCaptureProgress(trace, useClaudeJson || useChatGptJson || useNetworkJson ? `${currentPlatform.id}-json` : "structured");
       advanceTransferTelemetryStage(trace, "capture_started");
@@ -9489,7 +9491,7 @@
           if (!isHandoffOverlayVisible()) {
             await transitionDestinationSheetToHandoff();
             checkTransferDeadline(trace);
-            showOverlay(destinationId);
+            showOverlay(destinationId, { replacePicker: true });
             releaseDestinationSheetBackdrop();
           }
           stopHandoffActivityProgress();
@@ -10265,7 +10267,7 @@
     }
   }
 
-  function showOverlay(destinationId = null) {
+  function showOverlay(destinationId = null, { replacePicker = false } = {}) {
     traceChatGptCapture("handoff");
     hideErrorOverlay(undefined, { immediate: true });
     ensureFloatingOverlay();
@@ -10289,14 +10291,17 @@
       setHandoffProgress("capture", "active", destinationName);
       stopHandoffCountdown();
       overlay.classList.remove("context-generator-handoff-entering");
-      overlay.style.opacity = "0";
+      // When replacing the picker, present a readable card in the same turn.
+      // Animation frames still move the card but never gate its visibility.
+      overlay.style.opacity = replacePicker ? "1" : "0";
       overlay.style.display = "flex";
       overlay.style.transform = getHandoffStartTransform(overlay);
       pendingHandoffOrigin = null;
       if (scrim) {
-        scrim.style.opacity = "0";
+        scrim.style.opacity = replacePicker ? "1" : "0";
         scrim.style.display = "block";
       }
+      if (replacePicker) hideDestinationSheet({ preserveBackdrop: true, restoreFocus: false });
       if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
         overlay.style.opacity = "1";
         overlay.style.transform = "translate3d(-50%,-50%,0) translateY(0) scale(1)";

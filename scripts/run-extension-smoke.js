@@ -1771,15 +1771,27 @@ async function verifyEarlyHandoff({ sourceSession, devToolsPort, origin, state, 
   // The broader suite emulates source focus. Turn that off for this check so
   // the destination focus is owned entirely by the extension's real tab API.
   await sourceSession.call("Emulation.setFocusEmulationEnabled", { enabled: false });
-  await sourceSession.evaluate(`(() => {
+  const selectionTitle = await sourceSession.evaluate(`(() => {
     document.getElementById("context-generator-bubble").click();
     const tile = [...document.querySelectorAll(".context-generator-destination-tile")]
       .find(node => node.textContent.includes("Claude"));
     if (!tile) throw new Error("Claude destination tile missing");
+    const picker = document.getElementById("context-generator-destination-sheet");
+    const observer = new MutationObserver(() => {
+      if (picker.getAttribute("aria-hidden") !== "true") return;
+      observer.disconnect();
+      const card = document.getElementById("context-generator-overlay");
+      window.__capSmokeHandoffAtPickerExit = Boolean(card && card.getAttribute("aria-hidden") === "false"
+        && card.getBoundingClientRect().width > 0 && Number(getComputedStyle(card).opacity) > 0);
+    });
+    observer.observe(picker, { attributes: true, attributeFilter: ["aria-hidden"] });
     tile.click();
-    return true;
+    return document.getElementById("context-generator-destination-title").textContent;
   })()`);
+  assert.equal(selectionTitle, "Continuing in Claude");
   await waitFor(() => state.summaryRequests.length === 1, "the single pending handoff summary request");
+  assert.equal(await sourceSession.evaluate("window.__capSmokeHandoffAtPickerExit"), true,
+    "the source handoff is already visible when the selected picker exits");
   if (HANDOFF_SCREENSHOT_PATH) {
     const shot = await sourceSession.call("Page.captureScreenshot", { format: "png" });
     await fs.promises.mkdir(path.dirname(HANDOFF_SCREENSHOT_PATH), { recursive: true });
