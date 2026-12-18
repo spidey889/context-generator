@@ -2017,6 +2017,59 @@ clockTest("DeepSeek paste chooses the interactive textarea, never the visible in
   }
 });
 
+clockTest("a partial write is not replayed when its rich composer becomes inert on retry focus", async () => {
+  const carry = "A complete unsent carry.", partial = "A complete";
+  const form = new FakeElement({ tag: "form" });
+  const old = new FakeElement({ attrs: { contenteditable: "true", role: "textbox", class: "ProseMirror", "aria-label": "Message Claude" } });
+  old.isContentEditable = true;
+  form.appendChild(old);
+  const sibling = new FakeElement({ tag: "textarea" });
+  const hooks = loadPlatformContent([form, old, sibling], "claude.ai", { userAgent: "Chrome", visibilityState: "hidden" });
+  installRecoveryDialogDom(hooks);
+  assert.equal(hooks.findReadyPlatformInput(), old);
+  let focuses = 0, writes = 0;
+  old.focus = () => {
+    hooks.document.activeElement = old;
+    if (++focuses === 2) form.setAttribute("inert", "");
+  };
+  hooks.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+  hooks.document.createRange = () => ({ selectNodeContents() {} });
+  hooks.document.execCommand = () => { writes++; old.textContent = partial; return false; };
+  const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+    type: "PASTE_CONTEXT", destination: "claude", text: carry, transferId: "partial-inert"
+  }, {}, resolve));
+  assert.equal(reply.code, "paste_unconfirmed");
+  assert.equal(writes, 1);
+  assert.equal(old.textContent, partial);
+  assert.equal(sibling.value, "");
+  hooks.teardownContextGeneratorInstance();
+});
+
+clockTest("delayed verification never replays a confirmed draft whose composer became inert", async () => {
+  const carry = "A complete unsent carry.";
+  const form = new FakeElement({ tag: "form" });
+  const old = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message DeepSeek" } });
+  form.appendChild(old);
+  const sibling = new FakeElement({ tag: "textarea" });
+  const hooks = loadPlatformContent([form, old, sibling], "chat.deepseek.com", { pathname: "/a/chat", visibilityState: "hidden" });
+  installRecoveryDialogDom(hooks);
+  assert.equal(hooks.findReadyPlatformInput(), old);
+  let replay = 0;
+  sibling.onValueSet = () => { replay++; };
+  const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+    type: "PASTE_CONTEXT", destination: "deepseek", text: carry, transferId: "retention-inert"
+  }, {}, resolve));
+  assert.equal(reply.ok, true);
+  assert.equal(old.value, carry);
+  form.setAttribute("inert", "");
+  hooks.setVisibility("visible");
+  await hooks.delay(1000);
+  assert.equal(old.value, carry);
+  assert.equal(replay, 0);
+  assert.equal(sibling.value, "");
+  hooks.teardownContextGeneratorInstance();
+});
+
 test("paste retains a verified composer through a temporary disabled state", () => {
   const form = new FakeElement({ tag: "form" });
   const input = new FakeElement({

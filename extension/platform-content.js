@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-inert-paste-target-v268";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-inert-paste-replay-guard-v270";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -3699,6 +3699,7 @@
     const guard = {
       ...routeGuard,
       recovery: { transferId, destination: destination.id },
+      verifiedInput: null,
       // observe() pins the first editor before any write, even if it later detaches.
       get waitingForFirstEditor() { return !editor && !verified && !writing && this.diagnostics?.editor_seen === false; },
       get userHandled() { return userHandled; },
@@ -3906,6 +3907,7 @@
               if (current !== input) throw createPasteReplyError("PASTE_CONTEXT", "paste_focus_changed");
               throw createDiagnosticError(`${destination.name} editor changed while focusing the pasted context.`, "paste_focus_changed");
             }
+            guard.verifiedInput = current;
             noteAcceptedReadbackClipping(text, diagnostics, Date.now() - startedAt);
             return getTiming();
           } else {
@@ -4017,7 +4019,7 @@
   }
 
   function schedulePostActivationPasteRecheck(text, destination, deadlineAt = null, guard = null) {
-    const pending = { timer: null, expiryTimer: null, onVisible: null, deadlineAt, guard };
+    const pending = { timer: null, expiryTimer: null, onVisible: null, deadlineAt, guard, verifiedInput: guard?.verifiedInput };
     pendingPasteRecheck = pending;
     pending.expiryTimer = setTimeout(() => {
       if (pendingPasteRecheck === pending) {
@@ -4068,6 +4070,12 @@
       }
       return true;
     };
+    const verifiedInputBecameInert = () => {
+      if (!pending.verifiedInput?.isConnected || !isInertEditor(pending.verifiedInput)) return false;
+      // Being unavailable is not evidence that its acknowledged draft vanished.
+      reason = "paste_not_retained";
+      return true;
+    };
     try {
       // Hydration can temporarily remove/disable the composer, including on
       // click/focus. Retry discovery within the normal paste window, but allow
@@ -4075,6 +4083,7 @@
       while (Date.now() < recoveryDeadlineAt) {
         if (!await checkRecovery()) return;
         if (Date.now() >= recoveryDeadlineAt) break;
+        if (verifiedInputBecameInert()) return;
         const input = findReadyPlatformInput(destination);
         if (pending.guard?.pageRemounted) { cause = "page"; reason = "editor_detached"; }
         if (input) {
@@ -4085,7 +4094,7 @@
           }
           // Preserve drafts restored on focus or typed while discovery waits.
           if (editorHasExistingDraft(input)) { draftPresent = true; reason = "editor_has_draft"; return; }
-          if (!await checkRecovery(true)) return;
+          if (!await checkRecovery(true) || verifiedInputBecameInert()) return;
           reason = "paste_not_retained";
           writeEntered = true;
           if (pending.guard.insert(input) !== false) {
@@ -4245,10 +4254,14 @@
     const canWrite = () => canWriteEditor(element, guard);
     const prepareRetry = () => {
       guard?.check();
+      // The first native/DOM write may have left a partial draft. An inert
+      // change here is not equivalent to a pre-write refusal.
+      if (isInertEditor(element)) throw createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
       if (!element.isConnected) return insertionBlocked(guard, "detached");
       if (!isEditorReady(element)) return insertionBlocked(guard, "not_ready");
       element.focus();
       guard?.check();
+      if (isInertEditor(element)) throw createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
       if (!canWrite()) return false;
       // Claude can restore its persisted draft on retry focus. Every native or
       // DOM fallback must protect that text and keep selection in this editor.
