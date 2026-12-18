@@ -1408,7 +1408,7 @@ clockTest("unconfirmed paste replies never re-send or fall back to another tab",
 
 test("Claude recovery preserves the rejected prepared page and observes the activated page without extra reads", async () => {
   const harness = loadBackgroundForTransferTest({
-    preparedTab: { id: 41, url: "https://claude.ai/new", pendingUrl: "https://claude.ai/chat/PRIVATE?secret=PRIVATE" },
+    preparedTab: { id: 41, url: "https://claude.ai/chat/PRIVATE?secret=PRIVATE" },
     tabUpdateImpl: async tabId => ({ id: tabId, windowId: 1, url: "https://claude.ai/login?returnTo=PRIVATE" }),
     sendMessageImpl: async (_tabId, message) => message.type === "PASTE_CONTEXT"
       ? { ok: false, diagnostics: { version: 1, error_code: "destination_not_new_chat" } } : { ok: true }
@@ -1749,11 +1749,68 @@ test("same-platform saved chats, including pending navigation, never receive a p
         ...(pending ? { pendingUrl: url } : {}), windowId: 1
       } });
       const response = await harness.sendTransfer(destination, 41, true);
-      assert.equal(response.ok, true);
-      assert.equal(harness.operations.created.length, 1);
-      assert.deepEqual(harness.operations.sent.map(({ tabId }) => tabId), [100]);
+      assert.equal(response.ok, !pending);
+      if (pending) assert.equal(response.code, "destination_chat_changed");
+      assert.equal(harness.operations.created.length, pending ? 0 : 1);
+      assert.deepEqual(harness.operations.sent.map(({ tabId }) => tabId), pending ? [] : [100]);
       assert.equal((await harness.activateDestination(destination, 41)).ok, false);
     }
+  }
+});
+
+test("a destination navigating after reuse gets no carry, no replacement tab, and source-only copy", async () => {
+  const landing = "https://chatgpt.com/";
+  const saved = landing + "c/synthetic-other";
+  const carry = "CONTEXT CARRY — READY TO PASTE\nUseful transfer context";
+  for (const mode of ["pending", "committed", "before write", "missing receiver", "stable", "landing redirect"]) {
+    const redirect = mode === "landing redirect";
+    const tab = { id: 41, url: redirect ? "https://claude.ai/" : landing, windowId: 1 };
+    const source = { id: 7, url: "https://gemini.google.com/app/source", windowId: 1 };
+    const writes = [];
+    let sawPending = false;
+    const h = loadBackgroundForTransferTest({ preparedTab: tab, sourceTab: source,
+      tabUpdateImpl: () => {
+        if (mode === "pending") Object.assign(tab, { pendingUrl: saved, status: "loading" });
+        if (mode === "committed") tab.url = saved;
+        if (redirect) Object.assign(tab, { pendingUrl: "https://claude.ai/new", status: "loading" });
+        return { ...tab };
+      },
+      tabGetImpl: id => {
+        if (id !== tab.id || !redirect || !tab.pendingUrl) return;
+        if (sawPending) { tab.url = tab.pendingUrl; delete tab.pendingUrl; tab.status = "complete"; }
+        sawPending = true;
+        return { ...tab };
+      },
+      sendMessageImpl: (id, m) => {
+        if (m.type === "PASTE_CONTEXT") {
+          if (mode === "before write") {
+            tab.pendingUrl = saved;
+            return h.request({ type: "CHECK_TRANSFER_ACTIVE", transferId: m.transferId, sourceTabId: m.sourceTabId },
+              { tab: { ...tab }, frameId: 0 });
+          }
+          if (mode === "missing receiver") {
+            tab.pendingUrl = saved;
+            throw Error("Could not establish connection. Receiving end does not exist.");
+          }
+          writes.push([id, tab.url, m.text]);
+        }
+        return { ok: true };
+      }
+    });
+    const result = await h.sendTransfer(redirect ? "claude" : "chatgpt", tab.id, true, Date.now() + 10000, source);
+    if (mode === "stable" || redirect) {
+      assert.equal(result.ok, true, mode);
+      assert.deepEqual(writes, [[41, redirect ? "https://claude.ai/new" : landing, carry]], mode);
+    } else {
+      assert.equal(result.ok, false, mode);
+      assert.equal(result.code, "destination_chat_changed", mode);
+      assert.deepEqual(writes, [], mode);
+      assert.equal(h.operations.sent.some(({message}) => message.type === "SHOW_PASTE_RECOVERY"), false, mode);
+    }
+    if (mode === "missing receiver" || mode === "before write")
+      assert.equal(h.operations.sent.filter(({message}) => message.type === "PASTE_CONTEXT").length, 1, "no second dispatch");
+    assert.equal(h.operations.created.length, 0, mode);
+    assert.deepEqual(h.operations.removed, [], mode);
   }
 });
 

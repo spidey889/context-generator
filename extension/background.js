@@ -1459,6 +1459,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message?.type === "CHECK_TRANSFER_ACTIVE") {
+    // A navigation can begin after dispatch, while the departing editor mounts.
+    // Use the browser's sender snapshot already attached to the pre-write check.
+    const senderTab = sender?.tab;
+    const op = transferOperations.get(message.transferId);
+    const destinationId = op?.destinationId;
+    if (destinationId && op.tabIds.has(senderTab?.id) && senderTab.pendingUrl
+        && isDestinationLandingUrl(senderTab.url, destinationId)
+        && !isDestinationLandingUrl(senderTab.pendingUrl, destinationId)
+        && !isDestinationSignInUrl(senderTab.pendingUrl, destinationId)) {
+      const error = destinationChatChangedError();
+      sendResponse({ ok: false, error: error.message, code: error.code });
+      return false;
+    }
     checkDestinationTransfer(message.transferId, message.sourceTabId, sender?.tab?.url)
       .then(allowed => sendResponse(allowed ? { ok: true } : { ok: false,
         error: remoteDisabledError("automaticPaste").message, code: "feature_disabled" }))
@@ -1590,7 +1603,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         ...(result?.userSent === true ? { userSent: true } : {}) }))
       .catch((error) => {
         const draftPresent = [error?.code, error?.diagnosticCode, error?.diagnostics?.error_code].includes("editor_has_draft");
-        if (!["user_cancelled", "destination_has_history"].includes(error.code) && !draftPresent && !isSignInRecovery(error.diagnostics)) {
+        if (!["user_cancelled", "destination_has_history", "destination_chat_changed"].includes(error.code) && !draftPresent && !isSignInRecovery(error.diagnostics)) {
           console.error("[Context Generator Relay]", error);
           setBadge("ERR", "#b42318", 5000);
         }
@@ -2529,7 +2542,7 @@ async function transferToDestinationObserved(
   let preparedAttempted = false;
 
   if (preparedTabId) operation?.tabIds.add(preparedTabId);
-  if (preparedTabId && await isPreparedDestinationTabUsable(preparedTabId, destinationId, operation, trace.diagnostics)) {
+  if (preparedTabId && await isPreparedDestinationTabUsable(preparedTabId, destinationId, operation, trace.diagnostics, true)) {
     if (trace.localDirect) checkTransferOperation(operation);
     else await checkTransferSource(operation);
     checkTransferDeadline(deadlineAt);
@@ -2549,7 +2562,7 @@ async function transferToDestinationObserved(
       checkTransferOperation(operation);
       // Sign-in recovery already owns the notice. Rebuilding it would refocus
       // the tab and invalidate a copy click still awaiting its clipboard result.
-      if (["user_cancelled", "paste_unconfirmed"].includes(error?.code) || isSignInRecovery(error?.diagnostics)) throw error;
+      if (["user_cancelled", "paste_unconfirmed", "destination_chat_changed"].includes(error?.code) || isSignInRecovery(error?.diagnostics)) throw error;
       pasteResult = { ok: false, error: error?.message || "Prepared destination paste failed.",
         code: error.code, diagnosticCode: error.diagnosticCode, diagnostics: error.diagnostics };
     }
@@ -2686,7 +2699,18 @@ async function transferToDestinationObserved(
   };
 }
 
-async function isPreparedDestinationTabUsable(tabId, destinationId, operation = null, diagnostics = null) {
+function isDestinationLandingUrl(url, destinationId) {
+  if (getPlatformFromUrl(url) !== destinationId) return false;
+  return DESTINATION_LANDING_PATHS[destinationId]?.includes(new URL(url).pathname.replace(/\/+$/, "") || "/") === true;
+}
+
+function destinationChatChangedError() {
+  return Object.assign(new Error("The destination chat changed before pasting."), {
+    code: "destination_chat_changed", diagnosticCode: "destination_not_new_chat"
+  });
+}
+
+async function isPreparedDestinationTabUsable(tabId, destinationId, operation = null, diagnostics = null, forDelivery = false) {
   try {
     const tab = await chrome.tabs.get(tabId);
     globalThis.CapTransferDiagnostics?.update(diagnostics, { destination_tab_status: tab?.status });
@@ -2704,8 +2728,13 @@ async function isPreparedDestinationTabUsable(tabId, destinationId, operation = 
       destination_platform_match: platformMatches, destination_route_allowed: routeAllowed,
       destination_auth_prompt: isDestinationSignInUrl(currentOrPendingUrl, destinationId)
     });
+    if (forDelivery && tab?.pendingUrl && !isDestinationSignInUrl(currentOrPendingUrl, destinationId)
+        && isDestinationLandingUrl(tab.url, destinationId) && !(platformMatches && routeAllowed)) {
+      throw destinationChatChangedError();
+    }
     return platformMatches && routeAllowed;
-  } catch {
+  } catch (error) {
+    if (error?.code === "destination_chat_changed") throw error;
     // Missing destinations are recoverable even if the removal event was lost.
     checkTransferOperation(operation);
     return false;
@@ -2804,6 +2833,7 @@ async function pasteIntoDestinationWithActivation(
   if (pasteDiagnostics) Object.assign(trace.diagnostics ||= { version: 1 }, pasteDiagnostics);
   globalThis.CapTransferDiagnostics?.update(trace?.diagnostics, { message_reply: pasteResult?.ok ? "ack_success" : "ack_failed" });
   markBackgroundTrace(trace, "paste message done", { tabId, ok: pasteResult?.ok === true, responseTiming: pasteResult?.timing || null });
+  if (pasteResult?.ok === false && pasteResult.code === "destination_chat_changed") throw destinationChatChangedError();
   if (pasteResult?.ok === false && pasteResult.code === "paste_unconfirmed") {
     // The destination could not verify authority to write. Keep the same
     // no-replay/source-copy path as an unconfirmed delivery acknowledgement.
@@ -3155,23 +3185,36 @@ async function pasteIntoDestinationTab(
   trace = null
 ) {
   await checkRemoteControls("automaticPaste", trace?.operation?.sourcePlatform, destinationId);
-  // Navigation can redirect after preparation or activation. Recheck the real
-  // tab immediately before dispatch, including destinations pasted while hidden.
-  const currentTab = await chrome.tabs.get(tabId);
-  checkTransferOperation(trace?.operation);
-  checkTransferDeadline(trace?.deadlineAt);
-  if (isDestinationSignInUrl(currentTab?.pendingUrl || currentTab?.url, destinationId)) {
-    await checkTransferSource(trace?.operation);
-    throw await createSignInRecoveryError(tabId, destinationId, text, transferId, trace);
-  }
   const operation = trace?.operation;
+  const deadline = Math.min(trace?.deadlineAt || Infinity, Date.now() + (destination.messageTimeoutMs || DESTINATION_MESSAGE_TIMEOUT_MS));
+  async function getDispatchTab() {
+    // Never send a carry to a document the browser already knows is leaving.
+    // Reuse the normal final tab read; only an actual pending navigation waits.
+    for (;;) {
+      const tab = await chrome.tabs.get(tabId);
+      checkTransferOperation(operation);
+      checkTransferDeadline(trace?.deadlineAt);
+      const target = tab.pendingUrl || tab.url;
+      if (isDestinationSignInUrl(target, destinationId)) {
+        await checkTransferSource(operation);
+        throw await createSignInRecoveryError(tabId, destinationId, text, transferId, trace);
+      }
+      if (target && target !== "about:blank" && !isDestinationLandingUrl(target, destinationId)) throw destinationChatChangedError();
+      if (!tab.pendingUrl) return tab;
+      if (isDestinationLandingUrl(tab.url, destinationId) && isDestinationLandingUrl(target, destinationId)
+          && new URL(tab.url).search !== new URL(target).search) throw destinationChatChangedError();
+      const left = deadline - Date.now();
+      if (left <= 0) throw createUnconfirmedPasteError();
+      await waitForTransferWork(delay(Math.min(MESSAGE_RETRY_INTERVAL_MS, left)), operation);
+    }
+  }
+  const currentTab = await getDispatchTab();
   const reloadUrl = destinationId === "deepseek" && operation?.createdTabIds.has(tabId) ? deepSeekReloadLandingUrl(currentTab) : null;
   const checkpoint = operation ? (operation.pasteCheckpoint = {
     tabId, destinationId, trace, textChars: text.length, startedAt: Date.now(), seen: new Set(), lastIndex: -1, events: [],
     reloadUrl
   }) : null;
   try {
-    const deadline = Math.min(trace?.deadlineAt || Infinity, Date.now() + (destination.messageTimeoutMs || DESTINATION_MESSAGE_TIMEOUT_MS));
     const dispatch = () => sendMessageWhenReady(
       tabId,
       {
@@ -3185,7 +3228,8 @@ async function pasteIntoDestinationTab(
       },
       deadline - Date.now(),
       destination.name,
-      trace
+      trace,
+      getDispatchTab
     );
     let result;
     try { result = await dispatch(); }
@@ -3339,7 +3383,7 @@ function sendMessage(tabId, message) {
   return chrome.tabs.sendMessage(tabId, message);
 }
 
-async function sendMessageWhenReady(tabId, message, timeoutMs, name, trace = null) {
+async function sendMessageWhenReady(tabId, message, timeoutMs, name, trace = null, beforeRetry = null) {
   const startedAt = Date.now();
   const deadline = Math.min(startedAt + timeoutMs, message.deadlineAt || Infinity);
   let lastError = null;
@@ -3352,7 +3396,11 @@ async function sendMessageWhenReady(tabId, message, timeoutMs, name, trace = nul
     : null;
 
   // Both attempts use the same deadline and error policy; injection stays between them.
+  let alreadyTried = false;
   async function tryMessage(label) {
+    // A missing receiver can outlive the original landing in this same tab.
+    if (alreadyTried && beforeRetry) await beforeRetry();
+    alreadyTried = true;
     try {
       await checkTransferSource(trace?.operation);
       const response = await sendMessageBeforeDeadline(tabId, message, deadline, name, trace?.operation);
