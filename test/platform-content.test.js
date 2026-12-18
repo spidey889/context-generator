@@ -35,61 +35,73 @@ test("remote JSON stop is site-scoped, prevents picker reads and can be reversed
   }
 });
 
-// Uses the actual picker tile event, page admission, worker prepare and native-tab
-// boundary. Only the cache and the browser's source-tab lookup have injected delays.
-clockTest("destination picker opens one authorized background tab without waiting on stale page startup", async t => {
-  const { defaults, STORAGE_KEY } = require("../extension/remote-controls");
-  const sourceTab = { id: 8, url: "https://chatgpt.com/c/source", index: 1, windowId: 4 };
-  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-  for (const slow of [false, true]) {
-    const events = {};
-    let gateCount = 0, pageChecks = 0;
-    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig: defaults(), useRealTimers: true,
-      remoteRefresh: async () => { gateCount++; return defaults(); },
-      tabGetImpl: id => {
-        if (id === sourceTab.id && !events.ownership) {
-          events.ownership = Date.now();
-          return sleep(30).then(() => sourceTab);
-        }
-      },
-      createTabImpl: tab => {
-        events.create = Date.now();
-        return tab;
-      }
+// Run the tile, page and worker handlers with the clock frozen. Release only
+// prerequisites; the native create must happen while optional work is still held.
+test("destination picker opens one authorized background tab without waiting on stale page startup", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+  const controls = require("../extension/remote-controls");
+  const drain = () => new Promise(setImmediate);
+  const gate = () => Promise.withResolvers();
+  for (const mode of ["warm allow", "cold allow", "cold pause"]) {
+    const pageCache = gate(), workerCache = gate(), policy = gate(), placement = gate(), capture = gate();
+    const source = { id: 8, url: "https://chatgpt.com/c/source", index: 1, windowId: 4 };
+    const sender = { id: "cap-context-test", frameId: 0, tab: source, url: source.url };
+    const allow = controls.defaults();
+    const cached = { [controls.STORAGE_KEY]: { config: allow, checkedAt: Date.now() } };
+    const warm = mode === "warm allow", paused = mode === "cold pause";
+    let fetches = 0, checks = 0;
+    const client = controls.create({
+      chrome: { storage: { local: { get: () => workerCache.promise, set: async () => {} } } },
+      endpoint: () => "https://controls.invalid", fetchImpl: () => { fetches++; return policy.promise; }
     });
+    if (warm) workerCache.resolve(cached);
+    const worker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: client,
+      tabGetImpl: id => id === source.id ? placement.promise : undefined });
     const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", remoteControls: true,
-      storageGet: async () => { if (slow) await sleep(800); return { [STORAGE_KEY]: { config: defaults() } }; },
+      storageGet: () => pageCache.promise,
       runtimeSendMessage: async message => {
-        if (message.type === "GET_REMOTE_CONTROLS") { pageChecks++; return { ok: true, config: defaults() }; }
-        if (message.type === "PREPARE_DESTINATION") {
-          events.request = Date.now();
-          return worker.prepare(message.destination, sourceTab, message.deadlineAt, message.transferId);
-        }
+        if (message.type === "GET_REMOTE_CONTROLS") checks++;
+        if (["GET_REMOTE_CONTROLS", "PREPARE_DESTINATION"].includes(message.type)) return worker.request(message, sender);
         return { ok: true };
       }
     });
-    installRecoveryDialogDom(hooks);
-    // Keep synthetic capture pending, rather than introducing provider/Send traffic.
-    hooks.window.__capCaptureChatGptJson = () => new Promise(() => {});
-    hooks.toggleDestinationSheet();
-    const picker = hooks.document.getElementById("context-generator-destination-sheet");
-    const tile = picker.querySelectorAll(".context-generator-destination-tile")[1];
-    assert.ok(tile);
-    assert.ok(pageChecks >= 1, "opening the picker warms only the worker controls");
-    assert.equal(worker.operations.created.length, 0, "opening the picker alone cannot open a tab");
-    events.click = Date.now();
-    tile.click(); tile.click();
-    await sleep(1100);
-    assert.equal(worker.operations.created.length, 1);
-    const { options } = worker.operations.created[0];
-    assert.equal(options.active, false);
-    assert.equal(options.openerTabId, sourceTab.id);
-    assert.ok(gateCount > 0);
-    assert.deepEqual(worker.operations.updated, []);
-    assert.equal(worker.operations.sent.filter(({message}) => message.type === "PASTE_CONTEXT").length, 0);
-    t.diagnostic(`${slow ? "800ms cache" : "warm cache"}: click→prepare ${events.request-events.click}ms; prepare→create ${events.create-events.request}ms`);
-    assert.ok(events.request - events.click < 100, "a valid current worker reply must not wait for the page's startup cache");
-    assert.ok(events.create - events.request >= 30, "the source tab check is mandatory");
+    try {
+      installRecoveryDialogDom(hooks);
+      hooks.window.__capCaptureChatGptJson = () => capture.promise;
+      hooks.toggleDestinationSheet();
+      await drain();
+      assert.ok(checks >= 1, "opening the picker warms the worker");
+      assert.deepEqual(worker.operations.created, [], "opening the picker alone cannot open a tab");
+      const tile = hooks.document.getElementById("context-generator-destination-sheet").querySelectorAll(".context-generator-destination-tile")[1];
+      tile.click(); tile.click();
+      await drain();
+      if (!warm) {
+        assert.equal(worker.operations.gotten.includes(source.id), false, "pending worker policy is not permission");
+        workerCache.resolve({}); // No valid worker cache: the real client must fetch.
+        await drain();
+        assert.equal(fetches, 1, "both clicks and warmup share the worker check");
+        assert.deepEqual(worker.operations.created, []);
+        policy.resolve(Response.json(paused ? { version: 1, disabled: { transfers: ["*"] } } : allow));
+        await drain();
+      }
+      assert.equal(fetches, warm ? 0 : 1);
+      assert.equal(worker.operations.gotten.includes(source.id), !paused, mode);
+      assert.deepEqual(worker.operations.created, [], "an unresolved placement lookup cannot open the tab");
+      placement.resolve(source);
+      await drain(); // No timer tick, page cache read, capture, summary or handoff completion.
+      assert.equal(worker.operations.created.length, paused ? 0 : 1, mode);
+      if (!paused) {
+        const { options } = worker.operations.created[0];
+        assert.equal(options.active, false);
+        assert.equal(options.openerTabId, source.id);
+      }
+      assert.deepEqual(worker.operations.updated, []);
+      assert.ok(worker.operations.sent.every(({message}) => message.type !== "PASTE_CONTEXT"));
+    } finally {
+      hooks.teardownContextGeneratorInstance();
+      loadedInstances.delete(hooks);
+      pageCache.resolve(cached);
+    }
   }
 });
 
