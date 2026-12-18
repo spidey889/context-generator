@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-clipped-draft-report-v257";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-native-paste-input-v259";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -4086,9 +4086,10 @@
       selectEditorContents(element);
       const html = formatFirefoxContentEditableHtml(text);
       guard?.check();
-      if (document.execCommand("insertHTML", false, html)) {
+      const { applied, emittedInput } = runNativeEditorInsert(element, "insertHTML", html);
+      if (applied) {
         observe({ insertion_method: "insert_html" });
-        dispatchEditorEvents(element, text);
+        dispatchEditorEvents(element, text, { nativeInputConfirmed: emittedInput && editorContainsText(element, text) });
         return true;
       }
     }
@@ -4129,13 +4130,14 @@
     const denseGemini = destination.id === "gemini" && element.matches(".ql-editor")
       && text.split("\n", 4097).length > 4096;
     let hasText = false;
+    let emittedInput = false;
     if (!denseGemini) {
-      document.execCommand("insertText", false, text);
+      emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
       observe({ insertion_method: "insert_text" });
       hasText = editorContainsText(element, text);
       if (!hasText) {
         if (!prepareRetry()) return false;
-        document.execCommand("insertText", false, text);
+        emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
         hasText = editorContainsText(element, text);
       }
     }
@@ -4143,6 +4145,7 @@
     let target = element;
     if (!hasText) {
       if (!prepareRetry()) return false;
+      emittedInput = false; // A direct DOM write needs its existing notifications.
       observe({ insertion_method: "dom_text" });
       guard?.check();
       target = element.querySelector("p") || element;
@@ -4156,7 +4159,7 @@
       element.textContent = text;
     }
 
-    dispatchEditorEvents(target, text);
+    dispatchEditorEvents(target, text, { nativeInputConfirmed: emittedInput });
     if (target !== element) dispatchEditorEvents(element, text);
     return true;
   }
@@ -4188,19 +4191,34 @@
     if (!canWrite()) return;
     // ChatGPT turns long clipboard pastes into attachments outside the editor.
     // Insert as text so a hidden card cannot trigger a second fallback copy.
-    document.execCommand("insertText", false, text);
+    let emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
 
     if (!editorContainsText(element, text)) {
       if (!prepareRetry()) return;
-      document.execCommand("insertText", false, text);
+      emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
     }
 
     if (!editorContainsText(element, text)) {
       if (!prepareRetry()) return;
+      emittedInput = false;
       element.textContent = text;
     }
 
-    dispatchEditorEvents(element, text);
+    dispatchEditorEvents(element, text, { nativeInputConfirmed: emittedInput });
+  }
+
+  function runNativeEditorInsert(element, command, value) {
+    let emittedInput = false;
+    const observeInput = event => {
+      if (event.isTrusted && element.contains(event.target)) emittedInput = true;
+    };
+    document.addEventListener("input", observeInput, true);
+    try {
+      const applied = document.execCommand(command, false, value);
+      return { applied, emittedInput };
+    } finally {
+      document.removeEventListener("input", observeInput, true);
+    }
   }
 
   function selectEditorContents(element) {
@@ -4223,16 +4241,20 @@
       .replace(/\r\n?|\n/g, "<br>");
   }
 
-  function dispatchEditorEvents(element, text) {
-    try {
-      element.dispatchEvent(new InputEvent("beforeinput", {
-        bubbles: true,
-        cancelable: true,
-        inputType: "insertText",
-        data: text
-      }));
-    } catch {
-      element.dispatchEvent(new Event("beforeinput", { bubbles: true, cancelable: true }));
+  function dispatchEditorEvents(element, text, { nativeInputConfirmed = false } = {}) {
+    // A full-text beforeinput asks some editors to perform an edit. If the
+    // native write already notified this editor and passed readback, don't ask again.
+    if (!nativeInputConfirmed) {
+      try {
+        element.dispatchEvent(new InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType: "insertText",
+          data: text
+        }));
+      } catch {
+        element.dispatchEvent(new Event("beforeinput", { bubbles: true, cancelable: true }));
+      }
     }
 
     try {

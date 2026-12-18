@@ -29,6 +29,11 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   Exclude only those zero-state subtrees, even when a surrounding history scroller matches a message selector.
   An installed Firefox fixture verifies one exact unsent draft on the prepared tab; separate tests still block real turns beside those containers. This does not identify a historical production failure.
 
+- **Avoid a second edit request after a confirmed native paste.** A single paste could fill the same composer twice if it handled the full-text synthetic `beforeinput` sent after the native write.
+  Check for the browser's own input event in the same composer and a successful readback before omitting only that extra event.
+  Keep the existing `input` and `change` notifications, silent fallbacks, ownership checks and Copy Summary.
+  The offline regression uses both native command paths across the five adapters and exercises the silent fallback notifications. An installed Firefox fixture reproduces one unsent draft with the fix; the live site that triggered the report is unverified.
+
 ## 2026-12-17
 
 - **Preserved the TokenHarbor opt-out for 2–3M chats.** Moving these chats to one request had bypassed the runtime opt-out because ordinary requests use the model catalog.
