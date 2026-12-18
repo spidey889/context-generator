@@ -1,4 +1,32 @@
 (() => {
+  // Only a fresh, hidden top-level ChatGPT landing can be the incoming handoff.
+  // Ask without awaiting: no reply (including a fast document that already
+  // started its picker) means the ordinary eager startup is unchanged.
+  try {
+    const landing = "https://chatgpt.com/";
+    if (location.href === landing && document.visibilityState === "hidden" && window === window.top
+        && window.navigation?.currentEntry?.index === 0
+        && performance.getEntriesByType("navigation")[0]?.type === "navigate") {
+      // A fresh URL sampled twice is not proof if the page went away and back
+      // between samples. Invalidate even when history restores the original entry.
+      const navigation = window.navigation;
+      let changed = false, hint;
+      const release = () => navigation.removeEventListener("currententrychange", invalidate);
+      function invalidate() {
+        changed = true;
+        if (hint && window.__capIncomingPickerWarmup === hint) delete window.__capIncomingPickerWarmup;
+        release();
+      }
+      navigation.addEventListener("currententrychange", invalidate, { once: true });
+      Promise.resolve().then(() => chrome.runtime.sendMessage({ type: "CLAIM_INCOMING_PICKER_WARMUP", startedAt: performance.timeOrigin })).then(reply => {
+        if (!changed && reply?.defer === true && Number.isFinite(reply.until) && !window.__contextGeneratorPlatformLoaded
+            && location.href === landing && reply.until > Date.now()) {
+          hint = { landing, until: reply.until, release };
+          window.__capIncomingPickerWarmup = hint;
+        } else release();
+      }).catch(release);
+    }
+  } catch { /* Optional hint is never a transfer prerequisite. */ }
   const channel = "cap-context-chatgpt-json-v2";
   const responseTimeoutMs = 47000; // MAIN's 45s cap plus message/serialization headroom.
   const debug = (event, fields = {}) => {

@@ -211,6 +211,8 @@ chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
     // even if the user comes back before the pending browser lookup resolves.
     if (changeInfo.url) {
       for (const operation of transferOperations.values()) {
+        if (operation.incomingPickerWarmup?.tabId === tabId && changeInfo.url !== DESTINATIONS.chatgpt.url)
+          delete operation.incomingPickerWarmup;
         if (operation.sourceTabId === tabId && operation.preparingSourceUrl
             && !sameSourceChat(operation.preparingSourceUrl, changeInfo.url)) {
           cancelTransferOperation(operation, { sourceTabLost: true });
@@ -223,6 +225,11 @@ chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
   // though its tab ID survives. Record the observed interruption in the worker.
   const interruptedAt = Date.now();
   for (const operation of transferOperations.values()) {
+    const fresh = operation.incomingPickerWarmup;
+    if (fresh?.tabId === tabId) {
+      if (fresh.sawLoading || (changeInfo.url && changeInfo.url !== DESTINATIONS.chatgpt.url)) delete operation.incomingPickerWarmup;
+      else fresh.sawLoading = true;
+    }
     if (operation.sourceTabId === tabId) cancelTransferOperation(operation, { sourceTabLost: true });
   }
   return recordInterruptedTransfersForTab(tabId, "client_interrupted", "conversation_changed", interruptedAt).catch(() => {});
@@ -1372,6 +1379,26 @@ async function setToolbarMessage(tabId, title = "Carry context to another AI") {
 chrome.action.onClicked.addListener(handleToolbarClick);
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "CLAIM_INCOMING_PICKER_WARMUP") {
+    const tab = sender?.tab, landing = DESTINATIONS.chatgpt.url, now = Date.now();
+    if (sender?.id === chrome.runtime.id && sender.frameId === 0 && typeof sender.documentId === "string" && sender.documentId.length > 0 && sender.url === landing
+        && Number.isInteger(tab?.id) && tab.active === false && (!tab.url || tab.url === landing || tab.url === "about:blank")
+        && (!tab.pendingUrl || tab.pendingUrl === landing)
+        && Number.isFinite(message.startedAt) && message.startedAt <= now + 2) {
+      for (const operation of transferOperations.values()) {
+        const fresh = operation.incomingPickerWarmup;
+        if (fresh?.tabId !== tab.id || !operation.tabIds.has(tab.id) || !operation.createdTabIds.has(tab.id)) continue;
+        delete operation.incomingPickerWarmup; // One initial document; never a later reload/reuse.
+        if (!operation.controller.signal.aborted && operation.sourceTabId === tab.openerTabId && fresh.until > now
+            && message.startedAt >= fresh.openedAt - 2
+            && !remoteFeatureDisabled("transfers", operation.sourcePlatform, "chatgpt")
+            && !remoteFeatureDisabled("automaticPaste", operation.sourcePlatform, "chatgpt")) {
+          sendResponse({ defer: true, until: fresh.until }); return false;
+        }
+      }
+    }
+    sendResponse({ defer: false }); return false;
+  }
   if (message?.type === "GET_REMOTE_CONTROLS") {
     if (!Number.isInteger(sender?.tab?.id) || sender.id !== chrome.runtime.id || sender.frameId !== 0
         || !getPlatformFromUrl(sender.url || sender.tab.url)) {
@@ -2840,7 +2867,12 @@ async function prepareDestination(destinationId, deadlineAt = null, sourceTab = 
       throw Object.assign(new Error("Unknown AI destination."), { diagnosticCode: "destination_unsupported" });
     }
 
+    const openedAt = Date.now();
     const destinationTabId = await createDestinationTab(destination, { active: false, sourceTab, deadlineAt, operation });
+    if (destinationId === "chatgpt" && operation?.createdTabIds.has(destinationTabId)
+        && !operation.controller.signal.aborted && !remoteFeatureDisabled("automaticPaste", operation.sourcePlatform, destinationId)) {
+      operation.incomingPickerWarmup = { tabId: destinationTabId, openedAt, until: Math.min(operation.expiresAt, openedAt + 15000) };
+    }
     const openMs = Math.round(nowMs() - startedAt);
     warmDestinationTab(destinationTabId, destination, operation);
     return {
