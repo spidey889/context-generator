@@ -2375,33 +2375,63 @@ clockTest("DeepSeek paste chooses the interactive textarea, never the visible in
   }
 });
 
-clockTest("a partial write is not replayed when its rich composer becomes inert on retry focus", async () => {
-  const carry = "A complete unsent carry.", partial = "A complete";
-  const form = new FakeElement({ tag: "form" });
-  const old = new FakeElement({ attrs: { contenteditable: "true", role: "textbox", class: "ProseMirror", "aria-label": "Message Claude" } });
-  old.isContentEditable = true;
-  form.appendChild(old);
-  const sibling = new FakeElement({ tag: "textarea" });
-  const hooks = loadPlatformContent([form, old, sibling], "claude.ai", { userAgent: "Chrome", visibilityState: "hidden" });
-  installRecoveryDialogDom(hooks);
-  assert.equal(hooks.findReadyPlatformInput(), old);
-  let focuses = 0, writes = 0;
-  old.focus = () => {
-    hooks.document.activeElement = old;
-    if (++focuses === 2) form.setAttribute("inert", "");
-  };
-  hooks.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
-  hooks.document.createRange = () => ({ selectNodeContents() {} });
-  hooks.document.execCommand = () => { writes++; old.textContent = partial; return false; };
-  const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
-    type: "PASTE_CONTEXT", destination: "claude", text: carry, transferId: "partial-inert"
-  }, {}, resolve));
-  assert.equal(reply.code, "paste_unconfirmed");
-  assert.equal(writes, 1);
-  assert.equal(old.textContent, partial);
-  assert.equal(sibling.value, "");
-  hooks.teardownContextGeneratorInstance();
-});
+for (const mode of ["inert", "disabled", "detached", "hidden", "before-write", "normal"]) {
+  clockTest(`destination paste preserves the rich editor write boundary: ${mode}`, async () => {
+    const carry = "A complete unsent carry.", partial = "A complete";
+    const form = new FakeElement({ tag: "form" });
+    const old = new FakeElement({ attrs: { contenteditable: "true", role: "textbox", class: "ProseMirror", "aria-label": "Message Claude" } });
+    old.isContentEditable = true;
+    form.appendChild(old);
+    const sibling = new FakeElement({ tag: "textarea" }), send = new FakeElement({ tag: "button", text: "Send" });
+    const elements = [form, old, sibling, send];
+    const sourceTab = { id: 9, url: "https://chatgpt.com/c/source", windowId: 1 };
+    const preparedTab = { id: 41, url: "https://claude.ai/new", windowId: 1 };
+    const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab, useRealTimers: true,
+      sendMessageImpl: (_id, message) => message.type === "PASTE_CONTEXT"
+        ? new Promise(resolve => hooks.runtimeMessageListeners[0](message, {}, resolve)) : { ok: true } });
+    const hooks = loadPlatformContent(elements, "claude.ai", { userAgent: "Chrome", visibilityState: "visible",
+      runtimeSendMessage: message => worker.request(message, { id: "cap-context-test", frameId: 0, tab: preparedTab }) });
+    const notice = registerPasteBackupNotice(hooks);
+    installRecoveryDialogDom(hooks);
+    assert.equal(hooks.findReadyPlatformInput(), old);
+    let focuses = 0, writes = 0;
+    old.focus = () => {
+      hooks.document.activeElement = old;
+      if (++focuses === 1 && mode === "before-write") form.setAttribute("inert", "");
+      if (focuses !== 2) return;
+      if (mode === "inert") form.setAttribute("inert", "");
+      if (mode === "disabled") old.setAttribute("aria-disabled", "true");
+      if (mode === "hidden") old.setAttribute("data-display", "none");
+      if (mode === "detached") { old.isConnected = false; elements.splice(elements.indexOf(old), 1); }
+    };
+    hooks.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+    hooks.document.createRange = () => ({ selectNodeContents() {} });
+    hooks.document.execCommand = () => {
+      writes++;
+      old.innerText = old.textContent = mode === "normal" ? carry : partial;
+      return mode === "normal";
+    };
+    const reply = await worker.request({ type: "TRANSFER_TO_DESTINATION", destination: "claude", text: carry,
+      preparedTabId: preparedTab.id, transferId: "rich-composer-retirement", deadlineAt: Date.now() + 60000 }, { tab: sourceTab });
+    assert.equal(worker.operations.created.length, 0, "No replacement tab");
+    assert.deepEqual(worker.operations.sent.filter(x => x.message.type === "PASTE_CONTEXT").map(x => x.tabId), [41]);
+    assert.equal(send.clicks, 0);
+    if (mode === "normal" || mode === "before-write") {
+      assert.equal(reply.ok, true, mode);
+      assert.equal(writes, mode === "normal" ? 1 : 0);
+      assert.equal(old.textContent, mode === "normal" ? carry : "");
+      assert.equal(sibling.value, mode === "normal" ? "" : carry);
+    } else {
+      assert.equal(reply.code, "paste_unconfirmed");
+      assert.equal(reply.diagnostics.error_code, mode === "detached" ? "editor_detached" : "paste_not_retained");
+      assert.equal(writes, 1);
+      assert.equal(old.textContent, partial);
+      assert.equal(sibling.value, "");
+      assert.equal(notice["copy-again"].textContent, "Copy Summary");
+    }
+    hooks.teardownContextGeneratorInstance();
+  });
+}
 
 clockTest("delayed verification never replays a confirmed draft whose composer became inert", async () => {
   const carry = "A complete unsent carry.";
@@ -6756,7 +6786,13 @@ clockTest(`${destination} fallback preserves native focus, restored drafts and u
     const pending = hooks.pasteIntoPlatform(carry, destination, `fallback-${scenario}`, Date.now() + (unavailable ? 200 : 5000));
     if (scenario === "moved") await pending;
     else await assert.rejects(pending, error => {
-      assert.equal(error.diagnostics?.error_code, unavailable ? "transfer_timeout" : "editor_has_draft", `${scenario}: ${error.message}`);
+      // A refused native command may still have written. The shared rich-editor
+      // retry stops immediately if the original target cannot safely take it.
+      const ambiguousWrite = unavailable && destination !== "chatgpt";
+      const reason = ambiguousWrite ? (scenario === "detached" ? "editor_detached" : "paste_not_retained")
+        : unavailable ? "transfer_timeout" : "editor_has_draft";
+      assert.equal(error.diagnostics?.error_code, reason, `${scenario}: ${error.message}`);
+      if (ambiguousWrite) assert.equal(error.code, "paste_unconfirmed");
       return true;
     });
     assert.equal(search.value, "Keep this search query", scenario);

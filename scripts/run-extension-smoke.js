@@ -2585,7 +2585,7 @@ async function verifyDeepSeekPaste({ browserSession, sourceSession, devToolsPort
 async function verifyPasteRecovery({ browserSession, devToolsPort, origin, detachedOnly }) {
   const scenarios = detachedOnly
     ? ["detached"]
-    : ["claude-focus-draft", "claude-retained", "gemini-retained", "send-during-confirmation", "expired-focus", "disabled", "detached", "focus-remount", "draft"];
+    : ["claude-focus-draft", "claude-partial-retired", "claude-retained", "gemini-retained", "send-during-confirmation", "expired-focus", "disabled", "detached", "focus-remount", "draft"];
   for (const scenario of scenarios) {
     const carry = scenario === "claude-retained"
       ? "Synthetic Claude carry\n" + ("Résumé 🧠 code: const answer = 42; " + "alpha beta gamma ".repeat(120) + "\n").repeat(40) + "END_CLAUDE_CARRY"
@@ -2622,7 +2622,26 @@ async function verifyPasteRecovery({ browserSession, devToolsPort, origin, detac
           surface.querySelector('button').addEventListener('click', () => window.__capContextSmokeSendClicks++);
         })()`);
       }
-      if (scenario === "claude-focus-draft") {
+      if (scenario === "claude-partial-retired") {
+        await session.evaluate(`(() => {
+          const editor = document.querySelector('.ProseMirror');
+          const sibling = document.createElement('textarea');
+          sibling.id = 'replacement-composer'; sibling.hidden = true; editor.after(sibling);
+          window.__capPartialNativeWrites = 0;
+          editor.addEventListener('input', event => {
+            if (!event.isTrusted || ++window.__capPartialNativeWrites !== 1) return;
+            editor.textContent = 'Partial draft'; editor.blur();
+            editor.addEventListener('focus', () => {
+              editor.setAttribute('aria-disabled', 'true'); sibling.hidden = false;
+            }, { once: true });
+          });
+        })()`);
+        const result = await session.evaluate(`window.__capSmokePaste(${JSON.stringify(carry)}, Date.now()+10000)
+          .then(() => ({ok:true}), error => ({code:error.code,reason:error.diagnostics?.error_code}))`, contextId);
+        assert.deepEqual(result, {code:"paste_unconfirmed",reason:"paste_not_retained"});
+        assert.deepEqual(await session.evaluate(`[window.__capPartialNativeWrites, document.querySelector('.ProseMirror').innerText,
+          document.querySelector('#replacement-composer').value, window.__capContextSmokeSendClicks]`), [1, "Partial draft", "", 0]);
+      } else if (scenario === "claude-focus-draft") {
         const result = await session.evaluate(`window.__capSmokePaste(${JSON.stringify(carry)}, Date.now()+10000)
           .then(() => ({ok:true}), error => ({ok:false,code:error.diagnostics?.error_code}))`, contextId);
         assert.deepEqual(result, {ok:false,code:'editor_has_draft'});
