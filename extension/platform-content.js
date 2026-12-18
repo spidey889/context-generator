@@ -3628,6 +3628,16 @@
     } catch { return undefined; } // Optional diagnosis must never affect pasting.
   }
 
+  function chatGptDraftMatch(cache, text, input) {
+    if (cache?.text !== text || !isLiveChatGptPasteEditor(input)) return "unconfirmed";
+    if (cache.actualText === text) return "exact_draft";
+    // Chromium rich editors can expose extra newlines between paragraphs in innerText.
+    // Never remove non-newlines, collapse turns with missing text, or rescan a huge carry.
+    if (input.isContentEditable && typeof cache.actualText === "string" && cache.actualText.length > text.length
+        && cache.actualText.length <= 65536 && cache.actualText.replace(/\n{3,}/g, "\n\n") === text) return "extra_line_breaks_only";
+    return "unconfirmed";
+  }
+
   // First content paint can include extension text. This compares browser timestamps, not
   // pixels, and cannot diagnose a later gray frame. Missing evidence stays unknown.
   function readChatGptSwitchPaint(origin) {
@@ -3761,10 +3771,8 @@
       if (Number.isFinite(chatGptArrivalOrigin)) try {
         const afterRevealMs = readChatGptSwitchPaint(chatGptArrivalOrigin);
         if (afterRevealMs !== null) {
-          const cache = editorVerificationCache;
-          const outcome = guard.userSent ? "send_observed"
-            : !guard.userHandled && cache?.text === trimmedText && cache.actualText === trimmedText && isLiveChatGptPasteEditor(guard.verifiedInput)
-              ? "exact_draft" : "unconfirmed";
+          const outcome = guard.userSent ? "send_observed" : guard.userHandled ? "unconfirmed"
+            : chatGptDraftMatch(editorVerificationCache, trimmedText, guard.verifiedInput);
           timing.chatGptSwitch = { firstContentPaintAfterRevealMs: afterRevealMs, outcome };
         }
       } catch { /* Observation never changes a verified result. */ }

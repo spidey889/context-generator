@@ -998,6 +998,21 @@ test("ChatGPT arrival skips unknown or ambiguous paint without treating it as bl
   hooks.window.performance.getEntriesByType = () => { throw Error("unavailable"); }; assert.equal(read(10000), null);
 });
 
+test("ChatGPT arrival distinguishes extra rendered blank lines from missing, changed or doubled content", () => {
+  const script = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,", "      chatGptDraftMatch, scrapeConversationText,"));
+  const editor = new FakeElement({ attrs: { id: "prompt-textarea", contenteditable: "true", role: "textbox" } });
+  editor.isContentEditable = true;
+  const hooks = loadPlatformContent([editor], "chatgpt.com", { initialScript: script });
+  const text = "a + b\n\nNext paragraph.";
+  const check = actualText => hooks.chatGptDraftMatch({ text, actualText }, text, editor);
+  assert.equal(check(text), "exact_draft");
+  assert.equal(check("a + b\n\n\nNext paragraph."), "extra_line_breaks_only");
+  for (const sample of [text.slice(0, -1), text.replace("+", "-"), text + text, text.replace("\n\n", "\n")])
+    assert.equal(check(sample), "unconfirmed");
+  editor.setAttribute("data-display", "none");
+  assert.equal(check(text), "unconfirmed");
+});
+
 // Exercise the actual document-start bridge and worker before document-end UI.
 test("only the first, owned ChatGPT paste document can defer its next picker", async () => {
   const bridge = fs.readFileSync(path.join(__dirname, "../extension/chatgpt-json-capture.js"), "utf8");

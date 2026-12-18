@@ -4377,9 +4377,11 @@ async function run() {
         paint: performance.getEntriesByName('first-contentful-paint', 'paint')[0]?.startTime ?? null
       })`);
       if (paints.states.map(entry => entry[0]).join(",") === "hidden,visible" && paints.paint !== null) {
-        assert.deepEqual(remoteStats.destinationTiming.chatGptSwitch, {
-          firstContentPaintAfterRevealMs: Math.round(Math.max(0, paints.paint - paints.states[1][1])), outcome: "exact_draft"
-        }, "The local exact-draft receipt should match the native Brave visibility/paint timeline.");
+        const isExact = await destinationSession.evaluate(`document.querySelector("#chatgpt-typing-area .ProseMirror").innerText === ${JSON.stringify(expectedDestinationText)}`);
+        const expected = { firstContentPaintAfterRevealMs: Math.round(Math.max(0, paints.paint - paints.states[1][1])),
+          outcome: isExact ? "exact_draft" : "extra_line_breaks_only" }; // Complete after only the line-break normalization verified above.
+        assert.deepEqual(remoteStats.destinationTiming.chatGptSwitch, expected, "Match the native Brave paint timeline and actual draft readback.");
+        process.stdout.write(`✓ Native Brave fixture: first content paint ${expected.firstContentPaintAfterRevealMs} ms after reveal; ${expected.outcome}.\n`);
       }
       assert.deepEqual(await destinationSession.evaluate(`({
         writes: window.__capChatGptWrites, sends: window.__capContextSmokeSendClicks, submits: window.__capChatGptSubmissions
