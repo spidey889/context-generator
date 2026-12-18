@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-deepseek-reload-copy-v261";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-visible-paste-readback-v262";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -3833,7 +3833,7 @@
               await delay(stabilityMs);
               if (guard.userHandled) return getTiming();
               guard?.check();
-              if (!input.isConnected || !editorContainsText(input, text)) {
+              if (!input.isConnected || !editorContainsText(input, text, true)) {
                 observe({ paste_stable: false, editor_connected: input.isConnected,
                   editor_remounts: (diagnostics?.editor_remounts || 0) + (input.isConnected ? 0 : 1),
                   editor_last_error_code: input.isConnected ? "paste_not_retained" : "editor_detached" }, "editor_remounted", input.isConnected ? "paste_not_retained" : "editor_detached");
@@ -3844,7 +3844,7 @@
             }
             observe({ last_operation: "paste_focus" }, "paste_focus");
             input.focus?.();
-            if (!input.isConnected || !editorContainsText(input, text)) {
+            if (!input.isConnected || !editorContainsText(input, text, true)) {
               observe({ editor_connected: input.isConnected, editor_text_chars: getElementText(input).length });
               throw createDiagnosticError(`${destination.name} editor changed while focusing the pasted context.`, "paste_focus_changed");
             }
@@ -3855,7 +3855,7 @@
             observe({ editor_last_error_code: "paste_not_populated" }, "failure", "paste_not_populated");
           }
         } catch (error) {
-          if (["conversation_changed", "transfer_timeout", "user_cancelled"].includes(error?.code)) throw error;
+          if (["conversation_changed", "transfer_timeout", "user_cancelled", "paste_unconfirmed"].includes(error?.code)) throw error;
           if (!error.diagnosticCode && diagnostics?.last_operation === "editor_insert") error.diagnosticCode = "insertion_exception";
           observe({ editor_last_error_code: globalThis.CapTransferDiagnostics?.errorCode(error, "insertion_exception") }, "failure", globalThis.CapTransferDiagnostics?.errorCode(error, "insertion_exception"));
           lastError = error;
@@ -4021,7 +4021,7 @@
         if (pending.guard?.pageRemounted) { cause = "page"; reason = "editor_detached"; }
         if (input) {
           pending.guard.observe(input);
-          if (editorContainsText(input, text)) {
+          if (editorContainsText(input, text, true)) {
             needsCopy = false;
             return;
           }
@@ -4038,7 +4038,7 @@
               if (!await checkRecovery()) return;
               await delay(Math.min(PASTE_STABILITY_MS, Math.max(0, recoveryDeadlineAt - Date.now())));
               if (!await checkRecovery()) return;
-              if (input.isConnected && editorContainsText(input, text)) { needsCopy = false; recovered = true; }
+              if (input.isConnected && editorContainsText(input, text, true)) { needsCopy = false; recovered = true; }
             }
             return;
           }
@@ -4144,9 +4144,10 @@
       const html = formatFirefoxContentEditableHtml(text);
       guard?.check();
       const { applied, emittedInput } = runNativeEditorInsert(element, "insertHTML", html);
+      const hasText = editorContainsText(element, text, true);
       if (applied) {
         observe({ insertion_method: "insert_html" });
-        dispatchEditorEvents(element, text, { nativeInputConfirmed: emittedInput && editorContainsText(element, text) });
+        dispatchEditorEvents(element, text, { nativeInputConfirmed: emittedInput && hasText });
         return true;
       }
     }
@@ -4191,11 +4192,11 @@
     if (!denseGemini) {
       emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
       observe({ insertion_method: "insert_text" });
-      hasText = editorContainsText(element, text);
+      hasText = editorContainsText(element, text, true);
       if (!hasText) {
         if (!prepareRetry()) return false;
         emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
-        hasText = editorContainsText(element, text);
+        hasText = editorContainsText(element, text, true);
       }
     }
 
@@ -4207,13 +4208,14 @@
       guard?.check();
       target = element.querySelector("p") || element;
       target.textContent = text;
-      hasText = editorContainsText(element, text);
+      hasText = editorContainsText(element, text, true);
     }
 
     if (!hasText) {
       if (!prepareRetry()) return false;
       guard?.check();
       element.textContent = text;
+      editorContainsText(element, text, true);
     }
 
     dispatchEditorEvents(target, text, { nativeInputConfirmed: emittedInput });
@@ -4249,16 +4251,19 @@
     // ChatGPT turns long clipboard pastes into attachments outside the editor.
     // Insert as text so a hidden card cannot trigger a second fallback copy.
     let emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
+    let hasText = editorContainsText(element, text, true);
 
-    if (!editorContainsText(element, text)) {
+    if (!hasText) {
       if (!prepareRetry()) return;
       emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
+      hasText = editorContainsText(element, text, true);
     }
 
-    if (!editorContainsText(element, text)) {
+    if (!hasText) {
       if (!prepareRetry()) return;
       emittedInput = false;
       element.textContent = text;
+      editorContainsText(element, text, true);
     }
 
     dispatchEditorEvents(element, text, { nativeInputConfirmed: emittedInput });
@@ -4326,17 +4331,16 @@
   function waitForEditorText(element, text, timeoutMs, guard = null) {
     const startedAt = Date.now();
 
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const tick = () => {
         if (guard?.userHandled) { resolve(true); return; }
         if (!element.isConnected) {
           resolve(false);
           return;
         }
-        if (editorContainsText(element, text)) {
-          resolve(true);
-          return;
-        }
+        try {
+          if (editorContainsText(element, text, true)) { resolve(true); return; }
+        } catch (error) { reject(error); return; }
 
         if (Date.now() - startedAt > timeoutMs) {
           resolve(false);
@@ -4350,7 +4354,7 @@
     });
   }
 
-  function editorContainsText(element, text) {
+  function editorContainsText(element, text, afterWrite = false) {
     // One carry and one observed value only; never an unbounded conversation cache.
     // Disposal/teardown releases it. Unchanged polls need no repeated tokenisation.
     if (!editorVerificationCache || editorVerificationCache.text !== text) {
@@ -4358,7 +4362,15 @@
       editorVerificationCache = { text, normalized, words: normalized.split(" ").filter(Boolean), actualText: null, result: false };
     }
     const cache = editorVerificationCache;
-    const actualText = getElementText(element);
+    const rich = element.isContentEditable && !(element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement);
+    // Empty innerText is a real rendered reading, not permission to confirm a
+    // draft from hidden descendants. Leave capture and draft admission alone.
+    const actualText = rich ? (element.innerText ?? "") : getElementText(element);
+    if (afterWrite && rich && !actualText.trim() && element.textContent?.trim()) {
+      // The editor may still own an insertion. Never let an actionable input
+      // event, a fallback write or a fresh tab replay this unknown state.
+      throw createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
+    }
     if (cache.actualText === actualText) return cache.result;
     const remember = result => { cache.actualText = actualText; cache.result = result; return result; };
     const expected = cache.words;
