@@ -5421,7 +5421,7 @@ test("a refused handoff copy offers a retry before a delayed stop reply and neve
     retry.click();
     await new Promise(setImmediate);
     assert.equal(writes, 2);
-    assert.equal(retry.textContent, "Copied!");
+    assert.equal(hooks.document.getElementById("context-generator-fallback-modal"), null);
   } finally { acknowledge({ ok: true }); await pending; }
 });
 
@@ -5562,6 +5562,77 @@ clockTest("replacing a destination recovery dialog with a source copy resets its
   assert.deepEqual(clipboard, ["Current source recovery"]);
 });
 
+clockTest("source Copy Context waits for confirmed copying, dismisses immediately, and retries on failure", async () => {
+  const clipboard = [], messages = [];
+  let resolveCopy, rejectCopy;
+  const hooks = loadPlatformContent([], "claude.ai", {
+    clipboardWrite: text => {
+      clipboard.push(text);
+      return new Promise((resolve, reject) => { resolveCopy = resolve; rejectCopy = reject; });
+    },
+    runtimeSendMessage: message => { messages.push(message); return new Promise(() => {}); }
+  });
+  installRecoveryDialogDom(hooks);
+  const carry = "Complete prepared summary\nwith its whitespace.";
+  hooks.document.execCommand = () => false;
+  hooks.showContextTransferFailure({ code: "paste_unconfirmed" }, {
+    stage: "paste", destinationId: "gemini", transferId: "source-copy", summary: carry
+  });
+  const button = hooks.document.getElementById("context-generator-fallback-copy");
+  const box = hooks.document.getElementById("context-generator-fallback-modal");
+  button.click();
+  button.click();
+  assert.ok(box.isConnected, "Keep the box while copying is unconfirmed.");
+  assert.deepEqual(clipboard, [carry], "While pending, repeated clicks must not write again.");
+  rejectCopy(new Error("Clipboard denied"));
+  await new Promise(setImmediate);
+  assert.ok(box.isConnected, "A failed write keeps the source box.");
+  assert.equal(hooks.document.getElementById("context-generator-fallback-text").value, carry);
+  assert.equal(hooks.document.getElementById("context-generator-error-overlay"), null);
+  button.click();
+  resolveCopy();
+  await new Promise(setImmediate);
+  assert.equal(box.isConnected, false, "Confirmed retry closes without a timer or worker response.");
+  assert.deepEqual(clipboard, [carry, carry]);
+  const notice = hooks.document.getElementById("context-generator-error-overlay");
+  assert.equal(notice.dataset.contextGeneratorCopyGlass, "true");
+  assert.equal(hooks.document.getElementById("context-generator-error-title").textContent, "Copied.");
+  assert.equal(hooks.document.getElementById("context-generator-error-copy-again"), null);
+  assert.equal(messages.some(m => ["CANCEL_TRANSFER", "TRANSFER_TO_DESTINATION", "ACTIVATE_DESTINATION_TAB"].includes(m.type)), false);
+});
+
+clockTest("older source Copy Context completion cannot dismiss or confirm over a replacement", async () => {
+  for (const outcome of ["resolve", "reject"]) {
+    let completeOldCopy, writes = 0, nativeWrites = 0;
+    const hooks = loadPlatformContent([], "claude.ai", {
+      clipboardWrite: () => {
+        if (writes++) return Promise.resolve();
+        return new Promise((resolve, reject) => {
+          completeOldCopy = outcome === "resolve" ? resolve : () => reject(new Error("Clipboard denied"));
+        });
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    hooks.document.execCommand = () => { nativeWrites++; return true; };
+    const show = (transferId, summary) => hooks.showContextTransferFailure({ code: "paste_unconfirmed" }, {
+      stage: "paste", destinationId: "gemini", transferId, summary
+    });
+    show("older", "Older summary");
+    const button = hooks.document.getElementById("context-generator-fallback-copy");
+    button.click();
+    show("newer", "Newer summary");
+    completeOldCopy();
+    await new Promise(setImmediate);
+    assert.equal(nativeWrites, 0);
+    assert.equal(hooks.document.getElementById("context-generator-fallback-copy"), button);
+    assert.equal(hooks.document.getElementById("context-generator-fallback-text").value, "Newer summary");
+    assert.equal(hooks.document.getElementById("context-generator-error-overlay"), null);
+    button.click();
+    await new Promise(setImmediate);
+    assert.equal(hooks.document.getElementById("context-generator-fallback-modal"), null);
+  }
+});
+
 clockTest("copy dialog opens without focusing Copy and keeps forward/backward Tab inside", async (t) => {
   const hooks = loadPlatformContent([], "claude.ai");
   installRecoveryDialogDom(hooks);
@@ -5617,8 +5688,11 @@ clockTest("copy recovery reports actual clipboard or native outcomes after the t
     assert.equal(recovery.at(-1).method, method);
     assert.equal(recovery.at(-1).transferId, trace.id);
     assert.deepEqual(clipboard, ["PRIVATE complete carry"]);
-    assert.equal(hooks.document.getElementById("context-generator-fallback-copy").textContent,
-      nativeWorks || clipboardWorks ? "Copied!" : "Select text and copy manually");
+    if (nativeWorks || clipboardWorks) {
+      assert.equal(hooks.document.getElementById("context-generator-fallback-modal"), null);
+    } else {
+      assert.equal(hooks.document.getElementById("context-generator-fallback-copy").textContent, "Select text and copy manually");
+    }
     assert.doesNotMatch(JSON.stringify(recovery), /PRIVATE|complete carry/);
     assert.equal(trace.completed, true, "Copy feedback never reopens or changes the terminal transfer.");
     hooks.resetRunningFlag();
