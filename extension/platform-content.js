@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-handoff-copy-feedback-v266";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-handoff-copy-image-guard-v269";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1091,12 +1091,14 @@
         addOwnedEventListener(document, "visibilitychange", showCopyBackup);
       } else showCopyBackup();
       pasteIntoPlatform(message.text, message.destination, message.transferId, message.deadlineAt, message.sourceTabId)
-        .then(({ diagnostics, ...timing }) => {
-          finishStatus(true);
+        .then(({ diagnostics, userSent, ...timing }) => {
+          if (userSent) stopWaitingForBackup();
+          finishStatus(userSent ? null : true);
           const pasteMs = Math.round(getNow() - pasteStartedAt);
           // Timing is copied into the user-visible Latest Run receipt; keep
           // private telemetry observations in the separate diagnostics field.
-          sendResponse({ ok: true, timing: { pasteMs, ...timing }, diagnostics: diagnostics || null });
+          sendResponse({ ok: true, timing: { pasteMs, ...timing }, diagnostics: diagnostics || null,
+            ...(userSent ? { userSent: true } : {}) });
         })
         .catch((error) => {
           if (released) return;
@@ -1433,7 +1435,7 @@
       markTransferTrace(transferTrace, "paste done", pasteResponse?.timing || null);
       // Inactive delivery needs recovery before final activation can fail.
       // Already-focused local delivery can save its receipt before building UI.
-      if (!localDirect) showFallbackModal(summary, getPlatform(destinationId)?.name || "the destination", true, false, false,
+      if (!localDirect && pasteResponse.userSent !== true) showFallbackModal(summary, getPlatform(destinationId)?.name || "the destination", true, false, false,
         { recovery: { transferId: transferTrace.id, destination: destinationId } });
       if (!requiresFocusedPaste) {
         await completeHandoffForDestinationReveal(transferTrace, true);
@@ -1454,7 +1456,7 @@
       markTransferTrace(transferTrace, "transfer complete");
       finishTransferTrace(transferTrace);
       resetRunningFlag();
-      if (localDirect) showFallbackModal(summary, getPlatform(destinationId)?.name || "the destination", true, false, false,
+      if (localDirect && pasteResponse.userSent !== true) showFallbackModal(summary, getPlatform(destinationId)?.name || "the destination", true, false, false,
         { recovery: { transferId: transferTrace.id, destination: destinationId } });
     } catch (error) {
       // Manual takeover owns the pending clipboard/cancellation feedback. Late
@@ -3649,7 +3651,7 @@
     let editor = null;
     let verified = false;
     let writing = false;
-    let userHandled = false;
+    let userHandled = false, userSent = false;
     let retentionReported = false, pageRemounted = false;
     let cancelled = false;
     let rejectActiveCheck = null;
@@ -3657,25 +3659,40 @@
     const onUserAction = (event) => {
       if (!event.isTrusted || writing || userHandled) return;
       // Delegate to document so a native editor replacement still preserves intent.
-      const inputs = [editor, findPlatformInput(destination)].filter(Boolean);
+      const inputs = [editor, findPlatformInput(destination)].filter(input => input
+        && (destination.id !== "chatgpt" || isLiveChatGptPasteEditor(input)));
       if (!verified) verified = inputs.some(input => editorContainsText(input, text));
       if (!verified) return;
-      const inEditor = inputs.some(input => input === event.target || input.contains(event.target));
-      let handled = inEditor;
+      let handledInputs = inputs.filter(input => input === event.target || input.contains(event.target));
+      let maySend = false;
       if (event.type === "keydown") {
-        handled = inEditor && (["Enter", "Backspace", "Delete"].includes(event.key)
-          || ((event.ctrlKey || event.metaKey) && /^[zy]$/i.test(event.key)));
+        if (!(["Enter", "Backspace", "Delete"].includes(event.key)
+          || ((event.ctrlKey || event.metaKey) && /^[zy]$/i.test(event.key)))) return;
+        maySend = event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
       } else if (event.type === "click") {
         const button = event.target?.closest?.("button, [role='button'], input[type='submit']");
-        handled = Boolean(button && inputs.some(input => {
+        if (!button || !(button.getAttribute("type") === "submit"
+          || /(?:^|[\s_-])(?:send|submit)(?:[\s_-]|$)/i.test(getElementLabel(button, true)))) return;
+        handledInputs = inputs.filter(input => {
           const form = input.closest("form");
-          return (!form || form.contains(button)) && (button.getAttribute("type") === "submit"
-            || /(?:^|[\s_-])(?:send|submit)(?:[\s_-]|$)/i.test(getElementLabel(button, true)));
-        }));
+          return !form || form.contains(button);
+        });
+        maySend = true;
       } else if (event.type === "submit") {
-        handled = inputs.some(input => event.target === input.closest("form"));
+        handledInputs = inputs.filter(input => event.target === input.closest("form"));
+        maySend = true;
       }
-      if (!handled) return;
+      if (!handledInputs.length) return;
+      if (destination.id === "chatgpt" && maySend) {
+        // A click/Enter on the replacement's empty box does not prove the carry
+        // was sent. At capture time require the acted-on live composer to hold it.
+        if (!handledInputs.some(input => editorContainsText(input, text))) return;
+        userSent = true;
+        if (transferId && activeCopyNotice?.contextGeneratorPasteBackup
+            && activeCopyNotice.contextGeneratorCopyNoticeOwner?.transferId === transferId) {
+          hideErrorOverlay(activeCopyNotice, { immediate: true });
+        }
+      }
       userHandled = true;
       guard.reportRetention("retention_user_handled", null, "user");
       if (pendingPasteRecheck?.guard === guard) cancelPendingPasteRecheck();
@@ -3686,6 +3703,8 @@
       // observe() pins the first editor before any write, even if it later detaches.
       get waitingForFirstEditor() { return !editor && !verified && !writing && this.diagnostics?.editor_seen === false; },
       get userHandled() { return userHandled; },
+      get userSent() { return userSent; },
+      get hasVerifiedDraft() { return verified; },
       get pageRemounted() { return pageRemounted || Boolean(verified && editor && !editor.isConnected); },
       reportRetention(event, reason = null, cause = null) {
         if (retentionReported) return;
@@ -3732,7 +3751,8 @@
       observe(input) {
         if (verified && editor && editor !== input && !editor.isConnected) pageRemounted = true;
         editor = input;
-        if (editorContainsText(input, text)) verified = true;
+        if (editorContainsText(input, text)
+            && (destination.id !== "chatgpt" || isLiveChatGptPasteEditor(input))) verified = true;
       },
       insert(input) {
         this.check();
@@ -3781,7 +3801,7 @@
       // User actions are recognised only after this carry was seen in the editor.
       if (guard?.userHandled) observe({ paste_populated: true });
       guard?.reportCheckpoint?.("verified");
-      return { composerWaitMs, pageLoadMs };
+      return { composerWaitMs, pageLoadMs, ...(guard?.userSent ? { userSent: true } : {}) };
     };
 
     while (Date.now() - startedAt <= retryTimeoutMs) {
@@ -3815,46 +3835,73 @@
         guard?.observe(input);
         // A partial paste and a user draft can look alike. Let destination
         // recovery/manual copy handle either without replacing nonempty text.
-        if (!alreadyPasted && getElementText(input).trim()) {
+        if (!alreadyPasted && editorHasExistingDraft(input)) {
           observe({ draft_present: true });
           throw createDiagnosticError(`${destination.name} editor already contains text. Use an empty chat or copy the context manually.`, "editor_has_draft");
         }
         try {
           observe({ draft_present: false, last_operation: "editor_insert", ...(alreadyPasted ? { insertion_method: "already_present" } : {}) }, "editor_insert");
+          let mayHaveDraft = alreadyPasted;
           if (!alreadyPasted) {
             observe({ editor_insert_attempted: true });
             guard?.reportCheckpoint?.("insert_started");
-            guard.insert(input);
+            mayHaveDraft = guard.insert(input) !== false;
           }
+
+          let readbackInput = input;
+          const getReadbackInput = () => {
+            if (destination.id !== "chatgpt" || !mayHaveDraft || isLiveChatGptPasteEditor(readbackInput)) return readbackInput;
+            // A detached editor with no evidence of insertion can still use
+            // the existing startup recovery. A hidden, mounted writer may
+            // still own the draft; never write a replacement to test that.
+            if (!guard.hasVerifiedDraft && !isHiddenMountedPasteEditor(readbackInput)) return readbackInput;
+            guard.check();
+            const reason = readbackInput.isConnected ? "paste_not_retained" : "editor_detached";
+            const current = findReadyPlatformInput(destination);
+            observe({ editor_remounts: (diagnostics?.editor_remounts || 0) + 1 }, "editor_remounted", reason);
+            if (!isLiveChatGptPasteEditor(current) || !editorContainsText(current, text, true)) {
+              observe({ paste_stable: false });
+              throw createPasteReplyError("PASTE_CONTEXT", reason);
+            }
+            readbackInput = current;
+            guard.observe(current);
+            return current;
+          };
 
           observe({ last_operation: "paste_verify" }, "paste_verify");
           observe({ editor_connected: input.isConnected, editor_text_chars: getElementText(input).length });
           guard?.reportCheckpoint?.("inserted");
-          const populated = await waitForEditorText(input, text, verifyTimeoutMs, guard);
-          observe({ paste_populated: populated, editor_connected: input.isConnected, editor_text_chars: getElementText(input).length });
+          const populated = await waitForEditorText(input, text, verifyTimeoutMs, guard, getReadbackInput);
+          observe({ paste_populated: populated, editor_connected: readbackInput.isConnected, editor_text_chars: getElementText(readbackInput).length });
           if (guard.userHandled) return getTiming();
           guard.check();
           if (populated) {
-            guard.observe(input);
+            guard.observe(getReadbackInput());
             guard?.check();
             if (stabilityMs > 0) {
               observe({ last_operation: "paste_stability" }, "paste_stability");
               await delay(stabilityMs);
               if (guard.userHandled) return getTiming();
               guard?.check();
-              if (!input.isConnected || !editorContainsText(input, text, true)) {
-                observe({ paste_stable: false, editor_connected: input.isConnected,
-                  editor_remounts: (diagnostics?.editor_remounts || 0) + (input.isConnected ? 0 : 1),
-                  editor_last_error_code: input.isConnected ? "paste_not_retained" : "editor_detached" }, "editor_remounted", input.isConnected ? "paste_not_retained" : "editor_detached");
-                lastError = createDiagnosticError(`${destination.name} editor cleared the pasted context after first insert.`, input.isConnected ? "paste_not_retained" : "editor_detached");
+              const current = getReadbackInput();
+              if (!current.isConnected || !editorContainsText(current, text, true)) {
+                const reason = current.isConnected ? "paste_not_retained" : "editor_detached";
+                observe({ paste_stable: false, editor_connected: current.isConnected,
+                  editor_remounts: (diagnostics?.editor_remounts || 0) + (current.isConnected ? 0 : 1),
+                  editor_last_error_code: reason }, "editor_remounted", reason);
+                if (current !== input) throw createPasteReplyError("PASTE_CONTEXT", reason);
+                lastError = createDiagnosticError(`${destination.name} editor cleared the pasted context after first insert.`, reason);
                 continue;
               }
               observe({ paste_stable: true });
             }
             observe({ last_operation: "paste_focus" }, "paste_focus");
-            input.focus?.();
-            if (!input.isConnected || !editorContainsText(input, text, true)) {
-              observe({ editor_connected: input.isConnected, editor_text_chars: getElementText(input).length });
+            if (getReadbackInput() === input) input.focus?.();
+            if (guard.userHandled) return getTiming();
+            const current = getReadbackInput();
+            if (!current.isConnected || !editorContainsText(current, text, true)) {
+              observe({ editor_connected: current.isConnected, editor_text_chars: getElementText(current).length });
+              if (current !== input) throw createPasteReplyError("PASTE_CONTEXT", "paste_focus_changed");
               throw createDiagnosticError(`${destination.name} editor changed while focusing the pasted context.`, "paste_focus_changed");
             }
             noteAcceptedReadbackClipping(text, diagnostics, Date.now() - startedAt);
@@ -4035,7 +4082,7 @@
             return;
           }
           // Preserve drafts restored on focus or typed while discovery waits.
-          if (getElementText(input).trim()) { draftPresent = true; reason = "editor_has_draft"; return; }
+          if (editorHasExistingDraft(input)) { draftPresent = true; reason = "editor_has_draft"; return; }
           if (!await checkRecovery(true)) return;
           reason = "paste_not_retained";
           writeEntered = true;
@@ -4086,6 +4133,14 @@
     return element.isContentEditable && element.getAttribute("contenteditable") !== "false";
   }
 
+  function isLiveChatGptPasteEditor(element) {
+    return Boolean(element?.isConnected && isEditorReady(element));
+  }
+
+  function isHiddenMountedPasteEditor(element) {
+    return element.isConnected && !isVisible(element);
+  }
+
   function scoreInputCandidate(element) {
     const rect = element.getBoundingClientRect();
     const label = getElementLabel(element);
@@ -4110,6 +4165,15 @@
     return false;
   }
 
+  function editorHasExistingDraft(element) {
+    if (getElementText(element).trim()) return true;
+    // A rich editor can contain a user’s inline image without any text.
+    // Ignore hidden placeholders and button icons; never inspect outside the editor.
+    return Boolean(element.isContentEditable && Array.from(element.querySelectorAll("img")).some(image =>
+      !image.closest("button, [role='button'], [role='toolbar']") && isVisible(image)
+    ));
+  }
+
   function canWriteEditor(element, guard) {
     if (!element.isConnected) return insertionBlocked(guard, "detached");
     if (!isEditorReady(element)) return insertionBlocked(guard, "not_ready");
@@ -4131,7 +4195,7 @@
     if (!element.isConnected) { remount(); return false; }
     if (!isEditorReady(element)) return insertionBlocked(guard, "not_ready");
     // Focusing a native composer can restore its saved draft synchronously.
-    if (getElementText(element).trim()) {
+    if (editorHasExistingDraft(element)) {
       if (editorContainsText(element, text)) return true;
       observe({ draft_present: true });
       insertionBlocked(guard, "draft_present");
@@ -4143,6 +4207,7 @@
       guard?.check();
       valueSetter?.call(element, text);
       observe({ insertion_method: "value_setter" });
+      if (destination.id === "chatgpt" && isHiddenMountedPasteEditor(element)) return true;
       dispatchEditorEvents(element, text);
       return true;
     }
@@ -4153,6 +4218,9 @@
       const html = formatFirefoxContentEditableHtml(text);
       guard?.check();
       const { applied, emittedInput } = runNativeEditorInsert(element, "insertHTML", html);
+      // Synchronous native handlers can retire this node. Do not dispatch a
+      // second edit request into a retired editor; verify its successor above.
+      if (destination.id === "chatgpt" && isHiddenMountedPasteEditor(element)) return true;
       const hasText = editorContainsText(element, text, true);
       if (applied) {
         observe({ insertion_method: "insert_html" });
@@ -4177,7 +4245,7 @@
       if (!canWrite()) return false;
       // Claude can restore its persisted draft on retry focus. Every native or
       // DOM fallback must protect that text and keep selection in this editor.
-      if (getElementText(element).trim()) {
+      if (editorHasExistingDraft(element)) {
         if (editorContainsText(element, text)) return false;
         observe({ draft_present: true });
         insertionBlocked(guard, "draft_present");
@@ -4244,7 +4312,7 @@
       // Native input/focus handlers can move focus, remount the editor or
       // restore a draft. Never let a document-wide selectAll target another
       // field, or let a later DOM fallback overwrite newly restored text.
-      if (getElementText(element).trim()) {
+      if (editorHasExistingDraft(element)) {
         if (editorContainsText(element, text)) return false;
         globalThis.CapTransferDiagnostics?.update(guard?.diagnostics, { draft_present: true });
         insertionBlocked(guard, "draft_present");
@@ -4260,11 +4328,13 @@
     // ChatGPT turns long clipboard pastes into attachments outside the editor.
     // Insert as text so a hidden card cannot trigger a second fallback copy.
     let emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
+    if (isHiddenMountedPasteEditor(element)) return;
     let hasText = editorContainsText(element, text, true);
 
     if (!hasText) {
       if (!prepareRetry()) return;
       emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
+      if (isHiddenMountedPasteEditor(element)) return;
       hasText = editorContainsText(element, text, true);
     }
 
@@ -4337,18 +4407,16 @@
     element.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  function waitForEditorText(element, text, timeoutMs, guard = null) {
+  function waitForEditorText(element, text, timeoutMs, guard = null, getReadbackInput = null) {
     const startedAt = Date.now();
 
     return new Promise((resolve, reject) => {
       const tick = () => {
         if (guard?.userHandled) { resolve(true); return; }
-        if (!element.isConnected) {
-          resolve(false);
-          return;
-        }
         try {
-          if (editorContainsText(element, text, true)) { resolve(true); return; }
+          const current = getReadbackInput ? getReadbackInput() : element;
+          if (!current.isConnected) { resolve(false); return; }
+          if (editorContainsText(current, text, true)) { resolve(true); return; }
         } catch (error) { reject(error); return; }
 
         if (Date.now() - startedAt > timeoutMs) {

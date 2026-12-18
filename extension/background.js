@@ -1540,7 +1540,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sender?.tab,
       message.localDirect === true
     )
-      .then((result) => sendResponse({ ok: true, timing: result?.timing || null, marks: result?.marks || [], diagnostics: result?.diagnostics || null }))
+      .then((result) => sendResponse({ ok: true, timing: result?.timing || null, marks: result?.marks || [], diagnostics: result?.diagnostics || null,
+        ...(result?.userSent === true ? { userSent: true } : {}) }))
       .catch((error) => {
         const draftPresent = [error?.code, error?.diagnosticCode, error?.diagnostics?.error_code].includes("editor_has_draft");
         if (!["user_cancelled", "destination_has_history"].includes(error.code) && !draftPresent && !isSignInRecovery(error.diagnostics)) {
@@ -2627,6 +2628,9 @@ async function transferToDestinationObserved(
   // A badge is optional presentation, not an acknowledgement prerequisite.
   setBadge("OK", "#1f8f4d", 2500).catch(() => {});
   return {
+    // Local UI signal only. A verified Send action doesn't need another copy
+    // prompt in the source, and isn't part of the persisted timing data.
+    ...(destinationId === "chatgpt" && pasteResult?.userSent === true ? { userSent: true } : {}),
     timing: {
       totalMs: Math.round(nowMs() - trace.startedAt),
       tabId: destinationTabId,
