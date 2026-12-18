@@ -353,6 +353,7 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
   innerHeight = 720,
   runtimeSendMessage = async () => ({ ok: true }),
   clipboardWrite = null,
+  userAgent = "Chrome",
   online,
   storageSet = null,
   remoteControls = false,
@@ -497,7 +498,7 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
     ...(remoteControls ? { CapRemoteControls: require("../extension/remote-controls") } : {}),
     TextEncoder,
     AbortController,
-    navigator: { userAgent: "Chrome", ...(typeof online === "boolean" ? { onLine: online } : {}),
+    navigator: { userAgent, ...(typeof online === "boolean" ? { onLine: online } : {}),
       ...(clipboardWrite ? { clipboard: { writeText: clipboardWrite } } : {}) },
     console: {
       ...console,
@@ -4972,6 +4973,88 @@ for (const nativeInsert of [true, false]) clockTest(`ChatGPT long carries stay i
   const inserted = commands.length;
   await hooks.pasteIntoPlatform(carry, "chatgpt");
   assert.equal(commands.length, inserted, "An already delivered carry is never reinserted");
+});
+
+
+clockTest("a verified native paste does not ask the same editor to insert the carry again", async () => {
+  const carry = "A synthetic carry that should occur once.";
+  for (const [destination, hostname] of [["chatgpt", "chatgpt.com"], ["claude", "claude.ai"], ["gemini", "gemini.google.com"],
+    ["grok", "grok.com"], ["deepseek", "chat.deepseek.com"]]) {
+    for (const [userAgent, command] of [["Firefox/146", "insertHTML"], ["Chrome", "insertText"]]) {
+      const label = `${destination}/${userAgent}`;
+      const editor = new FakeElement({ attrs: { contenteditable: "true", role: "textbox", "aria-label": "Message" } });
+      editor.isContentEditable = true;
+      const send = new FakeElement({ tag: "button", text: "Send", attrs: { "data-testid": "send-button" } });
+      let checks = 0;
+      const hooks = loadPlatformContent([editor, send], hostname, { userAgent, runtimeSendMessage: async message => {
+        if (message.type === "CHECK_TRANSFER_ACTIVE") checks++;
+        return { ok: true };
+      } });
+      const commands = [], notifications = [];
+      editor.focus = () => { hooks.document.activeElement = editor; };
+      hooks.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+      hooks.document.createRange = () => ({ selectNodeContents() {} });
+      hooks.document.execCommand = (name, _ui, text) => {
+        commands.push(name);
+        editor.innerText = editor.textContent = text;
+        hooks.dispatchDocumentEvent("input", { target: editor, isTrusted: true });
+        return true;
+      };
+      let model = "";
+      editor.dispatchEvent = event => {
+        notifications.push([event.type, event.data]);
+        // Model a composer that consumes beforeinput as an edit at the caret.
+        // It only inserts the event data; the original native draft is untouched.
+        if (event.type === "beforeinput" && event.data) editor.innerText = editor.textContent = editor.innerText + "\n" + event.data;
+        if (event.type === "input") model = editor.innerText;
+        return true;
+      };
+
+      await hooks.pasteIntoPlatform(carry, destination, "notification-native", Date.now() + 5000, 9);
+      await hooks.delay(700); // Include the post-activation retention check where it applies.
+      assert.equal(editor.innerText, carry, label);
+      assert.equal(model, carry, label);
+      assert.deepEqual(commands, [command], label);
+      assert.deepEqual(notifications, [["input", carry], ["change", undefined]], label);
+      assert.equal(checks, 1, label);
+      assert.equal(send.clicks, 0, label);
+    }
+  }
+});
+
+clockTest("paste still notifies the editor when no trusted input confirmed the carry", async () => {
+  const carry = "Keep the complete synthetic draft.";
+  for (const caseName of ["value setter", "DOM fallback", "silent native command", "unrelated native input", "unverified Firefox insert"]) {
+    const editor = new FakeElement(caseName === "value setter" ? { tag: "textarea" }
+      : { attrs: { contenteditable: "true", role: "textbox" } });
+    const isField = editor.localName === "textarea";
+    editor.isContentEditable = !isField;
+    const other = new FakeElement({ tag: "textarea" });
+    const hooks = loadPlatformContent([editor], "chatgpt.com", { userAgent: caseName === "unverified Firefox insert" ? "Firefox/146" : "Chrome" });
+    editor.focus = () => { hooks.document.activeElement = editor; };
+    hooks.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+    hooks.document.createRange = () => ({ selectNodeContents() {} });
+    hooks.document.execCommand = (_name, _ui, text) => {
+      if (caseName === "DOM fallback") return false;
+      editor.innerText = editor.textContent = caseName === "unverified Firefox insert" ? "Waiting for editor state" : text;
+      if (caseName !== "silent native command") hooks.dispatchDocumentEvent("input", {
+        target: caseName === "unrelated native input" ? other : editor, isTrusted: true
+      });
+      return true;
+    };
+    const notifications = [];
+    let model = "";
+    editor.dispatchEvent = event => {
+      notifications.push([event.type, event.data]);
+      if (event.type === "beforeinput" && caseName === "unverified Firefox insert") editor.innerText = editor.textContent = event.data;
+      if (event.type === "input") model = (isField ? editor.value : editor.innerText || editor.textContent);
+      return true;
+    };
+
+    await hooks.pasteIntoPlatform(carry, "chatgpt");
+    assert.equal(model, carry, caseName);
+    assert.deepEqual(notifications, [["beforeinput", carry], ["input", carry], ["change", undefined]], caseName);
+  }
 });
 
 for (const [destination, hostname] of Object.entries({ chatgpt: "chatgpt.com", claude: "claude.ai", gemini: "gemini.google.com", grok: "grok.com", deepseek: "chat.deepseek.com" }))
