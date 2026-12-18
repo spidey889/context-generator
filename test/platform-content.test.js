@@ -93,6 +93,95 @@ clockTest("destination picker opens one authorized background tab without waitin
   }
 });
 
+clockTest("picker preparation rejects a changed source chat during the worker lookup without penalizing hash changes", async () => {
+  const base = "https://chatgpt.com/c/source?q=1";
+  for (const scenario of ["different chat", "query change", "pending chat", "away and back", "same chat", "hash only", "new pause"]) {
+    const sourceTab = { id: 8, windowId: 4, index: 2, url: base };
+    let lookupStarted, release, prepare, request, sourceGets = 0, sourceGetsAtCreate;
+    const started = new Promise(resolve => { lookupStarted = resolve; });
+    const lookup = new Promise(resolve => { release = resolve; });
+    const config = { version: 1, disabled: {} };
+    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig: config, tabGetImpl: id => {
+      if (id !== sourceTab.id) return;
+      sourceGets++; lookupStarted(); return lookup;
+    }, createTabImpl: tab => { sourceGetsAtCreate = sourceGets; return tab; } });
+    const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", search: "?q=1",
+      runtimeSendMessage: async message => {
+        if (message.type !== "PREPARE_DESTINATION") return { ok: true };
+        request = message; prepare = worker.prepare(message.destination, sourceTab, message.deadlineAt, message.transferId);
+        return prepare;
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    hooks.window.__capCaptureChatGptJson = () => new Promise(() => {});
+    hooks.toggleDestinationSheet();
+    hooks.document.getElementById("context-generator-destination-sheet").querySelector(".context-generator-destination-tile").click();
+    await started;
+    const current = { ...sourceTab }, other = "https://chatgpt.com/c/other";
+    if (scenario === "different chat") current.url = other;
+    if (scenario === "query change") current.url = base.replace("?q=1", "?q=2");
+    if (scenario === "pending chat") current.pendingUrl = other;
+    if (scenario === "away and back") { worker.changeTabUrl(8, other); worker.changeTabUrl(8, base); }
+    if (scenario === "hash only") { current.url += "#turn-2"; worker.changeTabUrl(8, current.url); }
+    if (scenario === "new pause") config.disabled.transfers = ["*"];
+    release(current);
+    const result = await prepare, allowed = ["same chat", "hash only"].includes(scenario);
+    assert.equal(worker.operations.created.length, allowed ? 1 : 0, scenario);
+    assert.equal(result.ok, allowed, scenario);
+    if (allowed) {
+      assert.equal(worker.operations.created[0].options.active, false);
+      assert.equal(sourceGetsAtCreate, 1, "reuse the existing placement lookup before create");
+    }
+    assert.equal(worker.operations.updated.length, 0, scenario);
+    assert.equal(worker.operations.sent.filter(x => x.message.type === "PASTE_CONTEXT").length, 0, scenario);
+    if (!allowed) {
+      const late = await worker.prepare(request.destination, sourceTab, request.deadlineAt, request.transferId);
+      assert.equal(late.ok, false, "old transfer cannot revive");
+      assert.equal(worker.operations.created.length, 0);
+    }
+  }
+});
+
+// The create request is already submitted, but its reply has not reached the worker.
+clockTest("a late picker create result must not close a destination the user repurposed", async () => {
+  for (const change of ["navigated", "navigating", "focused", "unreadable", "untouched"]) {
+    const sourceTab = { id: 8, windowId: 4, index: 2, url: "https://chatgpt.com/c/source" };
+    let started, release, prepare, destinationTab, transferId;
+    const pendingCreate = new Promise(resolve => { started = resolve; });
+    const worker = loadBackgroundForTransferTest({
+      sourceTab,
+      createTabImpl: tab => { destinationTab = tab; started(); return new Promise(resolve => { release = () => resolve(tab); }); },
+      tabGetImpl: id => {
+        if (id !== destinationTab?.id) return;
+        const other = "https://chatgpt.com/c/user-draft";
+        return { ...destinationTab, active: change === "focused",
+          url: change === "navigated" ? other : change === "unreadable" ? undefined : destinationTab.url,
+          pendingUrl: change === "navigating" ? other : undefined };
+      }
+    });
+    const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source",
+      runtimeSendMessage: async message => {
+        if (message.type !== "PREPARE_DESTINATION") return { ok: true };
+        transferId = message.transferId;
+        prepare = worker.prepare(message.destination, sourceTab, message.deadlineAt, message.transferId);
+        return prepare;
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    hooks.window.__capCaptureChatGptJson = () => new Promise(() => {});
+    hooks.toggleDestinationSheet();
+    hooks.document.getElementById("context-generator-destination-sheet").querySelector(".context-generator-destination-tile").click();
+    await pendingCreate;
+    await worker.reloadTab(sourceTab.id);
+    release();
+    assert.equal((await prepare).code, "user_cancelled");
+    await worker.cancel(sourceTab.id, {}, { transferId }); // A later Escape must not reclaim a preserved tab.
+    assert.deepEqual(worker.operations.removed, change === "untouched" ? [destinationTab.id] : [], change);
+    assert.deepEqual(worker.operations.updated, []);
+    assert.ok(worker.operations.sent.every(({message}) => message.type !== "PASTE_CONTEXT" && message.type !== "CONTEXT_GENERATOR_PING"));
+  }
+});
+
 clockTest("an unanswered or malformed picker settings reply must wait for the cached pause", async () => {
   const { STORAGE_KEY } = require("../extension/remote-controls");
   for (const reply of [undefined, { ok: true, config: { version: -1 } }]) {

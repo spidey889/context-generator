@@ -206,7 +206,19 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
 });
 
 chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
-  if (changeInfo.status !== "loading") return;
+  if (changeInfo.status !== "loading") {
+    // A same-document chat switch need not start a load. Remember a departure
+    // even if the user comes back before the pending browser lookup resolves.
+    if (changeInfo.url) {
+      for (const operation of transferOperations.values()) {
+        if (operation.sourceTabId === tabId && operation.preparingSourceUrl
+            && !sameSourceChat(operation.preparingSourceUrl, changeInfo.url)) {
+          cancelTransferOperation(operation, { sourceTabLost: true });
+        }
+      }
+    }
+    return;
+  }
   // A new document destroys the source's pending reply/final-report code even
   // though its tab ID survives. Record the observed interruption in the worker.
   const interruptedAt = Date.now();
@@ -215,6 +227,12 @@ chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
   }
   return recordInterruptedTransfersForTab(tabId, "client_interrupted", "conversation_changed", interruptedAt).catch(() => {});
 });
+
+// Match the source page's conversation identity (origin, path and query).
+// Browser-provided URLs are absolute and normalized. A fragment is not a chat change.
+function sameSourceChat(expected, observed) {
+  return typeof observed === "string" && expected.split("#", 1)[0] === observed.split("#", 1)[0];
+}
 
 function createTransferCancelledError() {
   const error = new Error("Transfer cancelled.");
@@ -2808,23 +2826,30 @@ function recordDestinationObservation(operation, event, changes = {}, { destinat
 
 async function prepareDestination(destinationId, deadlineAt = null, sourceTab = null, transferId = null) {
   const operation = getTransferOperation(transferId, sourceTab, deadlineAt);
-  if (operation) operation.destinationId = destinationId;
-  await checkRemoteControls("transfers", getPlatformFromUrl(sourceTab?.url), destinationId);
-  checkTransferOperation(operation);
-  checkTransferDeadline(deadlineAt);
-  const startedAt = nowMs();
-  const destination = DESTINATIONS[destinationId];
-  if (!destination) {
-    throw Object.assign(new Error("Unknown AI destination."), { diagnosticCode: "destination_unsupported" });
+  if (operation) {
+    operation.destinationId = destinationId;
+    operation.preparingSourceUrl = operation.sourceUrl;
   }
+  try {
+    await checkRemoteControls("transfers", getPlatformFromUrl(sourceTab?.url), destinationId);
+    checkTransferOperation(operation);
+    checkTransferDeadline(deadlineAt);
+    const startedAt = nowMs();
+    const destination = DESTINATIONS[destinationId];
+    if (!destination) {
+      throw Object.assign(new Error("Unknown AI destination."), { diagnosticCode: "destination_unsupported" });
+    }
 
-  const destinationTabId = await createDestinationTab(destination, { active: false, sourceTab, deadlineAt, operation });
-  const openMs = Math.round(nowMs() - startedAt);
-  warmDestinationTab(destinationTabId, destination, operation);
-  return {
-    tabId: destinationTabId,
-    timing: { openMs, tabId: destinationTabId }
-  };
+    const destinationTabId = await createDestinationTab(destination, { active: false, sourceTab, deadlineAt, operation });
+    const openMs = Math.round(nowMs() - startedAt);
+    warmDestinationTab(destinationTabId, destination, operation);
+    return {
+      tabId: destinationTabId,
+      timing: { openMs, tabId: destinationTabId }
+    };
+  } finally {
+    if (operation) delete operation.preparingSourceUrl;
+  }
 }
 
 async function createDestinationTab(destination, options = {}) {
@@ -2837,6 +2862,14 @@ async function createDestinationTab(destination, options = {}) {
       // The user can focus a different window while capture runs. Resolve the
       // source's current position rather than opening in Chrome's current window.
       const source = checkedSource?.id === options.sourceTab.id ? checkedSource : await chrome.tabs.get(options.sourceTab.id);
+      const expected = options.operation?.preparingSourceUrl;
+      if (expected && (!sameSourceChat(expected, source.url)
+          || (source.pendingUrl && !sameSourceChat(expected, source.pendingUrl)))) {
+        // Reuse the placement read; cancel the whole attempt, not just this
+        // prepare, so a delayed fallback cannot open a tab for the old chat.
+        cancelTransferOperation(options.operation, { sourceTabLost: true });
+        throw createTransferCancelledError();
+      }
       placement = { windowId: source.windowId, index: source.index + 1, openerTabId: source.id };
     }
     checkTransferOperation(options.operation);
@@ -2846,14 +2879,18 @@ async function createDestinationTab(destination, options = {}) {
       active: options.active !== false,
       ...placement
     });
-    options.operation?.tabIds.add(destinationTab.id);
-    options.operation?.createdTabIds.add(destinationTab.id);
     if (options.operation?.controller.signal.aborted) {
-      // Creation was already submitted when Escape or source closure cancelled
-      // the attempt. Its late result must not leave a new destination behind.
-      await chrome.tabs.remove(destinationTab.id).catch(() => {});
+      // Creation cannot be withdrawn once submitted. The user may already have
+      // taken over the resulting tab; never remove a focused or repurposed tab.
+      const current = await chrome.tabs.get(destinationTab.id).catch(() => null);
+      if (current?.active === false && (current.pendingUrl || current.url) === destination.url
+          && (!current.url || current.url === "about:blank" || current.url === destination.url)) {
+        await chrome.tabs.remove(destinationTab.id).catch(() => {});
+      }
       checkTransferOperation(options.operation);
     }
+    options.operation?.tabIds.add(destinationTab.id);
+    options.operation?.createdTabIds.add(destinationTab.id);
     recordDestinationObservation(options.operation, "destination_open", {
       destination_prepared: true, destination_open_ms: Math.round(nowMs() - openedAt), destination_tab_status: destinationTab.status
     }, { destination, tabId: destinationTab.id });

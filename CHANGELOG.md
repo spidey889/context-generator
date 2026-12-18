@@ -6,6 +6,9 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-18
 
+- **Don’t open a destination for the previous source chat (#228).** Switching chats while the worker looked up the source tab could open an unwanted tab.
+  Check the existing lookup and source navigation events without delaying a valid click. If a native create is already in flight when canceled, preserve a focused or repurposed tab instead of closing it. No change to normal focus, capture, or paste.
+
 - **Start destination loading without waiting for the source’s settings cache (#217).** A slow page-startup read could delay a valid destination click before its timing mark or tab request, even when the worker already had a current answer.
   Opening the picker now warms the worker’s settings only. Selection asks again, accepts a valid worker reply without waiting for the page’s older cache, and still waits for startup when that reply is missing or malformed.
   DOM-only chats must still show real turns before admission. A saved native chat can begin opening its destination before the diagnostic count of rendered turns.

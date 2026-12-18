@@ -100,7 +100,7 @@ function loadBackgroundForTransferTest({
         onRemoved: { addListener: listener => { tabRemovedListener = listener; } },
         onUpdated: { addListener: listener => { tabUpdatedListener = listener; } },
         create: async (options) => {
-          const tab = { id: nextCreatedTabId++, url: options.url, windowId: options.windowId ?? 1, status: "complete" };
+          const tab = { id: nextCreatedTabId++, active: options.active, url: options.url, windowId: options.windowId ?? 1, status: "complete" };
           operations.created.push({ options, tab });
           return createTabImpl ? createTabImpl(tab) : tab;
         },
@@ -150,6 +150,7 @@ function loadBackgroundForTransferTest({
     getPlatformFromUrl: sandbox.__backgroundTestHooks.getPlatformFromUrl,
     sendMessageWhenReady: sandbox.__backgroundTestHooks.sendMessageWhenReady,
     closeTab(tabId, notify = true) { closedTabs.add(tabId); return notify ? tabRemovedListener(tabId) : undefined; },
+    changeTabUrl(tabId, url) { return tabUpdatedListener(tabId, { url }); },
     reloadTab(tabId) { return tabUpdatedListener(tabId, { status: "loading" }); },
     prepare(destination, senderTab = null, deadlineAt = null, transferId = "transfer-test") {
       return new Promise(resolve => messageListener(
