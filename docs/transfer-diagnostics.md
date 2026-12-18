@@ -48,6 +48,8 @@ adds `{ event: "paste_verify", code: "paste_unconfirmed" }` to `paste_events`.
 It is a maintainer-only clue, not a failed delivery, a top-level error, or proof
 that a missing clue means a complete draft. It reuses the existing timeline and
 telemetry permission, without sending either text or changing paste behavior.
+If the user sends or edits the draft during verification, only the already-observed
+readback counts; the cleared or edited composer is not checked for this clue.
 The verified checkpoint keeps the same clue if the final reply is lost, without
 turning that missing acknowledgement into a successful transfer.
 

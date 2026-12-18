@@ -5068,6 +5068,65 @@ clockTest("accepted draft clipping is private, with identical paste and Copy Sum
   }
 });
 
+clockTest("quick user actions preserve only the pre-action clipping clue in successful paste diagnostics", async () => {
+  const words = Array.from({ length: 100 }, (_, index) => `sample${index + 1}`);
+  const carry = words.join(" "), clipped = words.slice(0, 96).join(" ");
+  for (const [label, beforeAction, phase, event, marker] of [
+    ["send while polling", clipped, "poll", "click", true],
+    ["send during stability", clipped, "stability", "click", true],
+    ["send on final focus", clipped, "focus", "enter", true],
+    ["send after one recovery write", clipped, "recovery", "enter", true],
+    ["edit a clipped draft", clipped, "stability", "edit", true],
+    ["send a complete draft", carry, "stability", "enter", false],
+    ["user shortens a complete draft", carry, "stability", "edit", false]
+  ]) {
+    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    const send = new FakeElement({ tag: "button", attrs: { "data-testid": "send-button" } });
+    const checkpoints = [], writes = [];
+    let acted = false;
+    const hooks = loadPlatformContent([editor, send], "chatgpt.com", { runtimeSendMessage: message => {
+      if (message.type === "RECORD_PASTE_CHECKPOINT" && message.checkpoint === "verified") checkpoints.push(message.diagnostics);
+      return { ok: true };
+    } });
+    const act = () => {
+      assert.equal(acted, false, label);
+      assert.equal(editor.value, beforeAction, label);
+      acted = true;
+      if (event === "click") hooks.dispatchDocumentEvent("click", { target: send, isTrusted: true });
+      if (event === "enter") hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
+      if (event === "edit") hooks.dispatchDocumentEvent("beforeinput", { target: editor, inputType: "deleteContentBackward", isTrusted: true });
+      // Simulate the provider clearing the sent draft, or the user editing it.
+      editor._value = event === "edit" ? words.slice(0, 95).join(" ") : "";
+    };
+    editor.onValueSet = text => {
+      writes.push(text);
+      editor._value = phase === "poll" ? "" : beforeAction;
+      if (phase === "poll") setTimeout(() => { editor._value = beforeAction; act(); }, 30);
+      if (phase === "stability" || (phase === "recovery" && writes.length === 2)) setTimeout(act, 30);
+      if (phase === "recovery" && writes.length === 1) setTimeout(() => { editor._value = ""; }, 30);
+    };
+    editor.focus = () => { if (phase === "focus" && writes.length && !acted) act(); };
+    const result = await hooks.pasteIntoPlatform(carry, "chatgpt", "quick-action", Date.now() + 10_000, 9);
+    assert.ok(acted, label);
+    assert.equal(result.diagnostics.user_handled, true, label);
+    assert.equal(!!result.userSent, event !== "edit", label);
+    assert.deepEqual(writes, phase === "recovery" ? [carry, carry] : [carry], label);
+    assert.equal(send.clicks, 0, label);
+    assert.equal(editor.value, event === "edit" ? words.slice(0, 95).join(" ") : "", label);
+    assert.equal(checkpoints.length, 1, label);
+    for (const report of [...checkpoints, result.diagnostics]) {
+      const marks = report.paste_events.filter(mark => mark.code === "paste_unconfirmed");
+      assert.equal(marks.length, marker ? 1 : 0, label);
+      if (marker) {
+        assert.equal(marks[0].event, "paste_verify", label);
+        assert.deepEqual(Object.keys(marks[0]).sort(), ["at_ms", "code", "event"], label);
+      }
+      assert.ok(!JSON.stringify(report).includes("sample1"), label);
+    }
+    hooks.teardownContextGeneratorInstance();
+  }
+});
+
 clockTest("auto-paste protects visible inline images in otherwise empty composers", async () => {
   const carry = "Keep the complete context carry.";
   for (const [destination, hostname, userAgent] of [
