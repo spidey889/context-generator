@@ -18,6 +18,7 @@ test("analysis shows the latest metadata and a visible notice when raw text exce
     completedAt: "2026-10-29T12:00:00.000Z", capture: { sentChars: 4000000 }, rawScrapedTextOmitted: "storage_limit" };
   context.renderStats(receipt);
   assert.match(context.app.innerHTML, /newest-run/);
+  assert.match(context.app.innerHTML, /<span>Status<\/span><strong>Completed<\/strong>/);
   assert.match(context.app.innerHTML, /4,000,000/);
   assert.match(context.app.innerHTML, /<p class="raw-note" role="status">Chat text too large to save locally\.<\/p>/);
   assert.equal(context.copyDetailsButton.disabled, false);
@@ -29,6 +30,8 @@ test("analysis shows the latest metadata and a visible notice when raw text exce
   assert.equal(elements.get('rawScrapedText').textContent, "Exact <captured> text");
   context.renderStats({ ...receipt, rawScrapedTextOmitted: undefined });
   assert.doesNotMatch(context.app.innerHTML, /Chat text too large/);
+  context.renderStats({ ...receipt, status: "paste_incomplete" });
+  assert.match(context.app.innerHTML, /<span>Status<\/span><strong>Draft may be incomplete<\/strong>/);
 });
 
 test("analysis receipt shows the served model and does not report it as failed", () => {

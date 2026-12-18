@@ -1517,7 +1517,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sender?.tab,
       message.localDirect === true
     )
-      .then((result) => sendResponse({ ok: true, timing: result?.timing || null, marks: result?.marks || [], diagnostics: result?.diagnostics || null }))
+      .then((result) => sendResponse({ ok: true, timing: result?.timing || null, marks: result?.marks || [], diagnostics: result?.diagnostics || null,
+        ...(result?.draftTailClipped === true ? { draftTailClipped: true } : {}) }))
       .catch((error) => {
         const draftPresent = [error?.code, error?.diagnosticCode, error?.diagnostics?.error_code].includes("editor_has_draft");
         if (!["user_cancelled", "destination_has_history"].includes(error.code) && !draftPresent && !isSignInRecovery(error.diagnostics)) {
@@ -2601,15 +2602,17 @@ async function transferToDestinationObserved(
     markBackgroundTrace(trace, "destination already revealed", { tabId: destinationTabId });
   }
   checkTransferOperation(operation);
-  // A badge is optional presentation, not an acknowledgement prerequisite.
-  setBadge("OK", "#1f8f4d", 2500).catch(() => {});
+  // The readback warning is presentation only; the delivery acknowledgement stays successful.
+  const draftTailClipped = pasteResult.draftTailClipped === true;
+  setBadge(draftTailClipped ? "!" : "OK", draftTailClipped ? "#9a6700" : "#1f8f4d", 2500).catch(() => {});
   return {
     timing: {
       totalMs: Math.round(nowMs() - trace.startedAt),
       tabId: destinationTabId,
       paste: pasteResult?.timing || null
     },
-    marks: trace.marks
+    marks: trace.marks,
+    ...(draftTailClipped ? { draftTailClipped } : {})
   };
 }
 

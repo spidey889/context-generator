@@ -6,6 +6,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-18
 
+- **Warn when the pasted draft may be missing its ending (#162).** An editor could retain a shorter prefix of the carry while the destination cue and Latest Run reported success.
+  The existing delivery check tolerates some omissions to support changes in editor formatting.
+  Use the final accepted readback to detect an obviously shorter prefix and show a warning instead of ready. Full or equivalently formatted drafts still report success.
+  Leave the paste acknowledgement, writes, retry policy, Copy Summary and telemetry alone. Duplicate-text handling is unchanged.
+  Offline regressions exercise the destination message, worker, Latest Run and the existing copy action.
+  An installed Firefox fixture reproduces the clipped readback and the new warning with one dispatch, the full backup and no Send. It does not establish that a live site clipped a draft.
+
 - **Keep the destination open on Escape after paste (#174).** Monitoring a verified unsent draft no longer intercepts the destination’s Escape key or cancels its tab. Escape still cancels a pending transfer.
 
 - **Do not replay a timed-out paste authorization (#195).** When the source check stalls while the transfer is still live, preserve Copy Summary without attempting a second tab or write.
