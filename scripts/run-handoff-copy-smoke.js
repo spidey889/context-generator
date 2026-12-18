@@ -189,6 +189,12 @@ async function run() {
         await source.evaluate("window.__handoffWork", context);
         assert.equal(await destination.evaluate("document.getElementById('prompt-textarea').value"), expected);
         assert.equal(await source.evaluate("document.getElementById('context-generator-fallback-text').value"), expected, "Normal completion keeps its original backup box.");
+        await source.call("Page.bringToFront");
+        await source.evaluate("document.getElementById('context-generator-fallback-copy').click()");
+        await waitFor(() => source.evaluate("!document.getElementById('context-generator-fallback-modal')"), "source backup closes after copy");
+        assert.deepEqual(await source.evaluate("window.__handoffCopied", context), [expected], "The standalone box copies the full summary once.");
+        assert.equal(await source.evaluate("document.getElementById('context-generator-error-title').textContent"), "Copied.");
+        assert.equal(await destination.evaluate("document.getElementById('prompt-textarea').value"), expected, "Copy leaves the destination draft intact.");
       }
       assert.equal(await source.evaluate("document.getElementById('context-generator-handoff-copy').style.display"), "none");
       if (scenario !== "success") {

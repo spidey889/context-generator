@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-picker-admission-inert-guard-v273";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-source-copy-confirmed-v274";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1968,7 +1968,7 @@
         showFallbackModal(text, getPlatform(trace.destinationId)?.name || "the destination", false, true, false,
           { recovery, handoffCopyMissed: true });
       } else {
-        showErrorOverlay("Paste it into your new chat if the message box is empty.", { handoffCopied: true });
+        showErrorOverlay("Paste it into your new chat if the message box is empty.", { copyConfirmed: true });
       }
     };
   }
@@ -10750,7 +10750,7 @@
     const message = userNotice ? String(error) : getUserFacingTransferErrorMessage(error);
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     // Keep recovery until copying succeeds; allow a short read before its exit.
-    const noticeDurationMs = copiedContext?.handoffCopied ? 3000 : userNotice ? 10000 : copiedContext?.pasteBackup ? null
+    const noticeDurationMs = copiedContext?.copyConfirmed ? 3000 : userNotice ? 10000 : copiedContext?.pasteBackup ? null
       : copiedContext?.signInRequired ? (copiedContext.pendingCopy ? null : 2500) : copiedContext ? 16000 : 8000;
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
     const handoff = document.getElementById(OVERLAY_ID);
@@ -10873,7 +10873,7 @@
 
     const title = document.getElementById("context-generator-error-title");
     if (title) {
-      title.textContent = userNotice ? "Cap Context" : copiedContext?.handoffCopied ? "Copied." : copiedContext?.pasteBackup ? "In case paste did not work" : copiedContext?.signInRequired ? (copiedContext.pendingCopy ? `Sign in to ${copiedContext.destinationName}` : "Summary copied to your clipboard") : copiedContext ? "Copied to clipboard" : isChatGptLoggedOutError
+      title.textContent = userNotice ? "Cap Context" : copiedContext?.copyConfirmed ? "Copied." : copiedContext?.pasteBackup ? "In case paste did not work" : copiedContext?.signInRequired ? (copiedContext.pendingCopy ? `Sign in to ${copiedContext.destinationName}` : "Summary copied to your clipboard") : copiedContext ? "Copied to clipboard" : isChatGptLoggedOutError
         ? CHATGPT_LOGGED_OUT_ERROR_TITLE
         : isNoConversationError
           ? NO_CONVERSATION_ERROR_TITLE
@@ -10896,7 +10896,7 @@
     errorDiv.contextGeneratorUserNoticeId = userNotice ? copiedContext.noticeId : null;
     errorDiv.contextGeneratorPasteBackup = Boolean(copiedContext?.pasteBackup);
     errorDiv.setAttribute("role", copiedContext ? "status" : "alert");
-    const offerCopy = copiedContext && !userNotice && !copiedContext.handoffCopied;
+    const offerCopy = copiedContext && !userNotice && !copiedContext.copyConfirmed;
     let copyAgain = document.getElementById("context-generator-error-copy-again");
     if (offerCopy && !copyAgain) {
       const dismiss = document.getElementById("context-generator-error-dismiss");
@@ -11381,10 +11381,13 @@
         const ownsCopy = () => ensureLiveExtensionInstance() && modal.isConnected
           && modal.contextGeneratorCopyOwner === copyOwner && modal.contextGeneratorPasteRecovery?.check() !== false;
         if (!ownsCopy()) return;
+        const sourceSummary = !modal.contextGeneratorDestinationCopy && !draftPresent && !modal.contextGeneratorLargeTranscript;
+        if (sourceSummary && copyOwner.copyPending) return;
+        if (sourceSummary) copyOwner.copyPending = true;
         const recovery = modal.contextGeneratorRecovery;
-        // A concise preview must not shorten a carry. Large-chat copying also
-        // avoids textarea.value's CRLF normalization of the exact source.
-        const currentText = (draftPresent || modal.contextGeneratorLargeTranscript ? modal.contextGeneratorCopyText : textarea.value) || "";
+        // Copy the original carry rather than a shortened preview or a textarea-normalized value.
+        const currentText = (sourceSummary || draftPresent || modal.contextGeneratorLargeTranscript
+          ? modal.contextGeneratorCopyText : textarea.value) || "";
         let copied = false, method = "clipboard";
         try {
           if (!navigator.clipboard?.writeText) throw new Error("Clipboard API unavailable.");
@@ -11413,9 +11416,17 @@
         recordRecoveryCheckpoint(recovery, copied ? "copy_succeeded" : "copy_failed", "dialog",
           copied ? method : "manual_selection");
         if (!copied) {
+          if (sourceSummary) copyOwner.copyPending = false;
           copyBtn.textContent = "Select text and copy manually";
           copyBtn.style.setProperty("background", "linear-gradient(180deg,#ffd980,#e8ad37)", "important");
           copyBtn.style.setProperty("color", "#211500", "important");
+          return;
+        }
+
+        if (sourceSummary) {
+          if (!ownsCopy()) return;
+          closeModal();
+          showErrorOverlay("Your summary is ready to paste.", { copyConfirmed: true });
           return;
         }
 
