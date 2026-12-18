@@ -3801,7 +3801,7 @@ clockTest("destination status follows verified insertion and cleans up without s
   assert.equal(hooks.document.getElementById("context-generator-destination-status"), null);
 });
 
-clockTest("a clipped draft changes reporting but not the one paste or Copy Summary", async () => {
+clockTest("accepted draft clipping is private, with identical paste and Copy Summary behavior", async () => {
   const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
     "      runContextFlow, scrapeConversationText,"));
   const words = Array.from({ length: 100 }, (_, index) => `word${index + 1}`);
@@ -3878,11 +3878,22 @@ clockTest("a clipped draft changes reporting but not the one paste or Copy Summa
     const terminal = sourceMessages.filter(message => message.type === "RECORD_TRANSFER_TELEMETRY" && message.event.status !== "started");
     assert.deepEqual(terminal.map(({ event }) => [event.status, event.lastStage, event.failureReason]), [["succeeded", "completed", null]], label);
     const cue = destination.document.getElementById("context-generator-destination-status");
-    assert.equal(cue.textContent, clipped ? "Draft may be incomplete. Check it before sending."
-      : "Context ready. Review it, then send when you’re ready.", label);
-    assert.deepEqual(worker.operations.badges.filter(Boolean), [clipped ? "!" : "OK"], label);
-    assert.equal(latestRun.status, clipped ? "paste_incomplete" : "completed", label);
-    assert.equal(latestRun.timeline.at(-1).label, clipped ? "draft may be incomplete" : "transfer complete", label);
+    assert.equal(cue.textContent, "Context ready. Review it, then send when you’re ready.", label);
+    assert.deepEqual(worker.operations.badges.filter(Boolean), ["OK"], label);
+    assert.equal(latestRun.status, "completed", label);
+    assert.equal(latestRun.timeline.at(-1).label, "transfer complete", label);
+    assert.doesNotMatch(JSON.stringify(latestRun), /paste_unconfirmed|paste_incomplete|draft may be incomplete/i, label);
+
+    const marks = diagnostics => Array.from(diagnostics.paste_events).filter(mark => mark.code === "paste_unconfirmed");
+    for (const report of [destinationReplies[0], workerReply, terminal[0].event]) {
+      assert.equal(report.diagnostics.error_code, undefined, label);
+      const warnings = marks(report.diagnostics);
+      assert.equal(warnings.length, clipped ? 1 : 0, label);
+      if (clipped) {
+        assert.equal(warnings[0].event, "paste_verify", label);
+        assert.deepEqual(Object.keys(warnings[0]).sort(), ["at_ms", "code", "event"], label);
+      }
+    }
   }
 });
 

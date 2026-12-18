@@ -149,6 +149,39 @@ test("Firefox: declined diagnostics discard old queues and do not record new att
   assert.equal(background.evaluate("preparedSummaryTelemetry.size"), 0);
 });
 
+test("an accepted clipping observation reaches only consented diagnostics, not the failure outcome", async () => {
+  const { validateTelemetryPayload } = require("../api/telemetry-validation");
+  const edge = await import("../supabase/functions/transfer-telemetry/validation.mjs");
+  const marker = { event: "paste_verify", at_ms: 550, code: "paste_unconfirmed" };
+  const completed = event(1, { status: "succeeded", lastStage: "completed", diagnostics: {
+    version: 1, paste_populated: true, paste_events: [marker, { event: "paste_complete", at_ms: 551 }]
+  } });
+  for (const granted of [true, false]) {
+    const posts = [];
+    const background = worker((_url, options) => { posts.push(JSON.parse(options.body)); return success(); },
+      profile(), NOW, "1.4.36", { granted });
+    await background.settled();
+    assert.equal((await background.ack(completed)).ok, granted);
+    await background.settled();
+    assert.deepEqual(background.shared.local[OUTBOX] || [], []);
+    if (!granted) {
+      assert.deepEqual(posts, []);
+      assert.deepEqual(background.shared.local[ACTIVE], {});
+      assert.equal(background.shared.local[INSTALL], undefined);
+      continue;
+    }
+    assert.equal(posts.length, 1);
+    for (const validate of [validateTelemetryPayload, edge.validateTelemetryPayload]) {
+      const allowed = validate(posts[0]);
+      assert.deepEqual(allowed.diagnostics.paste_events[0], marker);
+      assert.equal(allowed.diagnostics.error_code, undefined);
+      assert.equal(allowed.status, "succeeded");
+      assert.equal(allowed.last_stage, "completed");
+      assert.equal(allowed.failure_reason, null);
+    }
+  }
+});
+
 test("Firefox: consent revocation aborts delivery and drops retries without breaking the worker", async () => {
   const consent = { granted: true };
   let requestSignal;

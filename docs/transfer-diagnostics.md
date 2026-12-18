@@ -43,6 +43,12 @@ number of selector matches seen during that tab's paste attempt:
 - `editor_document_focused`: the document's focus observation at the scan. The final `document_ready_state` is sampled again when paste returns.
 - `editor_insert_attempted`: insertion was actually entered, after draft protection. Existing `insertion_method`, `paste_populated`, `paste_stable`, `editor_connected`, remount observations and paste events distinguish insertion, verification and later loss.
 
+An accepted readback that is a shorter, nonempty normalized prefix of the carry
+adds `{ event: "paste_verify", code: "paste_unconfirmed" }` to `paste_events`.
+It is a maintainer-only clue, not a failed delivery, a top-level error, or proof
+that a missing clue means a complete draft. It reuses the existing timeline and
+telemetry permission, without sending either text or changing paste behavior.
+
 The first tab's observations remain in `prepared_diagnostics`; the fresh tab's
 fields describe only that replacement. Worker checkpoints retain search counts
 and insertion facts even if the final paste reply is lost. Missing fields remain
