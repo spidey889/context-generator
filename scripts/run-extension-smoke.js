@@ -3580,6 +3580,25 @@ async function run() {
       })))`);
       assert.deepEqual(state, { open:true, focus:true, position:true }, label);
     };
+    // F11-like growth and return: with enough room, even the rendered box
+    // must be identical. This simulates viewport sizes, not an OS keypress.
+    const stablePickerBox = () => claudePlacementSession.evaluate(`(() => {
+      const { x, y, width, height } = document.getElementById("context-generator-destination-sheet").getBoundingClientRect();
+      return [x, y, width, height];
+    })()`);
+    await assertClaudePickerRetained("Normal window keeps the picker anchored.");
+    await claudePlacementSession.evaluate(`Promise.all(document.getElementById("context-generator-destination-sheet")
+      .getAnimations().map(animation => animation.finished)).then(() => true)`);
+    const normalBox = await stablePickerBox();
+    const [normalWidth, normalHeight] = await claudePlacementSession.evaluate("[innerWidth, innerHeight]");
+    await claudePlacementSession.call("Emulation.setDeviceMetricsOverride", {
+      width:normalWidth + 240, height:normalHeight + 180, deviceScaleFactor:1, mobile:false
+    });
+    await assertClaudePickerRetained("Growing a fitting viewport must not move the picker.");
+    assert.deepEqual(await stablePickerBox(), normalBox, "Fullscreen-sized pane leaves the rendered picker unchanged.");
+    await claudePlacementSession.call("Emulation.clearDeviceMetricsOverride");
+    await assertClaudePickerRetained("Returning to a fitting normal window must not move the picker.");
+    assert.deepEqual(await stablePickerBox(), normalBox, "The normal window keeps its original picker layout.");
     await claudePlacementSession.evaluate(`document.getElementById("model").style.marginRight = "8px"`);
     await assertClaudePickerRetained("A native toolbar reflow must not move Claude's open picker.");
     for (const wrapper of ["editor", "actions", "host"]) {
