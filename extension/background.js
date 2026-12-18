@@ -3075,7 +3075,7 @@ function deepSeekReloadLandingUrl(tab, expectedUrl = tab?.url) {
 function recordDeepSeekReloadRelease(message, sender) {
   const operation = transferOperations.get(message.transferId);
   const attempt = operation?.pasteCheckpoint;
-  if (!attempt?.reloadUrl || attempt.tabId !== sender?.tab?.id || sender.id !== chrome.runtime.id
+  if (message.copyAllowed !== true || !attempt?.reloadUrl || attempt.tabId !== sender?.tab?.id || sender.id !== chrome.runtime.id
       || sender.frameId !== 0 || sender.url !== attempt.reloadUrl || !operation.tabIds.has(attempt.tabId)
       || operation.controller.signal.aborted || operation.expiresAt <= Date.now()
       || !Number.isFinite(message.timeOrigin) || message.timeOrigin <= 0) return false;
@@ -3190,7 +3190,7 @@ async function pasteIntoDestinationTab(
       throw error;
     }
     if (destinationId === "deepseek" && result?.ok === false && result.code === "deepseek_reload_before_editor") {
-      if (reloadUrl && Number.isFinite(result.timeOrigin) && result.timeOrigin > 0) {
+      if (result.copyAllowed === true && reloadUrl && Number.isFinite(result.timeOrigin) && result.timeOrigin > 0) {
         await offerDeepSeekReloadCopy(checkpoint, result.timeOrigin, text, transferId, deadline, trace);
       }
       // Even with a confirmed pre-editor stop, this path is manual copy only.

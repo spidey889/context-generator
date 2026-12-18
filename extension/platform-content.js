@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-deepseek-interactive-copy-v277";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-deepseek-dismiss-safe-copy-v278";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1034,6 +1034,7 @@
       // Revoke the old writer synchronously on a confirmed pre-editor reload.
       // ChatGPT may retry there; DeepSeek may only restore manual copy.
       let reloading = false, released = false;
+      let destinationCopyDismissed = false;
       const trackReload = event => {
         reloading = event.isTrusted && event.navigationType === "reload" && event.destination.url === window.location.href;
       };
@@ -1048,13 +1049,20 @@
         guard.cancel();
         released = true;
         if (deepSeek) {
+          // Require a positive grant at unload, not a separate dismissal message
+          // which might lose the race with the closing document. Withhold BOTH
+          // grants on dismissal, including the timeOrigin older workers trust.
+          if (destinationCopyDismissed) {
+            sendResponse({ ok: false, code: "deepseek_reload_before_editor" });
+            return;
+          }
           // Unloading can close the original paste channel even with a reply.
           // Send the same positive proof out-of-band, without carrying any text.
           try {
             Promise.resolve(extensionRuntime.sendMessage({ type: "RELEASE_DEEPSEEK_PASTE_FOR_RELOAD",
-              transferId: message.transferId, timeOrigin })).catch(() => {});
+              transferId: message.transferId, timeOrigin, copyAllowed: true })).catch(() => {});
           } catch {}
-          sendResponse({ ok: false, code: "deepseek_reload_before_editor", timeOrigin });
+          sendResponse({ ok: false, code: "deepseek_reload_before_editor", timeOrigin, copyAllowed: true });
         } else sendResponse({ ok: false, code: "chatgpt_reload_before_editor" });
       };
       if (message.transferId && message.destination === currentPlatform.id
@@ -1085,7 +1093,10 @@
         // Show on arrival, without waiting for paste verification or its reply.
         try {
           showErrorOverlay("Copy your summary and paste it manually.", { text: message.text, destinationName: currentPlatform.name,
-            recovery: { transferId: message.transferId, destination: message.destination }, pasteBackup: true, pendingCopy: true });
+            recovery: { transferId: message.transferId, destination: message.destination }, pasteBackup: true, pendingCopy: true,
+            ...(currentPlatform.id === "deepseek" && message.restoreCopyOnReload === true ? {
+              onUserDismiss: () => { destinationCopyDismissed = true; }
+            } : {}) });
         } catch {} // Optional backup UI must not interrupt pasting.
       };
       if (document.visibilityState === "hidden") {
@@ -10913,8 +10924,9 @@
         "line-height:28px"
       ].join(";");
       addOwnedEventListener(closeBtn, "click", event => {
-        const noticeId = event.isTrusted && errorDiv.getAttribute("aria-hidden") === "false"
-          ? errorDiv.contextGeneratorUserNoticeId : null;
+        const userClosed = event.isTrusted && errorDiv.isConnected && errorDiv.getAttribute("aria-hidden") === "false";
+        const noticeId = userClosed ? errorDiv.contextGeneratorUserNoticeId : null;
+        if (userClosed) errorDiv.contextGeneratorCopyNoticeOwner?.onUserDismiss?.();
         hideErrorOverlay(errorDiv);
         if (noticeId) notifyBackground({ type: "DISMISS_USER_NOTICE", noticeId }).catch(() => {});
       });
@@ -10977,7 +10989,9 @@
       copyAgain.disabled = false;
       if (copyAgain.parentElement) copyAgain.parentElement.style.display = "flex";
       if (offerCopy) {
-        const owner = errorDiv.contextGeneratorCopyNoticeOwner = { transferId: copiedContext.recovery?.transferId };
+        const owner = errorDiv.contextGeneratorCopyNoticeOwner = {
+          transferId: copiedContext.recovery?.transferId, onUserDismiss: copiedContext.onUserDismiss
+        };
         activeCopyNotice = errorDiv;
         let checkBackupChat;
         if (copiedContext.pasteBackup) {

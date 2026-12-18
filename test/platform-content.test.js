@@ -790,8 +790,9 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
     hooks.dispatchDocumentEvent = (type, event) => {
       documentListeners.get(type)?.forEach(listener => listener({ type, ...event }));
     };
-    hooks.dispatchReload = () => {
+    hooks.dispatchReload = (beforePageHide = null) => {
       navigationListeners.forEach(listener => listener({ isTrusted: true, navigationType: "reload", destination: { url: window.location.href } }));
+      beforePageHide?.();
       windowListeners.get("pagehide")?.forEach(listener => listener({ isTrusted: true, persisted: false }));
     };
     hooks.dispatchWindowEvent = (type) => {
@@ -4218,8 +4219,14 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
 
   for (const [label, { dropReply = false, noProof = false, afterWrite = false, pathname = landing,
     search = "", navigationType = "reload", nextDraft = "", changeAfterClaim = false, cancelAfterClaim = false,
-    sourceNavigates = false, slowResource = false, noticeTiming = null } = {}] of [
+    sourceNavigates = false, slowResource = false, noticeTiming = null, dismiss = null, legacy = false } = {}] of [
     ["lost reply with separate release", { dropReply: true }], ["explicit release"],
+    ["user closed the original destination copy", { dismiss: "before" }],
+    ["user closes as reload starts and its reply is lost", { dismiss: "during", dropReply: true }],
+    ["closing a different owner's notice does not suppress this transfer", { dismiss: "other" }],
+    ["an untrusted click cannot suppress this transfer", { dismiss: "untrusted" }],
+    ["old receiver has no dismissal-aware proof", { legacy: true }],
+    ["old receiver and lost original reply", { legacy: true, dropReply: true }],
     ["editor ready while a resource is still loading", { slowResource: true }],
     ["existing destination copy is not replaced", { slowResource: true, noticeTiming: "before" }],
     ["new notice arriving during the claim is preserved", { slowResource: true, noticeTiming: "during" }],
@@ -4248,6 +4255,7 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
       return new Promise((resolve, reject) => {
         lostReply = () => reject(new Error("The message port closed before a response was received"));
         receiver.runtimeMessageListeners[0](message, { id: "cap-context-test" }, reply => {
+          if (legacy && reply?.code === "deepseek_reload_before_editor") delete reply.copyAllowed;
           if (message.type !== "PASTE_CONTEXT" || !dropReply) resolve(reply);
         });
       });
@@ -4276,10 +4284,13 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
     const before = loadPlatformContent(afterWrite ? [oldInput] : [], "chat.deepseek.com", { pathname: landing,
       runtimeSendMessage: message => {
         if (message.type === "RECORD_PASTE_CHECKPOINT" && message.checkpoint === "searching") searched();
+        if (legacy && message.type === "RELEASE_DEEPSEEK_PASTE_FOR_RELOAD") delete message.copyAllowed;
         if (noProof && message.type === "RELEASE_DEEPSEEK_PASTE_FOR_RELOAD") return Promise.resolve({ ok: false });
         return worker.request(message, sender(destinationTab, exactUrl));
       } });
-    const oldNotice = registerPasteBackupNotice(before);
+    // Construct the original notice so its real Dismiss handler is exercised.
+    installRecoveryDialogDom(before);
+    const clickDismiss = () => before.document.getElementById("context-generator-error-dismiss").click({ isTrusted: dismiss !== "untrusted" });
     before.window.performance.timeOrigin = 1000;
     const after = loadPlatformContent([newInput, send], "chat.deepseek.com", { pathname, search,
       clipboardWrite: async text => { clipboard.push(text); },
@@ -4308,7 +4319,7 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
     const reload = () => {
       if (replaced) return;
       replaced = true;
-      before.dispatchReload();
+      before.dispatchReload(dismiss === "during" ? clickDismiss : null);
       activeDocument = after;
       destinationTab.url = after.window.location.href;
       if (slowResource) {
@@ -4328,16 +4339,23 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
     const transfer = source.runContextFlow("deepseek", Promise.resolve(prepared), transcript, trace);
     if (!afterWrite) {
       await firstSearch;
-      assert.equal(oldNotice["copy-again"].textContent, "Copy Summary", label);
+      assert.equal(before.document.getElementById("context-generator-error-copy-again").textContent, "Copy Summary", label);
+      if (dismiss === "other") before.showErrorOverlay("Copy manually", {
+        text: "Separate original notice", recovery: { transferId: "other" }, pasteBackup: true, pendingCopy: true
+      });
+      if (dismiss && dismiss !== "during") clickDismiss();
       reload();
     }
     await transfer;
 
     const restored = !noProof && !afterWrite && pathname === landing && !search && navigationType === "reload"
-      && !nextDraft && !changeAfterClaim && !cancelAfterClaim && !sourceNavigates && !noticeTiming;
+      && !nextDraft && !changeAfterClaim && !cancelAfterClaim && !sourceNavigates && !noticeTiming && !legacy && dismiss !== "before" && dismiss !== "during";
     const sends = worker.operations.sent.map(({ message }) => message);
     assert.equal(sends.filter(message => message.type === "PASTE_CONTEXT").length, 1, label);
     assert.ok(sends.filter(message => message.type === "OFFER_DEEPSEEK_RELOAD_COPY").every(message => !Object.hasOwn(message, "text")), label);
+    if (legacy || dismiss === "before" || dismiss === "during") {
+      assert.equal(sends.filter(message => message.type === "OFFER_DEEPSEEK_RELOAD_COPY").length, 0, label);
+    }
     assert.equal(worker.operations.created.length, 1, label);
     assert.deepEqual(oldWrites, afterWrite ? [carry] : [], label);
     assert.deepEqual(newWrites, [], label);
@@ -5604,7 +5622,7 @@ function installRecoveryDialogDom(hooks) {
     node.style.setProperty = (key, value) => { node.style[key] = value; };
     node.addEventListener = (type, handler) => { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(handler); };
     node.removeEventListener = (type, handler) => listeners.get(type)?.delete(handler);
-    node.click = () => listeners.get("click")?.forEach(handler => handler({ target: node, preventDefault() {}, stopPropagation() {} }));
+    node.click = ({ isTrusted = false } = {}) => listeners.get("click")?.forEach(handler => handler({ target: node, isTrusted, preventDefault() {}, stopPropagation() {} }));
     node.remove = () => { node.isConnected = false; if (id) hooks.registerElementId(id, null); };
     node.select = () => { node.selected = true; };
     return node;

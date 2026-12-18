@@ -51,6 +51,7 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   Navigation, pending source changes, an existing draft and possible prior writes keep source-only recovery; the live report's navigation cause remains unknown.
   Follow-up (#232): a slow page resource could outlast the three-second copy window even with a usable empty editor already on screen.
   Once the replacement DOM is parsed, the existing guarded copy claim no longer waits for the whole page to finish loading; an existing copy or active notice keeps its place.
+  Closing the original destination copy notice revokes the grant for that transfer synchronously. A reload with a lost message cannot undo that choice; an older receiver without a dismissal-aware grant keeps source-only fallback.
   A synthetic regression holds the load event for four seconds, checks the original source backup and exact destination copy, and rules out a second paste or Send. This does not diagnose the pale flash itself.
 
 - **Report potentially clipped drafts to maintainers only (#162).** The existing paste check tolerates omissions to account for editor formatting; an accepted prefix can miss the ending.
