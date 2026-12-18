@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-incoming-picker-warmup-v276";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-incoming-picker-warmup-v276b";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -6862,10 +6862,6 @@
       return null;
     }
     const input = findPlatformInput();
-    if (incomingPickerWarmupPending && input && document.visibilityState === "visible") {
-      incomingPickerWarmupPending = false;
-      requestAnimationFrame(() => setTimeout(scheduleDestinationSheetPreload, 0));
-    }
     const existingBubble = document.getElementById(BUBBLE_ID) || inlineBubble || transientComposerPlacement?.bubble || null;
     if (!input) {
       if (currentPlatform.id === "claude" && retainClaudeInlineMount(existingBubble, null)) return existingBubble;
@@ -8068,6 +8064,47 @@
     applyOwnedUiStyleSheet(style);
   }
 
+  function deferIncomingPickerWarmup(until) {
+    incomingPickerWarmupPending = true;
+    let frame = null, observer = null, expiry;
+    function resume() {
+      if (!incomingPickerWarmupPending) return;
+      incomingPickerWarmupPending = false;
+      observer?.disconnect();
+      cancelAnimationFrame(frame);
+      clearTimeout(expiry);
+      removeOwnedEventListener(document, "visibilitychange", onVisibility);
+      removeOwnedEventListener(window.navigation, "currententrychange", resume);
+      setTimeout(scheduleDestinationSheetPreload, 0); // Never hold up the receiver or an explicit click.
+    }
+    function check() {
+      if (!incomingPickerWarmupPending || frame != null || document.visibilityState !== "visible") return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        if (document.visibilityState === "visible" && findReadyPlatformInput()) resume();
+      });
+    }
+    function onVisibility() {
+      if (document.visibilityState !== "visible") {
+        observer?.disconnect(); observer = null;
+        cancelAnimationFrame(frame); frame = null;
+        return;
+      }
+      // No hidden-document observer and no polling. This temporary attribute
+      // watch is independent of the optional orb and removed on success/expiry.
+      if (!observer) {
+        observer = createOwnedObserver(MutationObserver, check);
+        observer.observe(document.documentElement, { subtree: true, childList: true, attributes: true,
+          attributeFilter: ["hidden", "style", "class", "aria-hidden", "inert", "contenteditable", "disabled", "readonly", "aria-disabled"] });
+      }
+      check();
+    }
+    addOwnedEventListener(document, "visibilitychange", onVisibility);
+    addOwnedEventListener(window.navigation, "currententrychange", resume);
+    expiry = setTimeout(resume, Math.max(0, until - Date.now()));
+    onVisibility();
+  }
+
   function scheduleDestinationSheetPreload() {
     if (!instanceActive || destinationSheetPreloadScheduled || incomingPickerWarmupPending) return;
     if (!document.body) {
@@ -8076,10 +8113,13 @@
     }
     removeOwnedEventListener(document, "DOMContentLoaded", scheduleDestinationSheetPreload);
     const hint = window.__capIncomingPickerWarmup;
-    if (hint) delete window.__capIncomingPickerWarmup;
+    if (hint) {
+      delete window.__capIncomingPickerWarmup;
+      hint.release?.();
+    }
     if (currentPlatform.id === "chatgpt" && hint?.landing && window.location.href === hint.landing
         && Number.isFinite(hint.until) && hint.until > Date.now()) {
-      incomingPickerWarmupPending = true;
+      deferIncomingPickerWarmup(hint.until);
       return; // Explicit orb/toolbar opens still build immediately via ensureDestinationSheet().
     }
     destinationSheetPreloadScheduled = true;
