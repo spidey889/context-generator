@@ -4219,7 +4219,7 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
 
   for (const [label, { dropReply = false, noProof = false, afterWrite = false, pathname = landing,
     search = "", navigationType = "reload", nextDraft = "", changeAfterClaim = false, cancelAfterClaim = false,
-    sourceNavigates = false, slowResource = false, noticeTiming = null, dismiss = null, legacy = false } = {}] of [
+    sourceNavigates = false, slowResource = false, noticeTiming = null, dismiss = null, legacy = false, editorAfterMs = 0, shortDeadline = false } = {}] of [
     ["lost reply with separate release", { dropReply: true }], ["explicit release"],
     ["user closed the original destination copy", { dismiss: "before" }],
     ["user closes as reload starts and its reply is lost", { dismiss: "during", dropReply: true }],
@@ -4228,6 +4228,9 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
     ["old receiver has no dismissal-aware proof", { legacy: true }],
     ["old receiver and lost original reply", { legacy: true, dropReply: true }],
     ["editor ready while a resource is still loading", { slowResource: true }],
+    ["editor appears at four seconds", { editorAfterMs: 4000 }],
+    ["editor appears after five seconds", { editorAfterMs: 5200 }],
+    ["earlier transfer deadline wins", { editorAfterMs: 4000, shortDeadline: true }],
     ["existing destination copy is not replaced", { slowResource: true, noticeTiming: "before" }],
     ["new notice arriving during the claim is preserved", { slowResource: true, noticeTiming: "during" }],
     ["obsolete message port with no release", { dropReply: true, noProof: true }],
@@ -4245,6 +4248,8 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
     const newInput = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
     const send = new FakeElement({ tag: "button", text: "Send" });
     const clipboard = [], claims = [], oldWrites = [], newWrites = [];
+    const nextElements = editorAfterMs ? [send] : [newInput, send];
+    let reloadAt, claimAt;
     newInput.value = nextDraft;
     newInput.onValueSet = value => newWrites.push(value);
     let activeDocument, destinationTab, workerReply, lostReply, searched, replaced = false;
@@ -4277,6 +4282,7 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
     source.registerElementId("context-generator-fallback-text", sourceCopy);
 
     const trace = source.beginTransferAttempt("deepseek", "destination tile");
+    if (shortDeadline) trace.deadlineAt = Date.now() + 2000;
     const prepared = await worker.prepare("deepseek", sourceTab, trace.deadlineAt, trace.id);
     assert.equal(prepared.ok, true, label);
     destinationTab = worker.operations.created[0].tab;
@@ -4292,10 +4298,10 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
     installRecoveryDialogDom(before);
     const clickDismiss = () => before.document.getElementById("context-generator-error-dismiss").click({ isTrusted: dismiss !== "untrusted" });
     before.window.performance.timeOrigin = 1000;
-    const after = loadPlatformContent([newInput, send], "chat.deepseek.com", { pathname, search,
+    const after = loadPlatformContent(nextElements, "chat.deepseek.com", { pathname, search,
       clipboardWrite: async text => { clipboard.push(text); },
       runtimeSendMessage: async message => {
-        if (message.type === "CLAIM_DEEPSEEK_RELOAD_COPY") claims.push(message);
+        if (message.type === "CLAIM_DEEPSEEK_RELOAD_COPY") { claims.push(message); claimAt = Date.now(); }
         const reply = await worker.request(message, sender(destinationTab, after.window.location.href));
         if (message.type === "CLAIM_DEEPSEEK_RELOAD_COPY" && noticeTiming === "during") {
           after.showErrorOverlay("Another notice", { userNotice: true, noticeId: "newer" });
@@ -4321,10 +4327,12 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
       replaced = true;
       before.dispatchReload(dismiss === "during" ? clickDismiss : null);
       activeDocument = after;
+      reloadAt = Date.now();
+      if (editorAfterMs) setTimeout(() => nextElements.unshift(newInput), editorAfterMs);
       destinationTab.url = after.window.location.href;
       if (slowResource) {
         // The response body already contains the usable editor. Only an unrelated
-        // page resource holds the load event past the worker’s 3-second copy budget.
+        // page resource holds the load event; the editor should not wait for it.
         after.document.readyState = "interactive";
         setTimeout(() => { after.document.readyState = "complete"; }, 4000);
       }
@@ -4348,7 +4356,7 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
     }
     await transfer;
 
-    const restored = !noProof && !afterWrite && pathname === landing && !search && navigationType === "reload"
+    const restored = editorAfterMs < 5000 && !shortDeadline && !noProof && !afterWrite && pathname === landing && !search && navigationType === "reload"
       && !nextDraft && !changeAfterClaim && !cancelAfterClaim && !sourceNavigates && !noticeTiming && !legacy && dismiss !== "before" && dismiss !== "during";
     const sends = worker.operations.sent.map(({ message }) => message);
     assert.equal(sends.filter(message => message.type === "PASTE_CONTEXT").length, 1, label);
@@ -4361,9 +4369,23 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
     assert.deepEqual(newWrites, [], label);
     assert.equal(newInput.value, nextDraft, label);
     assert.equal(send.clicks, 0, label);
-    assert.equal(workerReply.code, "paste_unconfirmed", label);
+    assert.equal(workerReply.code, shortDeadline ? "transfer_timeout" : "paste_unconfirmed", label);
     assert.equal(sourceCopy.value, carry, label);
     assert.equal(claims.length, restored || changeAfterClaim || cancelAfterClaim || noticeTiming === "during" ? 1 : 0, label);
+    if (editorAfterMs || (slowResource && restored)) {
+      const offers = sends.filter(message => message.type === "OFFER_DEEPSEEK_RELOAD_COPY");
+      assert.ok(offers.length, label);
+      // The offer starts now; five seconds is an upper bound, never a fixed wait.
+      const deadline = offers[0].deadlineAt;
+      assert.ok(deadline <= reloadAt + 5010 && deadline <= trace.deadlineAt, label);
+      if (restored) assert.ok(claimAt >= reloadAt + editorAfterMs && claimAt < reloadAt + editorAfterMs + 200, label);
+      else {
+        assert.equal(offers.at(-1).deadlineAt, deadline, label);
+        await new Promise(resolve => setTimeout(resolve, Math.max(0, reloadAt + editorAfterMs + 100 - Date.now())));
+        assert.ok(nextElements.includes(newInput), label);
+        assert.equal(notice["copy-again"].onclick, null, label);
+      }
+    }
     if (slowResource) assert.equal(after.document.readyState, "interactive", label);
     if (!restored && noticeTiming !== "before") assert.equal(notice["copy-again"].onclick, null, label);
     if (noticeTiming === "during") assert.equal(notice.overlay.contextGeneratorUserNoticeId, "newer", label);
@@ -5493,6 +5515,120 @@ test("paste handoff bounds delivery to sixty seconds without extending an earlie
     assert.ok(trace.deadlineAt <= Date.now() + Math.min(60000, remaining));
     assert.ok(trace.deadlineAt >= before + Math.min(60000, remaining));
     hooks.resetRunningFlag();
+  }
+});
+
+test("slow paste offers one passive source copy for the original ready handoff only", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+  const drain = () => new Promise(setImmediate);
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const transcript = "Synthetic source conversation. ".repeat(450);
+  const carry = "An exact summary.\n\nSecond line with  two spaces.";
+  for (const scenario of ["fast", "slow", "copy", "denied", "close", "fail", "early-fail", "cancel", "switch", "late-switch", "sent", "timeout", "existing", "settled-copy", "newer-attempt"]) {
+    const summary = Promise.withResolvers(), paste = Promise.withResolvers();
+    const messages = [], writes = [];
+    const hooks = loadPlatformContent([], "claude.ai", { initialScript, visibilityState: "hidden", pathname: "/chat/source",
+      clipboardWrite: async text => { writes.push(text); if (scenario === "denied") throw Error("denied"); },
+      runtimeSendMessage: async message => {
+        messages.push(message);
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return summary.promise;
+        if (message.type === "TRANSFER_TO_DESTINATION") return paste.promise;
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    const byId = suffix => hooks.document.getElementById("context-generator-fallback-" + suffix);
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} };
+    hooks.registerElementId("context-generator-overlay", overlay);
+    hooks.document.querySelector = () => null;
+    const trace = hooks.beginTransferAttempt("grok", "destination tile");
+    hooks.markCaptureDone(trace, transcript);
+    const flow = hooks.runContextFlow("grok", Promise.resolve({ tabId: 41 }), transcript, trace);
+    const ok = { ok: true, timing: { tabId: 41 }, userSent: scenario === "sent" };
+    const failure = { ok: false, error: "Unconfirmed paste", code: "paste_unconfirmed" };
+    try {
+      await drain();
+      t.mock.timers.tick(11000);
+      assert.equal(byId("modal"), null, "no box during summary generation");
+      summary.resolve({ ok: true, summary: carry });
+      await drain();
+      assert.equal(messages.filter(m => m.type === "TRANSFER_TO_DESTINATION").length, 1, scenario);
+      t.mock.timers.tick(9999);
+      assert.equal(byId("modal"), null, scenario);
+      if (scenario === "fast" || scenario === "early-fail") {
+        paste.resolve(scenario === "fast" ? ok : failure);
+        await flow;
+        const original = byId("modal")?.contextGeneratorCopyOwner;
+        assert.ok(original, "existing successful backup or failed-paste recovery");
+        t.mock.timers.tick(10001);
+        assert.equal(byId("modal").contextGeneratorCopyOwner, original, "no extra offer on a settled handoff");
+        continue;
+      }
+      if (scenario === "cancel") hooks.runtimeMessageListeners[0]({ type: "CANCEL_TRANSFER", transferId: trace.id }, {}, () => {});
+      if (scenario === "switch") { hooks.navigate("/chat/other"); hooks.navigate("/chat/source"); }
+      if (scenario === "existing") {
+        const existing = hooks.document.createElement("div");
+        existing.id = "context-generator-fallback-modal";
+        existing.contextGeneratorRecovery = { transferId: trace.id };
+        t.mock.timers.tick(1);
+        assert.equal(byId("modal"), existing);
+        existing.remove();
+        paste.resolve(ok); await flow;
+        assert.equal(byId("modal"), null, "do not reopen a fallback the user already closed");
+        continue;
+      }
+      const before = messages.length;
+      t.mock.timers.tick(1);
+      if (["cancel", "switch"].includes(scenario)) {
+        assert.equal(byId("modal"), null, scenario);
+        paste.resolve(ok); await flow;
+        assert.equal(byId("modal"), null, "late result cannot reopen a stale box");
+        continue;
+      }
+      const modal = byId("modal"), owner = modal.contextGeneratorCopyOwner;
+      assert.equal(byId("text").value, carry);
+      assert.match(byId("desc").textContent, /check Grok before pasting/i);
+      assert.equal(trace.completed, false, "paste is still running");
+      modal.focus = () => assert.fail("passive offer must not move focus");
+      t.mock.timers.tick(1);
+      assert.equal(messages.length, before, "offer does not call worker, switch tabs, or change the attempt");
+      assert.equal(writes.length, 0, "showing the offer does not touch the clipboard");
+      if (scenario === "copy" || scenario === "denied") {
+        byId("copy").click();
+        assert.deepEqual(writes, [carry], "clipboard starts in the click without waiting on cancellation");
+        const stops = messages.filter(m => m.type === "CANCEL_TRANSFER");
+        assert.equal(stops.length, 1);
+        assert.equal(stops[0].transferId, trace.id);
+        assert.equal(stops[0].preserveDestination, true, "no closing the target tab");
+        await drain();
+        if (scenario === "denied") {
+          assert.match(byId("copy").textContent, /manually/);
+          byId("copy").click(); await drain();
+          assert.deepEqual(writes, [carry, carry], "retry keeps the exact complete summary");
+        }
+        else assert.equal(byId("modal"), null, "source copy success dismisses immediately");
+      } else if (scenario === "close") byId("dismiss").click();
+      else if (scenario === "late-switch") { hooks.navigate("/chat/other"); hooks.navigate("/chat/source"); }
+      else if (scenario === "timeout") t.mock.timers.tick(50000);
+      paste.resolve(scenario === "fail" ? failure : ok);
+      await flow;
+      if (["close", "copy", "late-switch", "sent"].includes(scenario)) assert.equal(byId("modal"), null, scenario);
+      else assert.equal(byId("modal")?.contextGeneratorCopyOwner, owner, "late outcome does not replace the box or clipboard owner");
+      assert.equal(messages.filter(m => m.type === "TRANSFER_TO_DESTINATION").length, 1);
+      if (["settled-copy", "newer-attempt"].includes(scenario)) {
+        const newer = scenario === "newer-attempt" && hooks.beginTransferAttempt("gemini", "new transfer");
+        byId("copy").click(); await drain();
+        assert.deepEqual(writes, [carry], "settled source backup is clipboard-only");
+        if (newer) assert.equal(newer.cancelled, undefined, "a new attempt is not cancelled by the old box");
+      }
+      assert.equal(messages.filter(m => m.type === "CANCEL_TRANSFER").length, ["copy", "denied", "timeout"].includes(scenario) ? 1 : 0,
+        "only deliberate Copy of the pending attempt or its existing hard timeout stops delivery");
+    } finally {
+      summary.resolve({ ok: true, summary: carry }); paste.resolve(ok);
+      hooks.teardownContextGeneratorInstance();
+    }
   }
 });
 

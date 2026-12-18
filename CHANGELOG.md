@@ -6,6 +6,9 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-18
 
+- **Offer a source copy during a slow paste (#234).** After 10 seconds in paste handoff, the original chat offers the ready summary without stopping delivery or moving focus.
+  Closing leaves paste running. Clicking the box’s Copy button takes over that pending attempt without closing the destination or erasing a draft that already landed. Clipboard failure retains the full summary for another copy, not another automatic paste. Fast transfers keep their normal backup.
+
 - **Don’t open a destination for the previous source chat (#228).** Switching chats while the worker looked up the source tab could open an unwanted tab.
   Check the existing lookup and source navigation events without delaying a valid click. If a native create is already in flight when canceled, preserve a focused or repurposed tab instead of closing it. No change to normal focus, capture, or paste.
 
@@ -52,6 +55,7 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   Follow-up (#232): a slow page resource could outlast the three-second copy window even with a usable empty editor already on screen.
   Once the replacement DOM is parsed, the existing guarded copy claim no longer waits for the whole page to finish loading; an existing copy or active notice keeps its place.
   Closing the original destination copy notice revokes the grant for that transfer synchronously. A reload with a lost message cannot undo that choice; an older receiver without a dismissal-aware grant keeps source-only fallback.
+  The worker checks immediately for the missing box and allows up to five seconds for the editor to appear, never extending the transfer deadline. A four-second editor mount recovers; a mount after the limit keeps only source copy.
   A synthetic regression holds the load event for four seconds, checks the original source backup and exact destination copy, and rules out a second paste or Send. This does not diagnose the pale flash itself.
 
 - **Report potentially clipped drafts to maintainers only (#162).** The existing paste check tolerates omissions to account for editor formatting; an accepted prefix can miss the ending.

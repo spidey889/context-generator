@@ -1434,6 +1434,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (operation.sourceTabId !== tabId) { sendResponse({ ok: false }); return false; }
       // A restarted worker may have lost the destination inventory. Latch the
       // cancellation, but keep recovery cautious rather than claiming revocation.
+      if (!operation.controller.signal.aborted) operation.keepLateCreatedTab = true;
       cancelTransferOperation(operation, { waitForDestinations: true }).then(ok => sendResponse({ ok: ok && knownOperation }));
       return true;
     }
@@ -2914,6 +2915,9 @@ async function createDestinationTab(destination, options = {}) {
     if (options.operation?.controller.signal.aborted) {
       // Creation cannot be withdrawn once submitted. The user may already have
       // taken over the resulting tab; never remove a focused or repurposed tab.
+      // Manual copy stops future work without closing even an already-submitted
+      // recovery tab. The native create itself can no longer be withdrawn.
+      if (options.operation.keepLateCreatedTab) checkTransferOperation(options.operation);
       const current = await chrome.tabs.get(destinationTab.id).catch(() => null);
       if (current?.active === false && (current.pendingUrl || current.url) === destination.url
           && (!current.url || current.url === "about:blank" || current.url === destination.url)) {
@@ -3113,7 +3117,7 @@ function sourceStillOwnsDeepSeekReload(operation, source) {
 
 async function offerDeepSeekReloadCopy(attempt, timeOrigin, text, transferId, deadline, trace) {
   const operation = trace.operation;
-  const deadlineAt = Math.min(deadline, Date.now() + 3000);
+  const deadlineAt = Math.min(deadline, Date.now() + 5000);
   const recovery = { attempt, deadlineAt, text, claimed: false };
   operation.deepSeekReloadCopy = recovery;
   try {
@@ -3130,7 +3134,9 @@ async function offerDeepSeekReloadCopy(attempt, timeOrigin, text, transferId, de
         if (!isRetryableMessageError(error)) return;
       }
       if (recovery.claimed || (reply && reply.retry !== true)) return;
-      await waitForTransferWork(delay(MESSAGE_RETRY_INTERVAL_MS), operation);
+      const remaining = deadlineAt - Date.now();
+      if (remaining <= 0) return;
+      await waitForTransferWork(delay(Math.min(MESSAGE_RETRY_INTERVAL_MS, remaining)), operation);
     }
   } catch {
     checkTransferOperation(operation);

@@ -1038,6 +1038,22 @@ test("focused verified delivery does not depend on another source-tab API read",
   assert.equal(harness.operations.gotten.filter(id => id === 9).length, sourceReadsAtAck);
 });
 
+test("manual copy leaves a native tab creation already in flight open and never writes to it", async () => {
+  const started = Promise.withResolvers(), resume = Promise.withResolvers();
+  const source = { id: 9, windowId: 1, index: 0, url: "https://chatgpt.com/c/source" };
+  const harness = loadBackgroundForTransferTest({ sourceTab: source, createTabImpl: async tab => {
+    started.resolve(); await resume.promise; return tab;
+  } });
+  const prepare = harness.prepare("chatgpt", source);
+  await started.promise;
+  assert.equal((await harness.cancel(source.id, {}, { preserveDestination: true })).ok, true);
+  resume.resolve();
+  assert.equal((await prepare).code, "user_cancelled");
+  assert.deepEqual(harness.operations.removed, []);
+  assert.deepEqual(harness.operations.updated, []);
+  assert.ok(harness.operations.sent.every(({ message }) => message.type !== "PASTE_CONTEXT"));
+});
+
 test("manual takeover waits for destination cancellation, keeps its tab and blocks late delivery", async () => {
   let acknowledge;
   const sourceTab = { id: 9, windowId: 1, index: 0 };
