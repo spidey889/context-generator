@@ -4058,6 +4058,156 @@ clockTest("hidden rich-editor text cannot confirm a paste or trigger another wri
   }
 });
 
+clockTest("ChatGPT confirms the live composer after replacement and leaves trusted Send alone", async () => {
+  const script = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const carry = "Keep this complete draft even when ChatGPT replaces its message box.";
+  const transcript = "Synthetic source conversation. ".repeat(350);
+
+  for (const [scenario, expectedDraft, success, sent = false] of [
+    ["ordinary", carry, true],
+    ["empty replacement", "", false],
+    ["retained replacement", carry, true],
+    ["replacement during native write", "", false],
+    ["replacement during final focus", "", false],
+    ["replacement has its own draft", "My existing draft", false],
+    ["Send click clears the composer", "", true, true],
+    ["Send Enter from the replacement navigates", "", true, true],
+    ["Enter in an empty replacement", "", false],
+    ["untrusted Send click", "", false]
+  ]) {
+    const composer = () => {
+      const input = new FakeElement({ attrs: { id: "prompt-textarea", contenteditable: "true", role: "textbox" } });
+      input.isContentEditable = true;
+      return input;
+    };
+    const oldEditor = composer(), replacement = composer();
+    const form = new FakeElement({ tag: "form" });
+    const send = new FakeElement({ tag: "button", attrs: { "data-testid": "send-button", "aria-label": "Send message" } });
+    form.appendChild(oldEditor);
+    form.appendChild(send);
+    const elements = [oldEditor, send];
+    const sourceTab = { id: 9, url: "https://claude.ai/chat/synthetic", windowId: 1 };
+    const writes = [], notifications = [], verified = [];
+    let workerReply, destination, nativeAt, ackAt, userSends = 0;
+    const worker = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true, sendMessageImpl: (_tabId, message) => {
+      if (message.type !== "PASTE_CONTEXT") return { ok: true };
+      return new Promise(resolve => destination.runtimeMessageListeners[0](message, { id: "cap-context-test" }, reply => {
+        ackAt = Date.now();
+        assert.equal(reply.timing?.userSent, undefined, "Send is a transient UI signal, not a receipt timing field");
+        resolve(reply);
+      }));
+    } });
+    const source = loadPlatformContent([], "claude.ai", { initialScript: script, pathname: "/chat/synthetic", visibilityState: "hidden",
+      runtimeSendMessage: async message => {
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
+        if (message.type === "TRANSFER_TO_DESTINATION") return workerReply = await worker.request(message, { tab: sourceTab });
+        return { ok: true };
+      }
+    });
+    source.document.querySelector = () => null;
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} };
+    source.registerElementId("context-generator-overlay", overlay);
+    const sourceCopy = new FakeElement({ tag: "textarea" });
+    source.registerElementId("context-generator-fallback-modal", new FakeElement());
+    source.registerElementId("context-generator-fallback-text", sourceCopy);
+
+    const trace = source.beginTransferAttempt("chatgpt", "destination tile");
+    const prepared = await worker.prepare("chatgpt", sourceTab, trace.deadlineAt, trace.id);
+    assert.equal(prepared.ok, true, scenario);
+    const destinationTab = worker.operations.created[0].tab;
+    destination = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: message => {
+      if (message.type === "RECORD_PASTE_CHECKPOINT" && message.checkpoint === "verified") verified.push(message);
+      return worker.request(message, { id: "cap-context-test", frameId: 0, tab: destinationTab });
+    } });
+    const retire = text => {
+      oldEditor.setAttribute("data-display", "none");
+      replacement.textContent = replacement.innerText = text;
+      form.appendChild(replacement);
+      if (!elements.includes(replacement)) elements.push(replacement);
+      destination.document.activeElement = replacement;
+    };
+    let focusCount = 0;
+    oldEditor.focus = () => {
+      destination.document.activeElement = oldEditor;
+      if (++focusCount === 2 && scenario === "replacement during final focus") retire("");
+    };
+    replacement.focus = () => { destination.document.activeElement = replacement; };
+    oldEditor.dispatchEvent = event => { notifications.push(event.type); return true; };
+    destination.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+    destination.document.createRange = () => ({ selectNodeContents() {} });
+    destination.document.execCommand = (command, _ui, text) => {
+      writes.push([command, destination.document.activeElement]);
+      nativeAt = Date.now();
+      oldEditor.textContent = oldEditor.innerText = text;
+      if (scenario === "replacement during native write") retire("");
+      destination.dispatchDocumentEvent("input", { target: oldEditor, isTrusted: true });
+      if (!["ordinary", "replacement during native write", "replacement during final focus"].includes(scenario)) {
+        setTimeout(() => {
+          if (scenario === "Send click clears the composer") {
+            destination.dispatchDocumentEvent("click", { target: send, isTrusted: true });
+            userSends++;
+            retire("");
+          } else if (scenario === "Send Enter from the replacement navigates") {
+            retire(carry);
+            destination.dispatchDocumentEvent("keydown", { target: replacement, key: "Enter", isTrusted: true });
+            userSends++;
+            replacement.textContent = replacement.innerText = "";
+            destination.navigate("/c/sent");
+          } else {
+            retire(expectedDraft);
+            if (scenario === "Enter in an empty replacement") {
+              destination.dispatchDocumentEvent("keydown", { target: replacement, key: "Enter", isTrusted: true });
+            } else if (scenario === "untrusted Send click") {
+              destination.dispatchDocumentEvent("click", { target: send, isTrusted: false });
+            }
+          }
+        }, 30);
+      }
+      return true;
+    };
+    const destinationCopy = registerPasteBackupNotice(destination);
+    installRecoveryDialogDom(destination);
+
+    source.markCaptureDone(trace, transcript);
+    await source.runContextFlow("chatgpt", Promise.resolve(prepared), transcript, trace);
+
+    assert.equal(workerReply.ok, success, scenario);
+    assert.equal(workerReply.userSent === true, sent, scenario);
+    assert.equal(verified.length, success ? 1 : 0, scenario);
+    assert.equal(oldEditor.isConnected, true, scenario);
+    assert.equal(oldEditor.innerText, carry, scenario);
+    const displayed = elements.includes(replacement) ? replacement : oldEditor;
+    assert.equal(displayed.innerText, expectedDraft, scenario);
+    assert.deepEqual(writes, [["insertText", oldEditor]], scenario);
+    assert.equal(replacement.clicks, 0, scenario);
+    assert.equal(send.clicks, 0, "The extension never clicks Send");
+    assert.equal(userSends, sent ? 1 : 0, scenario);
+    assert.equal(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 1, scenario);
+    assert.equal(worker.operations.created.length, 1, scenario);
+    const cue = destination.document.getElementById("context-generator-destination-status");
+    if (sent) {
+      assert.equal(cue, null, scenario);
+      assert.equal(destinationCopy.overlay.getAttribute("aria-hidden"), "true", scenario);
+      assert.equal(destination.document.getElementById("context-generator-fallback-modal"), null, scenario);
+      assert.equal(sourceCopy.value, "", "Confirmed Send does not open the optional source copy box");
+    } else {
+      assert.equal(sourceCopy.value, carry, scenario);
+      assert.equal(destinationCopy["copy-again"].textContent, "Copy Summary", scenario);
+      if (success) assert.match(cue.textContent, /Context ready/, scenario);
+      else {
+        assert.equal(workerReply.code, "paste_unconfirmed", scenario);
+        assert.doesNotMatch(cue.textContent, /Context ready/, scenario);
+      }
+    }
+    if (scenario === "replacement during native write") assert.deepEqual(notifications, [], "no edit signal to a retired node");
+    if (scenario === "ordinary" || scenario === "retained replacement") {
+      assert.equal(ackAt - nativeAt, 550, "The normal stability window is unchanged");
+    }
+  }
+});
+
 clockTest("late retention sees an invisible carry and offers copy instead of rewriting it", async () => {
   const carry = "Synthetic carry retained only in a hidden node.";
   const editor = new FakeElement({ attrs: { contenteditable: "true", role: "textbox", class: "ProseMirror" } });
