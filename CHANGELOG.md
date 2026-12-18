@@ -12,6 +12,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   The worker still validates transfers, ownership and placement before opening a single inactive tab. The handoff and focus point are unchanged.
   Installed Firefox with synthetic chats reproduced the delay with an injected 800 ms page-startup wait; on the patched path the tab opened without waiting for that read. This measures a reproducible cause, not live-provider performance.
 
+- **Ignore visibly mounted but inert paste targets (#170).** A retired textarea could accept a scripted value change and falsely confirm delivery while the usable composer stayed empty.
+  The shared readiness check now excludes an inert editor or ancestor during discovery, retained-input fallback and focus-time checks.
+  If focus retires the editor before insertion, look for a usable one; if a write may have landed in an editor that is now inert, never replay it just to verify success.
+  The synthetic DeepSeek destination compares self/ancestor inertness with native disabled, an inert-only page and retirement during focus or insertion.
+  The installed Brave DeepSeek fixture also contains a visible inert competitor. This is a controlled case, not evidence of the current live site's layout.
+  Treat an inactive editor after a possible write or at the delayed recheck as uncertain delivery, not permission to replay into another field.
+
 - **Protect unsent inline images from automatic paste (#172).** An editor with no words can still contain an unsent image; the text-only check could replace it with the carry.
   Check the selected rich editor for a visible inline image before insertion, after focus and during existing recovery paths.
   Preserve the draft and use the existing Copy Summary fallback, just as for a text draft.
