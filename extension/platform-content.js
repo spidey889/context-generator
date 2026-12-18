@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-current-composer-remote-controls-v265";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-protect-inline-image-drafts-v267";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -3834,7 +3834,7 @@
         guard?.observe(input);
         // A partial paste and a user draft can look alike. Let destination
         // recovery/manual copy handle either without replacing nonempty text.
-        if (!alreadyPasted && getElementText(input).trim()) {
+        if (!alreadyPasted && editorHasExistingDraft(input)) {
           observe({ draft_present: true });
           throw createDiagnosticError(`${destination.name} editor already contains text. Use an empty chat or copy the context manually.`, "editor_has_draft");
         }
@@ -4081,7 +4081,7 @@
             return;
           }
           // Preserve drafts restored on focus or typed while discovery waits.
-          if (getElementText(input).trim()) { draftPresent = true; reason = "editor_has_draft"; return; }
+          if (editorHasExistingDraft(input)) { draftPresent = true; reason = "editor_has_draft"; return; }
           if (!await checkRecovery(true)) return;
           reason = "paste_not_retained";
           writeEntered = true;
@@ -4164,6 +4164,15 @@
     return false;
   }
 
+  function editorHasExistingDraft(element) {
+    if (getElementText(element).trim()) return true;
+    // A rich editor can contain a user’s inline image without any text.
+    // Ignore hidden placeholders and button icons; never inspect outside the editor.
+    return Boolean(element.isContentEditable && Array.from(element.querySelectorAll("img")).some(image =>
+      !image.closest("button, [role='button'], [role='toolbar']") && isVisible(image)
+    ));
+  }
+
   function canWriteEditor(element, guard) {
     if (!element.isConnected) return insertionBlocked(guard, "detached");
     if (!isEditorReady(element)) return insertionBlocked(guard, "not_ready");
@@ -4185,7 +4194,7 @@
     if (!element.isConnected) { remount(); return false; }
     if (!isEditorReady(element)) return insertionBlocked(guard, "not_ready");
     // Focusing a native composer can restore its saved draft synchronously.
-    if (getElementText(element).trim()) {
+    if (editorHasExistingDraft(element)) {
       if (editorContainsText(element, text)) return true;
       observe({ draft_present: true });
       insertionBlocked(guard, "draft_present");
@@ -4235,7 +4244,7 @@
       if (!canWrite()) return false;
       // Claude can restore its persisted draft on retry focus. Every native or
       // DOM fallback must protect that text and keep selection in this editor.
-      if (getElementText(element).trim()) {
+      if (editorHasExistingDraft(element)) {
         if (editorContainsText(element, text)) return false;
         observe({ draft_present: true });
         insertionBlocked(guard, "draft_present");
@@ -4302,7 +4311,7 @@
       // Native input/focus handlers can move focus, remount the editor or
       // restore a draft. Never let a document-wide selectAll target another
       // field, or let a later DOM fallback overwrite newly restored text.
-      if (getElementText(element).trim()) {
+      if (editorHasExistingDraft(element)) {
         if (editorContainsText(element, text)) return false;
         globalThis.CapTransferDiagnostics?.update(guard?.diagnostics, { draft_present: true });
         insertionBlocked(guard, "draft_present");

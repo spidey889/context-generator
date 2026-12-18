@@ -4391,6 +4391,61 @@ clockTest("accepted draft clipping is private, with identical paste and Copy Sum
   }
 });
 
+clockTest("auto-paste protects visible inline images in otherwise empty composers", async () => {
+  const carry = "Keep the complete context carry.";
+  for (const [destination, hostname, userAgent] of [
+    ["claude", "claude.ai", "Firefox/162"],
+    ["chatgpt", "chatgpt.com", "Chrome"],
+  ]) {
+    for (const kind of ["image", "restored-image", "text", "hidden-image", "button-icon", "placeholder"]) {
+      const editor = new FakeElement({ attrs: { contenteditable: "true", role: "textbox", class: "ProseMirror" } });
+      editor.isContentEditable = true;
+      const send = new FakeElement({ tag: "button", attrs: { "aria-label": "Send" } });
+      const image = new FakeElement({ tag: "img", attrs: { alt: "Unsent sketch" },
+        rect: { width: kind === "hidden-image" ? 0 : 64, height: kind === "hidden-image" ? 0 : 36 } });
+      if (kind === "image" || kind === "hidden-image") editor.appendChild(image);
+      if (kind === "button-icon") {
+        const control = new FakeElement({ tag: "button" });
+        editor.appendChild(control);
+        control.appendChild(image);
+      }
+      if (kind === "text") editor.textContent = "Do not replace my draft.";
+      if (kind === "placeholder") editor.appendChild(new FakeElement({ tag: "br" }));
+      const hooks = loadPlatformContent([editor, send], hostname, { userAgent });
+      const modal = new FakeElement();
+      hooks.registerElementId("context-generator-fallback-modal", modal);
+      let commands = 0;
+      editor.focus = () => {
+        hooks.document.activeElement = editor;
+        if (kind === "restored-image" && !editor.contains(image)) editor.appendChild(image);
+      };
+      hooks.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+      hooks.document.createRange = () => ({ selectNodeContents() {} });
+      hooks.document.execCommand = () => {
+        commands++;
+        editor.children.length = 0; // A native replacement would erase the image.
+        editor.textContent = carry;
+        return true;
+      };
+      const label = destination + ":" + kind;
+      const pending = hooks.pasteIntoPlatform(carry, destination, "image-draft", Date.now() + 5000);
+      if (["image", "restored-image", "text"].includes(kind)) {
+        await assert.rejects(pending, error => error.diagnostics?.error_code === "editor_has_draft", label);
+        assert.equal(commands, 0, label);
+        assert.equal(editor.textContent, kind === "text" ? "Do not replace my draft." : "", label);
+        if (kind !== "text") assert.ok(editor.children.includes(image), label);
+        assert.equal(modal.style.display, "flex", label + " uses the existing copy fallback");
+      } else {
+        await pending;
+        assert.equal(commands, 1, label);
+        assert.equal(editor.textContent, carry, label);
+      }
+      assert.equal(send.clicks, 0, label);
+      hooks.teardownContextGeneratorInstance();
+    }
+  }
+});
+
 clockTest("destination status reports failure without overwriting a restored draft", async () => {
   const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
   input.value = "My draft";
