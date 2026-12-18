@@ -6716,6 +6716,65 @@ clockTest("a verified native paste does not ask the same editor to insert the ca
   }
 });
 
+clockTest("Claude notifies a confirmed silent native insertion without requesting a second edit", async () => {
+  const carry = "First line of an unsent carry.\nOriginal second line.";
+  for (const mode of ["silent", "silent-false-return", "trusted", "no native write", "existing draft"]) {
+    const draft = mode === "existing draft" ? "My unsent draft." : "";
+    const editor = new FakeElement({ text: draft, attrs: { contenteditable: "true", class: "tiptap ProseMirror", role: "textbox" } });
+    editor.isContentEditable = true;
+    const send = new FakeElement({ tag: "button", text: "Send" });
+    const sourceTab = { id: 8, url: "https://claude.ai/chat/synthetic", windowId: 1 };
+    const tab = { id: 41, url: "https://claude.ai/new", windowId: 1 };
+    let dst, deliveries = 0, commands = 0, writes = 0, model = draft;
+    const events = [];
+    const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab: tab, useRealTimers: true,
+      sendMessageImpl: (_id, message) => {
+        if (message.type !== "PASTE_CONTEXT") return { ok: true };
+        deliveries++;
+        return new Promise(resolve => dst.runtimeMessageListeners[0](message, {}, resolve));
+      } });
+    dst = loadPlatformContent([editor, send], "claude.ai", { pathname: "/new", userAgent: "Chrome",
+      runtimeSendMessage: msg => worker.request(msg, { id: "cap-context-test", frameId: 0, tab }) });
+    installRecoveryDialogDom(dst);
+    editor.focus = () => { dst.document.activeElement = editor; };
+    dst.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+    dst.document.createRange = () => ({ selectNodeContents() {} });
+    dst.document.execCommand = (command, _ui, data) => {
+      assert.equal(command, "insertText"); commands++;
+      if (mode === "no native write") return false;
+      writes++; editor.textContent = data;
+      if (mode === "trusted") dst.dispatchDocumentEvent("input", { target: editor, isTrusted: true });
+      return mode !== "silent-false-return";
+    };
+    editor.dispatchEvent = event => {
+      events.push(event.type);
+      // A page may consume a full-text beforeinput as a request for a new edit.
+      if (event.type === "beforeinput" && mode.startsWith("silent")) editor.textContent += event.data;
+      if (event.type === "input") model = editor.textContent;
+      return true;
+    };
+    const result = await worker.request({ type: "TRANSFER_TO_DESTINATION", destination: "claude", text: carry,
+      preparedTabId: tab.id, transferId: "single-claude-copy", deadlineAt: Date.now() + 20000 }, { tab: sourceTab });
+    await dst.delay(1200); // Include delayed retention verification, not just immediate readback.
+    assert.equal(deliveries, 1, mode);
+    assert.equal(worker.operations.created.length, 0, mode);
+    assert.equal(send.clicks, 0, mode);
+    if (draft) {
+      assert.equal(editor.textContent, draft, mode);
+      assert.equal(commands, 0, mode);
+      assert.deepEqual(events, [], mode);
+    } else {
+      assert.equal(result.ok, true, mode);
+      assert.equal(editor.textContent, carry, mode);
+      assert.equal(model, carry, mode);
+      assert.equal(writes, mode === "no native write" ? 0 : 1, mode);
+      assert.equal(commands, mode === "no native write" ? 2 : 1, mode);
+      assert.deepEqual(events, mode === "no native write" ? ["beforeinput", "input", "change"] : ["input", "change"], mode);
+    }
+    dst.teardownContextGeneratorInstance();
+  }
+});
+
 clockTest("paste still notifies the editor when no trusted input confirmed the carry", async () => {
   const carry = "Keep the complete synthetic draft.";
   for (const caseName of ["value setter", "DOM fallback", "silent native command", "unrelated native input", "unverified Firefox insert"]) {

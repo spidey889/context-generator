@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-rich-retry-write-boundary-v289";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-claude-silent-native-readback-v290";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -4429,7 +4429,7 @@
       if (singleWrite && !hasText) throw createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
       if (applied || singleWrite) {
         observe({ insertion_method: "insert_html" });
-        dispatchEditorEvents(element, text, { nativeInputConfirmed: emittedInput && hasText });
+        dispatchEditorEvents(element, text, { skipBeforeInput: emittedInput && hasText });
         return true;
       }
     }
@@ -4482,6 +4482,10 @@
       }
     }
 
+    // An editor may consume beforeinput as a request for a second insertion.
+    // Claude's native insertText can complete without a trusted input event;
+    // use exact visible readback, not the command result or a partial match.
+    const exactClaudeNativeWrite = destination.id === "claude" && hasText && editorVerificationCache?.actualText === text;
     let target = element;
     if (!hasText) {
       if (!prepareRetry()) return false;
@@ -4501,7 +4505,7 @@
       editorContainsText(element, text, true);
     }
 
-    dispatchEditorEvents(target, text, { nativeInputConfirmed: emittedInput });
+    dispatchEditorEvents(target, text, { skipBeforeInput: emittedInput || exactClaudeNativeWrite });
     if (target !== element) dispatchEditorEvents(element, text);
     return true;
   }
@@ -4553,7 +4557,7 @@
       editorContainsText(element, text, true);
     }
 
-    dispatchEditorEvents(element, text, { nativeInputConfirmed: emittedInput });
+    dispatchEditorEvents(element, text, { skipBeforeInput: emittedInput });
   }
 
   function runNativeEditorInsert(element, command, value) {
@@ -4590,10 +4594,10 @@
       .replace(/\r\n?|\n/g, "<br>");
   }
 
-  function dispatchEditorEvents(element, text, { nativeInputConfirmed = false } = {}) {
+  function dispatchEditorEvents(element, text, { skipBeforeInput = false } = {}) {
     // A full-text beforeinput asks some editors to perform an edit. If the
-    // native write already notified this editor and passed readback, don't ask again.
-    if (!nativeInputConfirmed) {
+    // native edit is already confirmed, send post-edit notifications only.
+    if (!skipBeforeInput) {
       try {
         element.dispatchEvent(new InputEvent("beforeinput", {
           bubbles: true,
