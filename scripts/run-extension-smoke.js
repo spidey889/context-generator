@@ -3734,6 +3734,29 @@ async function run() {
         await waitFor(async () => (await session.evaluate(probe))?.beforeModel, `${platform} free-layout desktop anchor after resize`);
         await session.evaluate(`document.getElementById("context-generator-bubble").click()`);
         await waitFor(() => session.evaluate(`getComputedStyle(document.getElementById("context-generator-destination-sheet")).opacity === "1"`), `${platform} free-layout picker`);
+        if (platform === "chatgpt") {
+          // Exercise both production resize listeners on the same open native-toolbar picker.
+          // Stay above the fixture's 640px breakpoint to retain the same native controls.
+          const [oldWidth, oldHeight] = await session.evaluate(`(() => {
+            const sheet = document.getElementById("context-generator-destination-sheet");
+            const tile = sheet.querySelector(".context-generator-destination-tile");
+            tile.focus(); window.__gptPicker = { sheet, tile, left: sheet.style.left, top: sheet.style.top, resized: false };
+            addEventListener("resize", () => { window.__gptPicker.resized = true; }, { once:true });
+            return [innerWidth, innerHeight];
+          })()`);
+          await session.call("Emulation.setDeviceMetricsOverride", { width:700, height:420, deviceScaleFactor:1, mobile:false });
+          await waitFor(() => session.evaluate(`(() => {
+            const { sheet, tile, resized } = window.__gptPicker, r = sheet.getBoundingClientRect();
+            return resized && innerWidth === 700 && innerHeight === 420 && sheet.getAttribute("aria-hidden") === "false"
+              && document.activeElement === tile && r.left >= 9 && r.top >= 9 && r.right <= innerWidth - 9 && r.bottom <= innerHeight - 9;
+          })()`), "ChatGPT's same focused inline picker fits the resized pane");
+          await session.call("Emulation.clearDeviceMetricsOverride");
+          await waitFor(() => session.evaluate(`(() => {
+            const { sheet, tile, left, top } = window.__gptPicker;
+            return innerWidth === ${oldWidth} && innerHeight === ${oldHeight} && sheet.getAttribute("aria-hidden") === "false"
+              && document.activeElement === tile && sheet.style.left === left && sheet.style.top === top;
+          })()`), "ChatGPT's inline picker returns to its opening position");
+        }
         await session.evaluate(`(() => {
           const old = document.querySelector(${JSON.stringify(platform === "claude" ? '[data-cds="ChatComposer"]' : '[data-composer-body]')});
           const next = old.cloneNode(true); next.querySelector("#context-generator-bubble")?.remove();
