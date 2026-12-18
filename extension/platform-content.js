@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-handoff-copy-image-guard-v269";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-picker-admission-v272";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -575,17 +575,19 @@
   }
 
   async function refreshRemoteControls() {
-    if (!globalThis.CapRemoteControls) return;
+    if (!globalThis.CapRemoteControls) return false;
     const request = ++remoteControlsRequest;
     let timer;
     try {
       const result = await Promise.race([extensionRuntime.sendMessage({ type: "GET_REMOTE_CONTROLS" }),
         new Promise(resolve => { timer = setTimeout(() => resolve(null), 4000); })]);
-      if (result?.ok && request > remoteControlsApplied) {
+      if (!result?.ok || !globalThis.CapRemoteControls.validate(result.config)) return false;
+      if (request > remoteControlsApplied) {
         remoteControlsApplied = request;
         applyRemoteControls(result.config);
       }
-    } catch {} finally { clearTimeout(timer); }
+      return true;
+    } catch { return false; } finally { clearTimeout(timer); }
   }
 
   async function initializePageRemoteControls() {
@@ -8447,6 +8449,9 @@
         || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
       sheet.focus?.({ preventScroll: true });
     }
+    // Warm only the worker’s settings cache. This does not select a destination,
+    // start a transfer, or create a tab. A later click still asks for current policy.
+    void refreshRemoteControls();
     scheduleDestinationPickerWarmup();
   }
 
@@ -9122,6 +9127,7 @@
   async function startDestinationTransfer(destinationId) {
     const trace = beginTransferAttempt(destinationId, "destination tile");
     if (!trace) return;
+    markTransferTrace(trace, "destination click", { destination: destinationId });
     traceChatGptCapture("selection", { pending: Boolean(pickerJsonCapture), visibility: document.visibilityState });
     // Bind queued prefetch before the handoff yields; cancellation must still
     // prevent its read after the running lock resets or another attempt starts.
@@ -9137,8 +9143,10 @@
       }
       // Selection owns this source before waiting for settings. Escape or an
       // away-and-back navigation during the wait must revoke the same attempt.
-      await remoteControlsReady;
-      await refreshRemoteControls();
+      // A validated worker reply supersedes the page's bootstrap cache, even
+      // if that disk read hasn't finished. Without a reply, retain the startup
+      // barrier: an unread cached stop must not become an implicit allow.
+      if (!await refreshRemoteControls()) await remoteControlsReady;
       checkTransferDeadline(trace);
       const hasSavedConversation = hasSavedSourceConversation();
       const useClaudeJson = hasSavedConversation && currentPlatform.id === "claude" && jsonCaptureEnabled();
@@ -9146,27 +9154,21 @@
       const useChatGptJson = hasSavedConversation && currentPlatform.id === "chatgpt" && jsonCaptureEnabled();
       const chatGptJsonPath = useChatGptJson ? window.location.pathname : null;
       const useNetworkJson = hasSavedConversation && ["gemini", "grok", "deepseek"].includes(currentPlatform.id) && jsonCaptureEnabled();
-      updateTransferDiagnostics(trace, { source_saved: hasSavedConversation,
-        speed_enabled: jsonCaptureEnabled(),
-        json_attempted: Boolean(useClaudeJson || useChatGptJson || useNetworkJson),
-        initial_rendered_turns: getDetectedConversationMessageCount() });
+      const useNativeCapture = useClaudeJson || useChatGptJson || useNetworkJson;
       const geminiJsonPath = useNetworkJson && currentPlatform.id === "gemini" ? window.location.pathname : null;
       const grokJsonUrl = useNetworkJson && currentPlatform.id === "grok" ? window.location.href : null;
       const deepseekJsonPath = useNetworkJson && currentPlatform.id === "deepseek" ? window.location.pathname : null;
-      // The full JSON tree can be ready before its virtualized DOM mounts.
-      // JSON validation, rather than rendered turn count, decides whether it is empty.
-      if (!useClaudeJson && !useChatGptJson && !useNetworkJson && getDetectedConversationMessageCount() === 0) {
+      // Saved native chats can be admitted before their virtualized turns mount.
+      // Only DOM capture needs this count to authorize navigation. In the native
+      // case start the background tab before scanning the page for diagnostics.
+      const renderedTurns = useNativeCapture ? null : getDetectedConversationMessageCount();
+      const preparedDestinationPromise = useNativeCapture || renderedTurns > 0 ? prepareDestinationTab(destinationId, trace) : null;
+      updateTransferDiagnostics(trace, { source_saved: hasSavedConversation,
+        speed_enabled: jsonCaptureEnabled(), json_attempted: useNativeCapture,
+        initial_rendered_turns: renderedTurns ?? getDetectedConversationMessageCount() });
+      if (!preparedDestinationPromise) {
         rejectEmptyChat();
         return;
-      }
-
-      markTransferTrace(trace, "destination click", { destination: destinationId });
-
-      // Start navigation during the picker bridge, after empty-chat admission.
-      // These probes contain no chat text and do not wait on cosmetic motion.
-      let preparedDestinationPromise = null;
-      if (useClaudeJson || useChatGptJson || useNetworkJson || getDetectedConversationMessageCount() > 0) {
-        preparedDestinationPromise = prepareDestinationTab(destinationId, trace);
       }
       // Selection starts the handoff even when the prefetched native read is
       // still pending. Preserve its ownership while the picker fades away.
@@ -9178,9 +9180,6 @@
       advanceTransferTelemetryStage(trace, "capture_started");
       if (!useClaudeJson && !useChatGptJson && !useNetworkJson) await prepareSourceForCapture();
       checkTransferDeadline(trace);
-      if (!preparedDestinationPromise && (useClaudeJson || useChatGptJson || useNetworkJson || getDetectedConversationMessageCount() > 0)) {
-        preparedDestinationPromise = prepareDestinationTab(destinationId, trace);
-      }
 
       markTransferTrace(trace, "capture start");
       setHandoffProgress("capture", "active");
@@ -9258,7 +9257,6 @@
       stopDomCaptureSizeCheck(trace);
       markCaptureDone(trace, conversationText);
 
-      preparedDestinationPromise = preparedDestinationPromise || prepareDestinationTab(destinationId, trace);
       runContextFlow(destinationId, preparedDestinationPromise, conversationText, trace);
     } catch (error) {
       if (error?.code === "user_cancelled") {

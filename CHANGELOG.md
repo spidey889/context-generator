@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-18
 
+- **Start destination loading without waiting for the source’s settings cache (#217).** A slow page-startup read could delay a valid destination click before its timing mark or tab request, even when the worker already had a current answer.
+  Opening the picker now warms the worker’s settings only. Selection asks again, accepts a valid worker reply without waiting for the page’s older cache, and still waits for startup when that reply is missing or malformed.
+  DOM-only chats must still show real turns before admission. A saved native chat can begin opening its destination before the diagnostic count of rendered turns.
+  The worker still validates transfers, ownership and placement before opening a single inactive tab. The handoff and focus point are unchanged.
+  Installed Firefox with synthetic chats reproduced the delay with an injected 800 ms page-startup wait; on the patched path the tab opened without waiting for that read. This measures a reproducible cause, not live-provider performance.
+
 - **Protect unsent inline images from automatic paste (#172).** An editor with no words can still contain an unsent image; the text-only check could replace it with the carry.
   Check the selected rich editor for a visible inline image before insertion, after focus and during existing recovery paths.
   Preserve the draft and use the existing Copy Summary fallback, just as for a text draft.

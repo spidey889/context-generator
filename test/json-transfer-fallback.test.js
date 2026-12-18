@@ -85,6 +85,22 @@ test("selection pins its source before waiting for remote controls and cannot ca
   assert.match(calls.errors[0], /conversation changed during capture/);
 });
 
+test("tile selection prepares before a diagnostics-only DOM scan, but never before DOM admission", async () => {
+  for (const mode of ["saved JSON", "DOM", "DOM emptied during settings"]) {
+    const { context, calls } = harness("chatgpt", { mode: "success", enabled: mode === "saved JSON" });
+    const order = [];
+    context.getDetectedConversationMessageCount = () => {
+      order.push("count");
+      return mode === "DOM emptied during settings" && order.length > 1 ? 0 : 1;
+    };
+    context.prepareDestinationTab = () => { order.push("prepare"); return Promise.resolve({ tabId: 42 }); };
+    await context.start("claude");
+    assert.deepEqual(order, mode === "saved JSON" ? ["prepare", "count"] :
+      mode === "DOM" ? ["count", "count", "prepare"] : ["count", "count"]);
+    assert.equal(calls.flows.length, mode === "DOM emptied during settings" ? 0 : 1);
+  }
+});
+
 test("empty-chat feedback remains immediate even when remote settings are unavailable", async () => {
   const { context, calls, navigate } = harness("chatgpt");
   navigate("/");
