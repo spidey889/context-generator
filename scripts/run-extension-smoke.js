@@ -2199,8 +2199,39 @@ async function verifyCopyNoticeTeardown(session, contextId) {
   process.stdout.write("✓ Reduced motion skips the fade; teardown releases pending Copy again without changing replacement-instance UI.\n");
 }
 
+async function verifySourceCopyControlFocus(session) {
+  await session.call("Page.bringToFront");
+  const point = suffix => session.evaluate(`(() => {
+    const r = document.getElementById("context-generator-fallback-" + ${JSON.stringify(suffix)}).getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  const focusState = () => session.evaluate(`(() => {
+    const el = document.activeElement, style = getComputedStyle(el);
+    return { id: el.id, ring: style.outlineStyle !== "none" && parseFloat(style.outlineWidth) >= 2 };
+  })()`);
+  const title = await point("title");
+  for (const name of ["copy", "dismiss"]) {
+    const position = await point(name);
+    await session.call("Input.dispatchMouseEvent", { type: "mouseMoved", ...position });
+    await session.call("Input.dispatchMouseEvent", { type: "mousePressed", ...position, button: "left", clickCount: 1 });
+    assert.deepEqual(await focusState(), { id: "context-generator-fallback-" + name, ring: false },
+      "Mouse focus must not add a second ring to " + name);
+    // Release over the title to inspect both controls without copying or closing.
+    await session.call("Input.dispatchMouseEvent", { type: "mouseMoved", ...title, buttons: 1 });
+    await session.call("Input.dispatchMouseEvent", { type: "mouseReleased", ...title, button: "left", clickCount: 1 });
+  }
+  for (const [name, modifiers] of [["copy", 8], ["dismiss", 0]]) {
+    for (const type of ["keyDown", "keyUp"]) {
+      await session.call("Input.dispatchKeyEvent", { type, key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers });
+    }
+    assert.deepEqual(await focusState(), { id: "context-generator-fallback-" + name, ring: true },
+      "Tab focus must still be visible on " + name);
+  }
+}
+
 async function verifyRecoveryPalette(session, contextId, { nativeCopy = false, sourceSummary = true } = {}) {
   await session.call("Emulation.setFocusEmulationEnabled", { enabled: true });
+  if (sourceSummary) await verifySourceCopyControlFocus(session);
   const result = await session.evaluate(`(async () => {
     const modal = document.getElementById("context-generator-fallback-modal");
     const title = document.getElementById("context-generator-fallback-title");
