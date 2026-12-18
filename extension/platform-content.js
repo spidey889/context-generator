@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-chatgpt-composer-preference-v281";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-destination-navigation-v282";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1117,7 +1117,12 @@
         })
         .catch((error) => {
           if (released) return;
-          finishStatus(error.code === "user_cancelled" || error.destinationCopyShown || isSignInRecovery(error) ? null : false);
+          if (error.code === "destination_chat_changed") {
+            stopWaitingForBackup();
+            if (activeCopyNotice?.contextGeneratorCopyNoticeOwner?.transferId === message.transferId)
+              hideErrorOverlay(activeCopyNotice, { immediate: true });
+          }
+          finishStatus(["user_cancelled", "destination_chat_changed"].includes(error.code) || error.destinationCopyShown || isSignInRecovery(error) ? null : false);
           sendResponse({ ok: false, error: error.message, code: error.code || null, diagnostics: error.diagnostics || null });
         })
         .finally(() => {
@@ -1496,7 +1501,7 @@
       const draftPresent = transferStage === "paste" && transferTrace.diagnostics?.error_code === "editor_has_draft";
       const signInRequired = transferStage === "paste" && isSignInRecovery(error);
       const manualCopyRecovery = draftPresent || signInRequired
-        || (transferStage === "paste" && error.code === "destination_has_history");
+        || (transferStage === "paste" && ["destination_has_history", "destination_chat_changed"].includes(error.code));
       if (manualCopyRecovery && summary) {
         try {
           transferTrace.copyBoxShown = showSourcePasteFallback(transferTrace, () => showContextTransferFailure(error, {
@@ -1536,6 +1541,14 @@
         { pastePaused: true, recovery: { transferId: details.transferId, destination: details.destinationId } });
       showErrorOverlay(remoteDisabledError());
       return;
+    }
+
+    if (stage === "paste" && summary && error?.code === "destination_chat_changed") {
+      showErrorOverlay("Copy your summary and paste it when you’re ready.", {
+        text: summary, destinationName, pendingCopy: true, pasteBackup: true, destinationChatChanged: true,
+        recovery: { transferId: details.transferId, destination: details.destinationId }
+      });
+      return true;
     }
 
     if (stage === "summary") {
@@ -4009,7 +4022,7 @@
             observe({ editor_last_error_code: "paste_not_populated" }, "failure", "paste_not_populated");
           }
         } catch (error) {
-          if (["conversation_changed", "transfer_timeout", "user_cancelled", "paste_unconfirmed"].includes(error?.code)) throw error;
+          if (["conversation_changed", "destination_chat_changed", "transfer_timeout", "user_cancelled", "paste_unconfirmed"].includes(error?.code)) throw error;
           if (!error.diagnosticCode && diagnostics?.last_operation === "editor_insert") error.diagnosticCode = "insertion_exception";
           observe({ editor_last_error_code: globalThis.CapTransferDiagnostics?.errorCode(error, "insertion_exception") }, "failure", globalThis.CapTransferDiagnostics?.errorCode(error, "insertion_exception"));
           lastError = error;
@@ -11025,7 +11038,7 @@
 
     const title = document.getElementById("context-generator-error-title");
     if (title) {
-      title.textContent = userNotice ? "Cap Context" : copiedContext?.copyConfirmed ? "Copied." : copiedContext?.pasteBackup ? "In case paste did not work" : copiedContext?.signInRequired ? (copiedContext.pendingCopy ? `Sign in to ${copiedContext.destinationName}` : "Summary copied to your clipboard") : copiedContext ? "Copied to clipboard" : isChatGptLoggedOutError
+      title.textContent = userNotice ? "Cap Context" : copiedContext?.copyConfirmed ? "Copied." : copiedContext?.destinationChatChanged ? "Chat changed. Copy summary instead." : copiedContext?.pasteBackup ? "In case paste did not work" : copiedContext?.signInRequired ? (copiedContext.pendingCopy ? `Sign in to ${copiedContext.destinationName}` : "Summary copied to your clipboard") : copiedContext ? "Copied to clipboard" : isChatGptLoggedOutError
         ? CHATGPT_LOGGED_OUT_ERROR_TITLE
         : isNoConversationError
           ? NO_CONVERSATION_ERROR_TITLE
@@ -11077,12 +11090,13 @@
         activeCopyNotice = errorDiv;
         let checkBackupChat;
         if (copiedContext.pasteBackup) {
-          const chat = getPasteLandingIdentity(window.location, currentPlatform.id);
+          const identifyChat = copiedContext.destinationChatChanged ? getConversationIdentity : location => getPasteLandingIdentity(location, currentPlatform.id);
+          const chat = identifyChat(window.location);
           const clearBackup = () => {
             if (errorDiv.contextGeneratorCopyNoticeOwner === owner) hideErrorOverlay(errorDiv, { immediate: true });
           };
           checkBackupChat = () => {
-            if (getPasteLandingIdentity(window.location, currentPlatform.id) === chat) return true;
+            if (identifyChat(window.location) === chat) return true;
             clearBackup();
             return false;
           };
@@ -11137,7 +11151,7 @@
             recordRecoveryCheckpoint(copiedContext.recovery, "copy_failed", "copy_notice", "clipboard");
             hideErrorOverlay(errorDiv, { immediate: true });
             showFallbackModal(copiedContext.text, copiedContext.destinationName, false, false,
-              copiedContext.draftPresent, { destinationCopy: true, signInRequired: copiedContext.signInRequired, recovery: copiedContext.recovery });
+              copiedContext.draftPresent, { destinationCopy: !copiedContext.destinationChatChanged, signInRequired: copiedContext.signInRequired, recovery: copiedContext.recovery });
           } finally {
             if (ownsNotice()) copyAgain.disabled = Boolean(copiedContext.pasteBackup && !copiedContext.pendingCopy);
           }
@@ -11215,8 +11229,13 @@
     errorDiv.contextGeneratorSlideFromLeft = Boolean(copiedContext?.signInRequired);
     errorDiv.style.transform = errorDiv.contextGeneratorPasteBackup ? "translate3d(0,-6px,0) scale(0.98)"
       : errorDiv.contextGeneratorSlideFromLeft ? "translate3d(-24px,0,0)" : "translate3d(24px,0,0)";
+    const sourceChat = copiedContext?.destinationChatChanged ? getConversationIdentity(window.location) : null;
     const reveal = () => {
       errorDiv.contextGeneratorEnterTimer = null;
+      if (sourceChat !== null && getConversationIdentity(window.location) !== sourceChat) {
+        hideErrorOverlay(errorDiv, { immediate: true });
+        return;
+      }
       errorDiv.style.display = "flex";
       errorDiv.setAttribute("aria-hidden", "false");
       // Browser-owned account choosers cover the upper-right on login pages;
