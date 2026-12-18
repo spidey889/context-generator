@@ -3593,9 +3593,21 @@ async function run() {
       assert.equal(await claudePlacementSession.evaluate(`document.getElementById("context-generator-bubble") === window.__claudeAuditBubble
         && getComputedStyle(window.__claudeAuditBubble).position === "static"`), true, "Claude must reuse its inline orb after remount.");
     }
-    await claudePlacementSession.call("Emulation.setDeviceMetricsOverride", { width:390,height:240,deviceScaleFactor:1,mobile:false });
-    await assertClaudePickerRetained("A narrow/short viewport resize must preserve Claude's picker.");
+    // Resize the same open, focused orb picker as a Brave split pane would.
+    // Closing/reopening would conceal the original failure.
+    for (const [width, height] of [[640, 740], [320, 240]]) {
+      await claudePlacementSession.call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor:1, mobile:false });
+      await waitFor(() => claudePlacementSession.evaluate(`(() => {
+        const sheet = document.getElementById("context-generator-destination-sheet");
+        const r = sheet.getBoundingClientRect();
+        return sheet.getAttribute("aria-hidden") === "false"
+          && sheet.querySelectorAll(".context-generator-destination-tile").length === 5
+          && document.activeElement === window.__claudePickerFocus
+          && r.left >= 9 && r.top >= 9 && r.right <= innerWidth - 9 && r.bottom <= innerHeight - 9;
+      })()`), `Claude's focused picker inside its ${width} × ${height} pane`);
+    }
     await claudePlacementSession.call("Emulation.clearDeviceMetricsOverride");
+    await assertClaudePickerRetained("Widening the pane restores the opening position without refocusing.");
     await claudePlacementSession.evaluate(`(() => {
       window.__claudeComposerGap = document.getElementById("claude-composer");
       window.__claudeComposerGapMarker = document.createComment("temporary composer replacement");
@@ -3629,7 +3641,7 @@ async function run() {
     })()`);
     await waitFor(() => claudePlacementSession.evaluate(`getComputedStyle(document.getElementById("context-generator-bubble")).position === "static"
       && getComputedStyle(document.getElementById("send")).visibility === "hidden"`), "Claude compact empty Voice mode");
-    process.stdout.write("✓ Claude picker stays at its opening position through reflow, remounts, resize and composer gaps with focus intact; explicit dismissals pass.\n");
+    process.stdout.write("✓ Claude picker stays anchored through reflow, remounts and composer gaps, and fits resized panes with focus intact; explicit dismissals pass.\n");
 
     for (const platform of ["chatgpt", "claude"]) {
       const fixtureUrl = `${origin}/free-placement?${SMOKE_PLATFORM_QUERY}=${platform}`;
