@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-quick-send-clipping-v284";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-picker-resize-quick-send-v285";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -12563,7 +12563,7 @@
 
   function scheduleFloatingButtonUpdate(reason = "unspecified") {
     if (floatingButtonMonitoringDisabled) return;
-    if (isDestinationSheetOpen() && !shouldPreserveClaudePicker() && !invalidateInlinePicker(reason)) return;
+    if (isDestinationSheetOpen() && !shouldPreserveClaudePicker() && !invalidateInlinePicker()) return;
     pendingFloatingButtonReasons.add(normalizeFloatingButtonUpdateReason(reason));
     if (floatingButtonFrame) return;
     floatingButtonFrame = requestAnimationFrame(() => {
@@ -12571,7 +12571,7 @@
       const recalculationReason = [...pendingFloatingButtonReasons].sort().join("+") || "unspecified";
       pendingFloatingButtonReasons.clear();
       if (floatingButtonMonitoringDisabled) return;
-      if (isDestinationSheetOpen() && !shouldPreserveClaudePicker() && !invalidateInlinePicker(recalculationReason)) return;
+      if (isDestinationSheetOpen() && !shouldPreserveClaudePicker() && !invalidateInlinePicker()) return;
       try {
         ensureFloatingButton(recalculationReason);
         refreshOrbBackdropCutouts();
@@ -12586,7 +12586,7 @@
     });
   }
 
-  function invalidateInlinePicker(reason) {
+  function invalidateInlinePicker() {
     if (!INLINE_MOUNT_PLATFORMS.has(currentPlatform.id)) return false;
     // Layout and transient discovery loss must not dismiss Claude's picker.
     // Once a tile starts transfer, freeze geometry until the handoff owns it.
@@ -12606,6 +12606,7 @@
     if (!toolbar && !mount) return false;
     // Other inline pickers retain editor ownership. Claude's active picker
     // reaches this path only after its chat changes or explicit dismissal.
+    // Resizing moves the picker, but only losing its actual owner should close it.
     const changed = !toolbar || !mount ||
       mount.input !== input || mount.left !== toolbar.left ||
       mount.body !== toolbar.body ||
@@ -12613,8 +12614,7 @@
       mount.slot !== toolbar.slot || mount.anchor !== toolbar.anchor || mount.modelBranch !== toolbar.modelBranch ||
       mount.surface !== toolbar.surface || mount.row !== toolbar.row || mount.dock !== toolbar.dock || mount.editorContainer !== toolbar.editorContainer ||
       (isClaude && (mount.host !== toolbar.host || mount.editorBranch !== toolbar.editorBranch || mount.actions !== toolbar.actions)) ||
-      mount.pathname !== window.location.pathname ||
-      normalizeFloatingButtonUpdateReason(reason).includes("resize");
+      mount.pathname !== window.location.pathname;
     if (changed) {
       hideDestinationSheet({ restoreFocus: false });
       return true;

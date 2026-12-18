@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Keep an inline picker open on resize (#256).** An ordinary window resize was mistaken for a change of composer on recognized ChatGPT, Gemini, Grok and DeepSeek toolbars. The same open picker now adjusts to the pane. A real owner replacement or chat switch still dismisses it; floating and Claude picker behavior is unchanged.
+
 - **Stop rewriting a draft ChatGPT repeatedly clears (#169).** The destination could flash the same carry over and over before copy recovery.
   Its first stability check re-entered editor discovery after every clear, without limiting the number of actual writes.
   A verified clear now permits at most one recovery write to the same safe, blank composer. Another clear returns an unconfirmed result and cannot open a fresh tab.
