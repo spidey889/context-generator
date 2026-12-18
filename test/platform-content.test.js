@@ -4620,13 +4620,16 @@ clockTest("destination status follows verified insertion and cleans up without s
 });
 
 
-clockTest("hidden rich-editor text cannot confirm a paste or trigger another write", async () => {
+clockTest("ChatGPT native paste bounds same-editor clear recovery and cannot confirm hidden drafts", async () => {
   const script = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
     "      runContextFlow, scrapeConversationText,"));
   const carry = "Keep the plan and the next steps from this synthetic chat.";
   const transcript = "Synthetic source conversation. ".repeat(350);
 
   for (const [scenario, userAgent, draft = ""] of [
+    ["repeated clear", "Chrome"], ["one clear", "Chrome"], ["dismiss then clear", "Chrome"],
+    ["recovery cleared synchronously", "Chrome"], ["recovery cleared synchronously", "Firefox/146"],
+    ["route changes before recovery", "Chrome"], ["copy pending", "Chrome"], ["copy denied", "Chrome"], ["user edits", "Chrome"], ["existing carry clears", "Chrome", carry],
     ["hidden during stability", "Chrome"], ["hidden on native insert", "Chrome"],
     ["hidden on native insert", "Firefox/146"], ["visible", "Chrome"],
     ["existing draft", "Chrome", "Keep my existing native draft."],
@@ -4637,7 +4640,8 @@ clockTest("hidden rich-editor text cannot confirm a paste or trigger another wri
     const hidden = new FakeElement({ attrs: { "data-display": "none" } });
     editor.appendChild(hidden);
     const send = new FakeElement({ tag: "button", attrs: { "data-testid": "send-button" } });
-    const writes = [], notifications = [], verified = [];
+    const writes = [], notifications = [], verified = [], clipboard = [];
+    const manualCopy = scenario.startsWith("copy ");
     let model = draft, nativeAt = null, ackAt = null, workerReply, destination;
     editor.innerText = scenario === "hidden helper" ? "" : draft;
     hidden.textContent = scenario === "hidden helper" ? draft : "";
@@ -4673,8 +4677,20 @@ clockTest("hidden rich-editor text cannot confirm a paste or trigger another wri
     const prepared = await worker.prepare("chatgpt", sourceTab, trace.deadlineAt, trace.id);
     assert.equal(prepared.ok, true, scenario);
     const destinationTab = worker.operations.created[0].tab;
+    if (scenario === "repeated clear") trace.deadlineAt = Date.now() + 6000;
     destination = loadPlatformContent([editor, send], "chatgpt.com", { userAgent,
+      clipboardWrite: async text => {
+        clipboard.push(text);
+        if (scenario === "copy denied") throw new Error("denied");
+        if (scenario === "copy pending") return new Promise(() => {});
+      },
       runtimeSendMessage: message => {
+        if (scenario === "route changes before recovery" && writes.length === 1 && message.type === "CHECK_TRANSFER_ACTIVE") {
+          destination.navigate("/c/different");
+        }
+        if (scenario === "existing carry clears" && message.type === "RECORD_PASTE_CHECKPOINT" && message.checkpoint === "inserted") {
+          setTimeout(() => { model = editor.innerText = ""; }, 85);
+        }
         if (message.type === "RECORD_PASTE_CHECKPOINT" && message.checkpoint === "verified") verified.push(message);
         return worker.request(message, { id: "cap-context-test", frameId: 0, tab: destinationTab });
       }
@@ -4688,6 +4704,15 @@ clockTest("hidden rich-editor text cannot confirm a paste or trigger another wri
       if (scenario === "hidden on native insert") hide(text);
       else editor.innerText = text;
       if (scenario === "hidden during stability") setTimeout(() => hide(text), 30);
+      if (scenario === "recovery cleared synchronously" && writes.length === 2) model = editor.innerText = "";
+      if (scenario === "repeated clear" || (writes.length === 1 && (manualCopy || ["one clear", "recovery cleared synchronously", "route changes before recovery", "dismiss then clear", "user edits"].includes(scenario)))) {
+        setTimeout(() => {
+          if (scenario === "dismiss then clear") destinationCopy.overlay.contextGeneratorCopyNoticeOwner?.onUserDismiss?.();
+          if (manualCopy) void destinationCopy["copy-again"].onclick();
+          if (scenario === "user edits") destination.dispatchDocumentEvent("beforeinput", { target: editor, isTrusted: true });
+          model = editor.innerText = scenario === "user edits" ? "My own note" : "";
+        }, 85);
+      }
       destination.dispatchDocumentEvent("input", { target: editor, isTrusted: true });
       // Even a command reporting failure may already have changed editor state.
       return !(scenario === "hidden on native insert" && userAgent.startsWith("Firefox"));
@@ -4698,8 +4723,28 @@ clockTest("hidden rich-editor text cannot confirm a paste or trigger another wri
     source.markCaptureDone(trace, transcript);
     await source.runContextFlow("chatgpt", Promise.resolve(prepared), transcript, trace);
 
-    assert.equal(workerReply.ok, scenario === "visible", scenario);
-    assert.equal(verified.length, scenario === "visible" ? 1 : 0, scenario);
+    const clearTest = ["one clear", "repeated clear", "recovery cleared synchronously"].includes(scenario);
+    if (clearTest || scenario === "dismiss then clear") {
+      assert.equal(writes.length, clearTest ? 2 : 1, scenario + ": actual editor writes");
+      assert.equal(editor.innerText, scenario === "one clear" ? carry : "", scenario);
+      if (clearTest && scenario !== "one clear") {
+        assert.equal(workerReply.code, "paste_unconfirmed");
+        assert.equal(workerReply.diagnostics.error_code, "paste_not_retained");
+        assert.equal(destinationCopy["copy-again"].textContent, "Copy Summary");
+      }
+    }
+    if (manualCopy) {
+      assert.deepEqual(clipboard, [carry], scenario);
+      assert.equal(workerReply.code, "user_cancelled", scenario);
+      assert.equal(editor.innerText, "", scenario);
+      if (scenario === "copy denied") assert.equal(destination.document.getElementById("context-generator-fallback-text")?.value, carry);
+    }
+    if (scenario === "user edits") assert.equal(model, "My own note");
+    if (scenario === "route changes before recovery") assert.equal(workerReply.code, "paste_unconfirmed");
+    if (scenario === "existing carry clears") assert.equal(workerReply.code, "paste_unconfirmed");
+    const success = ["visible", "one clear", "user edits"].includes(scenario);
+    assert.equal(workerReply.ok, success, scenario);
+    assert.equal(verified.length, success ? 1 : 0, scenario);
     if (scenario.startsWith("hidden ") && !draft) {
       assert.equal(workerReply.code, "paste_unconfirmed", scenario);
       assert.equal(workerReply.diagnostics.error_code, "paste_not_retained", scenario);
@@ -4709,7 +4754,7 @@ clockTest("hidden rich-editor text cannot confirm a paste or trigger another wri
       assert.equal(destinationCopy["copy-again"].textContent, "Copy Summary", scenario);
       if (scenario === "hidden on native insert") assert.deepEqual(notifications, [], scenario);
     }
-    if (draft) {
+    if (draft && scenario !== "existing carry clears") {
       assert.equal(workerReply.diagnostics.error_code, "editor_has_draft", scenario);
       assert.equal(model, draft, scenario);
     }
@@ -4719,8 +4764,8 @@ clockTest("hidden rich-editor text cannot confirm a paste or trigger another wri
       assert.equal(ackAt - nativeAt, 550, "A healthy paste still uses only the existing 550-ms retention wait.");
     }
     assert.ok(editor.isConnected && editor.isContentEditable && editor.getBoundingClientRect().width > 0, scenario);
-    assert.deepEqual(writes, draft ? [] : [userAgent.startsWith("Firefox") ? "insertHTML" : "insertText"], scenario);
-    assert.equal(sourceCopy.value, carry, scenario);
+    assert.deepEqual(writes, Array(draft ? 0 : clearTest ? 2 : 1).fill(userAgent.startsWith("Firefox") ? "insertHTML" : "insertText"), scenario);
+    if (!manualCopy) assert.equal(sourceCopy.value, carry, scenario);
     assert.equal(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 1, scenario);
     assert.equal(worker.operations.created.length, 1, scenario);
     assert.equal(send.clicks, 0, scenario);

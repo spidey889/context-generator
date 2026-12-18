@@ -2451,6 +2451,29 @@ async function verifyChatGptLongPaste(session) {
     assert.equal(result.pasteEvents, 0, "Do not trigger ChatGPT's long-paste attachment handler");
     assert.equal(result.sends, 0);
   }
+  // Count trusted native editor writes, not verification polls or the
+  // extension's untrusted change notifications. No provider or real chat.
+  for (const persistent of [false, true]) {
+    const probe = "Synthetic carry for a repeatedly cleared composer.";
+    await session.evaluate(`(() => {
+      const editor = document.getElementById('prompt-textarea');
+      editor.replaceChildren();
+      window.__clearProbeWrites = 0;
+      const onInput = event => {
+        if (!event.isTrusted || !editor.innerText.trim()) return;
+        if (++window.__clearProbeWrites === 1 || ${persistent}) setTimeout(() => editor.replaceChildren(), 85);
+      };
+      editor.addEventListener('input', onInput);
+      window.__endClearProbe = () => editor.removeEventListener('input', onInput);
+    })()`);
+    const result = await session.evaluate(`window.__capSmokePaste(${JSON.stringify(probe)}, Date.now() + 5000)
+      .then(() => "retained", error => error.code)`, contextId);
+    assert.equal(result, persistent ? "paste_unconfirmed" : "retained");
+    assert.equal(await session.evaluate("window.__clearProbeWrites"), 2);
+    assert.equal(await session.evaluate("document.getElementById('prompt-textarea').innerText.trim()"), persistent ? "" : probe);
+    assert.equal(await session.evaluate("window.__longPasteSendClicks"), 0);
+    await session.evaluate("window.__endClearProbe()");
+  }
   // A native editor can restore its state and move focus during insertion.
   // A fallback must never select/replace an unrelated search field.
   await session.evaluate(`(() => {

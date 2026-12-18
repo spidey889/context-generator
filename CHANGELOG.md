@@ -6,6 +6,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Stop rewriting a draft ChatGPT repeatedly clears (#169).** The destination could flash the same carry over and over before copy recovery.
+  Its first stability check re-entered editor discovery after every clear, without limiting the number of actual writes.
+  A verified clear now permits at most one recovery write to the same safe, blank composer. Another clear returns an unconfirmed result and cannot open a fresh tab.
+  Clicking the matching destination Zen Copy Summary stops pending paste efforts before the clipboard call. Merely offering the button leaves automatic paste alone.
+  A synthetic transfer regression checks actual writes, the full manual copy, destination count and zero sends. The installed-browser fixture counts trusted native writes for one-time and persistent clears.
+  The fixture does not establish how often the live ChatGPT editor clears a draft.
+
 - **Stop when a destination leaves the new chat before paste (#177).** A prepared blank tab could start loading an existing chat during activation. Cap Context could confirm a write to the departing page even though the visible editor ended up empty.
   The first reuse check inspected the pending address, but the last tab read before delivery checked for sign-in only.
   The worker now checks for a known change of destination before dispatch and before retrying a missing receiver. It does not open a replacement tab or write to the old page.
