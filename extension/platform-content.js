@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-source-chat-write-owner-v287";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-source-owner-retention-readback-v288";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -4298,7 +4298,10 @@
       if (["transfer_timeout", "conversation_changed", "user_cancelled"].includes(reason)) {
         needsCopy = false;
         pending.guard?.reportRetention("retention_unknown", reason, "unknown");
-      } else if (writeEntered) { cause = "extension"; reason = "insertion_exception"; }
+      } else if (writeEntered && !(error?.code === "paste_unconfirmed" && reason === "paste_not_retained")) {
+        // A write can finish but fail visible readback; that is not an insertion exception.
+        cause = "extension"; reason = "insertion_exception";
+      }
       console.debug("[Context Generator] Delayed paste check failed:", error?.message || error);
     } finally {
       if (pendingPasteRecheck === pending) {

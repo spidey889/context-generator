@@ -4962,6 +4962,60 @@ clockTest("ChatGPT confirms the live composer after replacement and leaves trust
   }
 });
 
+for (const scenario of ["hidden", "remounted-hidden", "native-exception"]) {
+  clockTest(`delayed recovery reports the actual insertion outcome: ${scenario}`, async () => {
+    const carry = "Private synthetic carry.";
+    const rich = () => {
+      const input = new FakeElement({ attrs: { contenteditable: "true", role: "textbox", class: "ProseMirror" } });
+      input.isContentEditable = true;
+      return input;
+    };
+    const first = rich(), send = new FakeElement({ tag: "button", attrs: { "aria-label": "Send" } });
+    const elements = [first, send], reports = [];
+    const hooks = loadPlatformContent(elements, "claude.ai", { visibilityState: "hidden", runtimeSendMessage: async message => {
+      if (message.type === "RECORD_RECOVERY_CHECKPOINT" && message.surface === "retention") reports.push(message);
+      return { ok: true };
+    } });
+    const modal = new FakeElement(), copy = new FakeElement({ tag: "textarea" });
+    hooks.registerElementId("context-generator-fallback-modal", modal);
+    hooks.registerElementId("context-generator-fallback-text", copy);
+    hooks.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+    hooks.document.createRange = () => ({ selectNodeContents() {} });
+    let writes = 0;
+    hooks.document.execCommand = (_command, _ui, text) => {
+      const editor = elements[0];
+      if (++writes === 2 && scenario === "native-exception") throw new Error("Native insertion failed.");
+      editor.textContent = text;
+      editor.innerText = writes === 1 ? text : ""; // DOM retains the carry, but no text is rendered.
+      return true;
+    };
+    first.focus = () => { hooks.document.activeElement = first; };
+    await hooks.pasteIntoPlatform(carry, "claude", "8584ba8c-c3de-40ec-8551-c15272241ed4", Date.now() + 60000);
+    first.innerText = first.textContent = "";
+    if (scenario === "remounted-hidden") {
+      first.isConnected = false;
+      const replacement = elements[0] = rich();
+      replacement.focus = () => { hooks.document.activeElement = replacement; };
+    }
+    hooks.setVisibility("visible");
+    await hooks.delay(1500);
+    assert.equal(writes, 2);
+    assert.equal(send.clicks, 0);
+    assert.equal(modal.style.display, "flex");
+    assert.equal(copy.value, carry);
+    assert.equal(reports.length, 1);
+    const { checkpoint: event, surface, cause, reason } = reports[0];
+    const observation = { event, surface, side: "destination", at_ms: 1500, reason, cause };
+    const expected = scenario === "native-exception" ? ["retention_failed", "insertion_exception", "extension"]
+      : scenario === "remounted-hidden" ? ["retention_failed", "paste_not_retained", "page"]
+      : ["retention_unknown", "paste_not_retained", "unknown"];
+    assert.deepEqual([event, reason, cause], expected);
+    assert.deepEqual(require("../extension/transfer-diagnostics").validateRecoveryEvent(observation), observation);
+    assert.doesNotMatch(JSON.stringify(reports), /Private synthetic carry|Native insertion failed/);
+    hooks.teardownContextGeneratorInstance();
+  });
+}
+
 clockTest("late retention sees an invisible carry and offers copy instead of rewriting it", async () => {
   const carry = "Synthetic carry retained only in a hidden node.";
   const editor = new FakeElement({ attrs: { contenteditable: "true", role: "textbox", class: "ProseMirror" } });

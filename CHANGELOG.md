@@ -93,7 +93,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   Controlled synthetic clipping demonstrates the report only; it does not prove that a live site clipped a draft.
   Follow-up (#207): a quick Send or edit used to skip the private clue. Successful verification now includes the same text-free observation from before that action, without rereading the changed draft or changing the acknowledgement.
 
-- **Keep the destination open on Escape after paste (#174).** Monitoring a verified unsent draft no longer intercepts the destination’s Escape key or cancels its tab. Escape still cancels a pending transfer.
+- **Keep the destination open on Escape after paste (#174).**
+  Pressing Escape after a confirmed paste could close the destination tab and take the unsent draft with it.
+  The draft retention monitor still intercepted Escape and sent a transfer cancellation after verification.
+  The fix lets Escape reach the destination page once a paste is verified, while keeping the draft retention check active.
+  Before verification, Escape still cancels pending paste; the existing copy recovery does not change.
+  Worker and content-script tests reproduced the old closure on Claude, Gemini, Grok, and DeepSeek, with ChatGPT as a control. With the fix, the exact unsent draft remained and the retention check finished.
+  Installed Firefox also kept one exact unsent draft after an Orb handoff on a synthetic Claude page. The Escape event was simulated in the integration tests; no live provider or physical key was tested.
 
 - **Do not replay a timed-out paste authorization (#195).** When the source check stalls while the transfer is still live, preserve Copy Summary without attempting a second tab or write.
 
