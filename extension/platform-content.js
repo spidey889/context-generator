@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-source-owner-retention-readback-v288";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-rich-retry-write-boundary-v289";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -4373,11 +4373,14 @@
     ));
   }
 
-  function canWriteEditor(element, guard) {
-    if (!element.isConnected) return insertionBlocked(guard, "detached");
-    if (!isEditorReady(element)) return insertionBlocked(guard, "not_ready");
-    if (!element.contains(document.activeElement)) return insertionBlocked(guard, "focus_changed");
-    return true;
+  function canWriteEditor(element, guard, writeAttempted = false, requireFocus = true) {
+    const reason = !element.isConnected ? "detached" : !isEditorReady(element) ? "not_ready"
+      : requireFocus && !element.contains(document.activeElement) ? "focus_changed" : null;
+    if (!reason) return true;
+    // A rich editor may accept part of a native/DOM write, then retire on retry
+    // focus. Only a refusal before the first write permits rediscovery and replay.
+    if (writeAttempted) throw createPasteReplyError("PASTE_CONTEXT", reason === "detached" ? "editor_detached" : "paste_not_retained");
+    return insertionBlocked(guard, reason);
   }
 
   function setEditorText(element, text, destination = currentPlatform, guard = null, singleWrite = false) {
@@ -4411,11 +4414,13 @@
       return true;
     }
 
+    let writeAttempted = false;
     // Firefox flattens newlines passed to insertText in contenteditable editors.
     if (isFirefoxBrowser()) {
       selectEditorContents(element);
       const html = formatFirefoxContentEditableHtml(text);
       guard?.check();
+      writeAttempted = true;
       const { applied, emittedInput } = runNativeEditorInsert(element, "insertHTML", html);
       // Synchronous native handlers can retire this node. Do not dispatch a
       // second edit request into a retired editor; verify its successor above.
@@ -4435,17 +4440,12 @@
       return true;
     }
 
-    const canWrite = () => canWriteEditor(element, guard);
+    const canWrite = (requireFocus = true) => canWriteEditor(element, guard, writeAttempted, requireFocus);
     const prepareRetry = () => {
       guard?.check();
-      // The first native/DOM write may have left a partial draft. An inert
-      // change here is not equivalent to a pre-write refusal.
-      if (isInertEditor(element)) throw createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
-      if (!element.isConnected) return insertionBlocked(guard, "detached");
-      if (!isEditorReady(element)) return insertionBlocked(guard, "not_ready");
+      if (!canWrite(false)) return false;
       element.focus();
       guard?.check();
-      if (isInertEditor(element)) throw createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
       if (!canWrite()) return false;
       // Claude can restore its persisted draft on retry focus. Every native or
       // DOM fallback must protect that text and keep selection in this editor.
@@ -4471,6 +4471,7 @@
     let hasText = false;
     let emittedInput = false;
     if (!denseGemini) {
+      writeAttempted = true;
       emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
       observe({ insertion_method: "insert_text" });
       hasText = editorContainsText(element, text, true);
@@ -4488,6 +4489,7 @@
       observe({ insertion_method: "dom_text" });
       guard?.check();
       target = element.querySelector("p") || element;
+      writeAttempted = true;
       target.textContent = text;
       hasText = editorContainsText(element, text, true);
     }
