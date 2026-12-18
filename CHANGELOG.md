@@ -4,6 +4,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-19
+
+- **Prefer ChatGPT’s message box over a separate feedback field (#175).** On a local ChatGPT-style page, a feedback textarea beat the recognized composer and received the entire carry while the destination reported success.
+  Both fields were writable: a form, a prompt-like label and its position made the generic field look like the better editor.
+  When more than one field is eligible for paste, known ChatGPT composer markers now take priority. With no such marker the existing fallback remains available.
+  Destination-handler checks cover an adjacent feedback form, the normal and unmarked composers, and a draft that must not be overwritten or sent.
+  The reproduction uses a controlled page; it does not establish how often this layout appears on the live site.
+
 ## 2026-12-18
 
 - **Offer a source copy during a slow paste (#234).** After 10 seconds in paste handoff, the original chat offers the ready summary without stopping delivery or moving focus.

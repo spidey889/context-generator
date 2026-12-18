@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-picker-viewport-v280";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-chatgpt-composer-preference-v281";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -4044,7 +4044,11 @@
     // primitives as chat composers. Never let a newly mounted overlay replace
     // the page composer; an already verified input remains eligible below.
     const eligible = candidates.filter((element) => !isModalEditorCandidate(element) && (!readyOnly || isEditorReady(element)));
-    const selectedInput = eligible
+    // A separate form can have a larger, lower "Write feedback" textarea.
+    // Prefer the chat's own writable editor before scoring generic fallbacks.
+    const owned = readyOnly && platform.id === "chatgpt" && eligible.length > 1
+      ? eligible.filter(isExplicitChatGptComposer) : [];
+    const selectedInput = (owned.length ? owned : eligible)
       .map((element) => ({ element, score: scoreInputCandidate(element) }))
       .sort((a, b) => b.score - a.score)[0]?.element || null;
 
@@ -4092,6 +4096,12 @@
 
     if (platform.id === currentPlatform.id) retainedPlatformInput = null;
     return null;
+  }
+
+  function isExplicitChatGptComposer(element) {
+    return element.matches("#prompt-textarea, [data-testid='prompt-textarea'], [data-composer-markdown]") ||
+      (element.matches(".ProseMirror") && element.closest("#chatgpt-typing-area, [data-composer-input]")) ||
+      (element.hasAttribute("data-mobile-composer-prompt") && element.closest("form")?.hasAttribute("data-logged-out"));
   }
 
   function isModalEditorCandidate(element) {
