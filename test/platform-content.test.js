@@ -586,7 +586,8 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
   storageGet = null,
   remoteControls = false,
   onStorageListener = null,
-  initialScript = COMPILED_PLATFORM_CONTENT_SCRIPT
+  initialScript = COMPILED_PLATFORM_CONTENT_SCRIPT,
+  beforeReceiver = null
 } = {}) {
   let hooks = null;
   const sessionValues = new Map();
@@ -764,6 +765,8 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
   };
 
   vm.createContext(sandbox);
+  beforeReceiver?.({ document, dispatch: (type, event) =>
+    documentListeners.get(type)?.forEach(listener => listener({ type, ...event })) });
   initialScript.runInContext(sandbox);
   const decorateHooks = () => {
     assert.ok(hooks, "platform-content test hooks were registered");
@@ -4207,6 +4210,90 @@ clockTest("ChatGPT cannot release a paste for reload once a write has begun", as
   assert.equal(reply.ok, true, "Only the original writer may acknowledge this paste");
   assert.equal(writes, 1);
   assert.equal(input.value, "one carry");
+});
+
+clockTest("DeepSeek must not re-offer destination Copy after Dismiss or a Send hidden by reload", async () => {
+  const sourceTab = { id: 9, windowId: 1, url: "https://chatgpt.com/c/synthetic" };
+  for (const action of ["dismiss", "send", "send during replacement startup"]) {
+    const transferId = "transfer-test", deadline = Date.now() + 30000;
+    let current, ownedTab, submitted = null;
+    const worker = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true,
+      sendMessageImpl: (id, message) => {
+        if (!current || id !== ownedTab?.id) return { ok: true };
+        return new Promise(resolve => {
+          const async = current.runtimeMessageListeners[0](message, { id: "cap-context-test" }, resolve);
+          if (!async) resolve({ ok: true });
+        });
+      } });
+    const prepared = await worker.prepare("deepseek", sourceTab, deadline, transferId);
+    assert.equal(prepared.ok, true);
+    ownedTab = worker.operations.created[0].tab;
+    const url = new URL(ownedTab.url);
+    const makeDocument = (elements, origin, replacement = false, beforeReceiver = null) => {
+      const page = loadPlatformContent(elements, url.hostname, { pathname: url.pathname, beforeReceiver, runtimeSendMessage: message =>
+        worker.request(message, { id: "cap-context-test", frameId: 0, tab: ownedTab, url: ownedTab.url }) });
+      installRecoveryDialogDom(page);
+      page.window.performance.timeOrigin = origin;
+      page.window.performance.getEntriesByType = () => [{ type: replacement ? "reload" : "navigate" }];
+      return page;
+    };
+    const textarea = () => new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+    const input = textarea(), writes = [];
+    input.onValueSet = text => writes.push(text);
+    const original = current = makeDocument([input], 1000);
+    const result = await worker.sendTransfer("deepseek", ownedTab.id, false, deadline, sourceTab, transferId);
+    const acknowledgedAt = Date.now();
+    assert.equal(result.ok, true, action);
+    const carry = input.value;
+    assert.ok(carry.length > 0);
+    assert.deepEqual(writes, [carry]);
+    const visibleCopy = page => page.document.getElementById("context-generator-error-overlay")?.getAttribute("aria-hidden") === "false"
+      && page.document.getElementById("context-generator-error-copy-again")?.textContent === "Copy Summary";
+    assert.ok(visibleCopy(original), "the original destination actually offered Copy Summary");
+    await original.delay(1000);
+    if (action === "dismiss") {
+      original.document.getElementById("context-generator-error-dismiss").click({ isTrusted: true });
+      assert.ok(!visibleCopy(original), "trusted Dismiss took effect before reload");
+    } else if (action === "send") {
+      // The site accepts Enter. Its route, transcript and composer need not update synchronously.
+      original.document.addEventListener("keydown", e => { if (e.isTrusted && e.key === "Enter" && e.target === input) submitted = input.value; });
+      original.dispatchDocumentEvent("keydown", { isTrusted: true, key: "Enter", target: input });
+      assert.equal(submitted, carry);
+    }
+    assert.equal(input.value, carry, "the intact editor at unload is not proof it was unsent");
+    original.dispatchReload();
+    original.teardownContextGeneratorInstance();
+    const freshInput = textarea(), replacementElements = [freshInput], replacementWrites = [];
+    const fresh = current = makeDocument(replacementElements, 2000, true, ({ document, dispatch }) => {
+      if (action !== "send during replacement startup") return;
+      // Native restore and Enter precede the extension's document_end receiver.
+      freshInput.value = carry;
+      document.addEventListener("keydown", e => {
+        if (e.isTrusted && e.key === "Enter" && e.target === freshInput) {
+          submitted = freshInput.value;
+          freshInput.value = "";
+        }
+      });
+      dispatch("keydown", { isTrusted: true, key: "Enter", target: freshInput });
+      assert.equal(submitted, carry);
+    });
+    freshInput.onValueSet = text => replacementWrites.push(text);
+    await worker.reloadTab(ownedTab.id);
+    const activationCount = worker.operations.updated.length;
+    // The replacement is fully loaded; the site has not rendered the user's submitted turn yet.
+    assert.equal(fresh.document.readyState, "complete");
+    await fresh.delay(Math.max(0, acknowledgedAt + 5200 - Date.now()));
+    assert.equal(freshInput.value, "");
+    assert.ok(!visibleCopy(fresh), action + ": a blank chat is not permission to restore Copy");
+    if (submitted) replacementElements.push(new FakeElement({ text: submitted, attrs: { "data-role": "user" } }));
+    await fresh.delay(1000);
+    assert.ok(!visibleCopy(fresh), action);
+    assert.deepEqual(replacementWrites, []);
+    assert.equal(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 1);
+    assert.equal(worker.operations.created.length, 1);
+    assert.equal(worker.operations.updated.length, activationCount);
+    fresh.teardownContextGeneratorInstance();
+  }
 });
 
 clockTest("DeepSeek reload before the first editor restores manual copy only in the same blank chat", async () => {
