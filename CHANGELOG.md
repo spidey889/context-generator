@@ -6,6 +6,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-18
 
+- **Don't confirm a paste that retained only hidden editor text (#182).** A visible rich message box could look empty while a hidden child still held the inserted carry.
+  The rendered reading could be an empty string, but falling back to raw DOM text made the extension report delivery.
+  Use the rendered reading for rich-editor verification and the live value for native input fields; the existing draft-protection checks are unchanged.
+  If a possible write retained text only in the hidden DOM, stop the current verification or recheck and keep existing Copy Summary recovery. Never issue a second edit or open another tab for that observation.
+  Synthetic transfer regressions cover immediate hidden insertion, text hidden during the existing stability wait, and a later visibility recheck. Normal visible paste still uses the same timers and source check.
+  Unknown hidden helper content before insertion still takes the conservative draft path. This change does not select a different composer or change what is captured.
+
 - **Restore Copy Summary after a confirmed before-editor DeepSeek reload (#188).** The old DeepSeek page could lose its copy backup while waiting for a message box.
   The original document must confirm it was reloading and revoke a paste that never reached its first editor; a lost reply alone does not establish this.
   The worker offers recovery without the carry, and the new document can claim it only for the same live transfer, exact blank page and existing destination tab.

@@ -165,6 +165,15 @@ class FakeElement {
 
   get value() { return this._value; }
 
+  get textContent() { return this._textContent; }
+
+  set textContent(text) {
+    this._textContent = text;
+    // Direct textContent writes to these plain rich editors render the same text.
+    // Hidden-rendering fixtures can override the reads independently.
+    if (this.isContentEditable) this.innerText = text;
+  }
+
   set value(text) {
     this._value = text;
     if (this.localName === "textarea" || this.localName === "input") {
@@ -3939,6 +3948,143 @@ clockTest("destination status follows verified insertion and cleans up without s
   assert.match(cue.style.cssText, /pointer-events:none/);
   await hooks.delay(3010);
   assert.equal(hooks.document.getElementById("context-generator-destination-status"), null);
+});
+
+
+clockTest("hidden rich-editor text cannot confirm a paste or trigger another write", async () => {
+  const script = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const carry = "Keep the plan and the next steps from this synthetic chat.";
+  const transcript = "Synthetic source conversation. ".repeat(350);
+
+  for (const [scenario, userAgent, draft = ""] of [
+    ["hidden during stability", "Chrome"], ["hidden on native insert", "Chrome"],
+    ["hidden on native insert", "Firefox/146"], ["visible", "Chrome"],
+    ["existing draft", "Chrome", "Keep my existing native draft."],
+    ["hidden helper", "Chrome", "Existing helper content."]
+  ]) {
+    const editor = new FakeElement({ attrs: { id: "prompt-textarea", contenteditable: "true", role: "textbox" } });
+    editor.isContentEditable = true;
+    const hidden = new FakeElement({ attrs: { "data-display": "none" } });
+    editor.appendChild(hidden);
+    const send = new FakeElement({ tag: "button", attrs: { "data-testid": "send-button" } });
+    const writes = [], notifications = [], verified = [];
+    let model = draft, nativeAt = null, ackAt = null, workerReply, destination;
+    editor.innerText = scenario === "hidden helper" ? "" : draft;
+    hidden.textContent = scenario === "hidden helper" ? draft : "";
+    Object.defineProperty(editor, "textContent", { get: () => model, set: text => {
+      writes.push("DOM"); model = text; editor.innerText = text; hidden.textContent = "";
+    } });
+    const hide = text => { editor.innerText = ""; hidden.textContent = text; };
+
+    const sourceTab = { id: 9, url: "https://claude.ai/chat/synthetic", windowId: 1 };
+    const worker = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true, sendMessageImpl: (_tabId, message) => {
+      if (message.type !== "PASTE_CONTEXT") return { ok: true };
+      return new Promise(resolve => destination.runtimeMessageListeners[0](message, { id: "cap-context-test" }, reply => {
+        ackAt = Date.now();
+        resolve(reply);
+      }));
+    } });
+    const source = loadPlatformContent([], "claude.ai", { initialScript: script, pathname: "/chat/synthetic", visibilityState: "hidden",
+      runtimeSendMessage: async message => {
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
+        if (message.type === "TRANSFER_TO_DESTINATION") return workerReply = await worker.request(message, { tab: sourceTab });
+        return { ok: true };
+      }
+    });
+    source.document.querySelector = () => null;
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} };
+    source.registerElementId("context-generator-overlay", overlay);
+    const sourceCopy = new FakeElement({ tag: "textarea" });
+    source.registerElementId("context-generator-fallback-modal", new FakeElement());
+    source.registerElementId("context-generator-fallback-text", sourceCopy);
+
+    const trace = source.beginTransferAttempt("chatgpt", "destination tile");
+    const prepared = await worker.prepare("chatgpt", sourceTab, trace.deadlineAt, trace.id);
+    assert.equal(prepared.ok, true, scenario);
+    const destinationTab = worker.operations.created[0].tab;
+    destination = loadPlatformContent([editor, send], "chatgpt.com", { userAgent,
+      runtimeSendMessage: message => {
+        if (message.type === "RECORD_PASTE_CHECKPOINT" && message.checkpoint === "verified") verified.push(message);
+        return worker.request(message, { id: "cap-context-test", frameId: 0, tab: destinationTab });
+      }
+    });
+    editor.focus = () => { destination.document.activeElement = editor; };
+    editor.dispatchEvent = event => { notifications.push(event.type); return true; };
+    destination.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+    destination.document.createRange = () => ({ selectNodeContents() {} });
+    destination.document.execCommand = (command, _ui, text) => {
+      writes.push(command); nativeAt = Date.now(); model = text;
+      if (scenario === "hidden on native insert") hide(text);
+      else editor.innerText = text;
+      if (scenario === "hidden during stability") setTimeout(() => hide(text), 30);
+      destination.dispatchDocumentEvent("input", { target: editor, isTrusted: true });
+      // Even a command reporting failure may already have changed editor state.
+      return !(scenario === "hidden on native insert" && userAgent.startsWith("Firefox"));
+    };
+    const destinationCopy = registerPasteBackupNotice(destination);
+    installRecoveryDialogDom(destination);
+
+    source.markCaptureDone(trace, transcript);
+    await source.runContextFlow("chatgpt", Promise.resolve(prepared), transcript, trace);
+
+    assert.equal(workerReply.ok, scenario === "visible", scenario);
+    assert.equal(verified.length, scenario === "visible" ? 1 : 0, scenario);
+    if (scenario.startsWith("hidden ") && !draft) {
+      assert.equal(workerReply.code, "paste_unconfirmed", scenario);
+      assert.equal(workerReply.diagnostics.error_code, "paste_not_retained", scenario);
+      assert.equal(hidden.textContent, carry, scenario);
+      assert.equal(editor.innerText.trim(), "", scenario);
+      assert.doesNotMatch(destination.document.getElementById("context-generator-destination-status")?.textContent || "", /Context ready/, scenario);
+      assert.equal(destinationCopy["copy-again"].textContent, "Copy Summary", scenario);
+      if (scenario === "hidden on native insert") assert.deepEqual(notifications, [], scenario);
+    }
+    if (draft) {
+      assert.equal(workerReply.diagnostics.error_code, "editor_has_draft", scenario);
+      assert.equal(model, draft, scenario);
+    }
+    if (scenario === "visible") {
+      assert.equal(editor.innerText, carry);
+      assert.deepEqual(notifications, ["input", "change"]);
+      assert.equal(ackAt - nativeAt, 550, "A healthy paste still uses only the existing 550-ms retention wait.");
+    }
+    assert.ok(editor.isConnected && editor.isContentEditable && editor.getBoundingClientRect().width > 0, scenario);
+    assert.deepEqual(writes, draft ? [] : [userAgent.startsWith("Firefox") ? "insertHTML" : "insertText"], scenario);
+    assert.equal(sourceCopy.value, carry, scenario);
+    assert.equal(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 1, scenario);
+    assert.equal(worker.operations.created.length, 1, scenario);
+    assert.equal(send.clicks, 0, scenario);
+  }
+});
+
+clockTest("late retention sees an invisible carry and offers copy instead of rewriting it", async () => {
+  const carry = "Synthetic carry retained only in a hidden node.";
+  const editor = new FakeElement({ attrs: { contenteditable: "true", role: "textbox", class: "ProseMirror" } });
+  editor.isContentEditable = true;
+  const hooks = loadPlatformContent([editor], "claude.ai", { visibilityState: "hidden" });
+  editor.focus = () => { hooks.document.activeElement = editor; };
+  hooks.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+  hooks.document.createRange = () => ({ selectNodeContents() {} });
+  let writes = 0;
+  hooks.document.execCommand = (_command, _ui, text) => {
+    writes++;
+    editor.innerText = editor.textContent = text;
+    return true;
+  };
+  const modal = new FakeElement();
+  const copyText = new FakeElement({ tag: "textarea" });
+  hooks.registerElementId("context-generator-fallback-modal", modal);
+  hooks.registerElementId("context-generator-fallback-text", copyText);
+  await hooks.pasteIntoPlatform(carry, "claude");
+  // In a real editor a display:none child contributes to textContent, not innerText.
+  editor.appendChild(new FakeElement({ text: carry, attrs: { "data-display": "none" } }));
+  editor.innerText = "";
+  hooks.setVisibility("visible");
+  await hooks.delay(900);
+  assert.equal(writes, 1);
+  assert.equal(modal.style.display, "flex");
+  assert.equal(copyText.value, carry);
 });
 
 clockTest("accepted draft clipping is private, with identical paste and Copy Summary behavior", async () => {
