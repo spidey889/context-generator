@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-picker-resize-quick-send-v285";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-neutral-unsent-draft-v286";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -3955,7 +3955,7 @@
         // recovery/manual copy handle either without replacing nonempty text.
         if (!alreadyPasted && editorHasExistingDraft(input)) {
           observe({ draft_present: true });
-          throw createDiagnosticError(`${destination.name} editor already contains text. Use an empty chat or copy the context manually.`, "editor_has_draft");
+          throw createDiagnosticError(`${destination.name} editor already contains an unsent draft. Use an empty chat or copy the context manually.`, "editor_has_draft");
         }
         let recoveringClear = false;
         try {
@@ -4369,7 +4369,7 @@
       if (editorContainsText(element, text)) return true;
       observe({ draft_present: true });
       insertionBlocked(guard, "draft_present");
-      throw createDiagnosticError(`${destination.name} editor already contains text. Use an empty chat or copy the context manually.`, "editor_has_draft");
+      throw createDiagnosticError(`${destination.name} editor already contains an unsent draft. Use an empty chat or copy the context manually.`, "editor_has_draft");
     }
 
     if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
@@ -4424,7 +4424,7 @@
         if (editorContainsText(element, text)) return false;
         observe({ draft_present: true });
         insertionBlocked(guard, "draft_present");
-        throw createDiagnosticError(`${destination.name} editor already contains text. Use an empty chat or copy the context manually.`, "editor_has_draft");
+        throw createDiagnosticError(`${destination.name} editor already contains an unsent draft. Use an empty chat or copy the context manually.`, "editor_has_draft");
       }
       selectEditorContents(element);
       guard?.check();
@@ -4491,7 +4491,7 @@
         if (editorContainsText(element, text)) return false;
         globalThis.CapTransferDiagnostics?.update(guard?.diagnostics, { draft_present: true });
         insertionBlocked(guard, "draft_present");
-        throw createDiagnosticError("ChatGPT editor already contains text. Use an empty chat or copy the context manually.", "editor_has_draft");
+        throw createDiagnosticError("ChatGPT editor already contains an unsent draft. Use an empty chat or copy the context manually.", "editor_has_draft");
       }
       selectEditorContents(element);
       guard?.check();
@@ -11788,7 +11788,7 @@
         : largeTranscript
         ? "We couldn’t summarize this large chat. Your complete conversation is safe here to copy."
         : draftPresent
-        ? "We noticed your text box has text in it. Here’s your conversation, ready to be copied."
+        ? "This chat has an unsent draft. Here’s your conversation, ready to be copied."
         : handoffCopyMissed
         ? "Copy wasn’t confirmed. Check your destination first. If it’s empty, select Copy Context to try again."
         : pasteUnconfirmed

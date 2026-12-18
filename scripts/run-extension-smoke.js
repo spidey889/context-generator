@@ -1991,7 +1991,7 @@ async function verifyCompactDraftPayload(session, contextId) {
     text: document.getElementById("context-generator-fallback-text").value,
     carry: document.getElementById("context-generator-fallback-modal").contextGeneratorCopyText })`, contextId);
   assert.equal(details.title, "Your draft is safe");
-  assert.equal(details.desc, "We noticed your text box has text in it. Here’s your conversation, ready to be copied.");
+  assert.equal(details.desc, "This chat has an unsent draft. Here’s your conversation, ready to be copied.");
   assert.match(details.text, /Conversation from your previous chat/);
   assert.ok(!details.text.includes("The conversation below was transferred"), "The compact preview starts with the conversation.");
   assert.match(details.carry, /^The conversation below was transferred/);

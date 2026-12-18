@@ -3423,12 +3423,12 @@ clockTest("initial paste never overwrites a nonempty draft on any destination", 
     editor.value = draft;
     const hooks = loadPlatformContent([editor], hostname);
     hooks.registerElementId("context-generator-fallback-modal", new FakeElement());
-    await assert.rejects(hooks.pasteIntoPlatform("CONTEXT CARRY Keep the deployment plan.", destination), /already contains text/);
+    await assert.rejects(hooks.pasteIntoPlatform("CONTEXT CARRY Keep the deployment plan.", destination), /already contains an unsent draft/);
     assert.equal(editor.value, draft, hostname);
     assert.equal(editor.clicks, 0, hostname);
     editor.value = "";
     editor.onClick = () => { editor.value = draft; };
-    await assert.rejects(hooks.pasteIntoPlatform("CONTEXT CARRY Keep the deployment plan.", destination), /already contains text/);
+    await assert.rejects(hooks.pasteIntoPlatform("CONTEXT CARRY Keep the deployment plan.", destination), /already contains an unsent draft/);
     assert.equal(editor.value, draft, `${hostname} kept the draft restored on focus`);
     assert.equal(editor.clicks, 1, hostname);
   }
@@ -3718,7 +3718,7 @@ clockTest("Claude verifies a settled paste and preserves a draft restored on rem
     assert.equal(error.diagnostics.draft_present, true);
     assert.ok(error.diagnostics.editor_remounts >= 1);
     assert.doesNotMatch(JSON.stringify(error.diagnostics), /My saved draft|CONTEXT CARRY/);
-    return /already contains text/.test(error.message);
+    return /already contains an unsent draft/.test(error.message);
   });
   assert.equal(draftEditor.value, "My saved draft");
 });
@@ -5173,7 +5173,7 @@ clockTest("auto-paste protects visible inline images in otherwise empty composer
     ["claude", "claude.ai", "Firefox/162"],
     ["chatgpt", "chatgpt.com", "Chrome"],
   ]) {
-    for (const kind of ["image", "restored-image", "text", "hidden-image", "button-icon", "placeholder"]) {
+    for (const kind of ["image", "restored-image", "text", "blank", "hidden-image", "button-icon", "placeholder"]) {
       const editor = new FakeElement({ attrs: { contenteditable: "true", role: "textbox", class: "ProseMirror" } });
       editor.isContentEditable = true;
       const send = new FakeElement({ tag: "button", attrs: { "aria-label": "Send" } });
@@ -5188,8 +5188,10 @@ clockTest("auto-paste protects visible inline images in otherwise empty composer
       if (kind === "text") editor.textContent = "Do not replace my draft.";
       if (kind === "placeholder") editor.appendChild(new FakeElement({ tag: "br" }));
       const hooks = loadPlatformContent([editor, send], hostname, { userAgent });
-      const modal = new FakeElement();
+      const modal = new FakeElement(), desc = new FakeElement(), preview = new FakeElement({ tag: "textarea" });
       hooks.registerElementId("context-generator-fallback-modal", modal);
+      hooks.registerElementId("context-generator-fallback-desc", desc);
+      hooks.registerElementId("context-generator-fallback-text", preview);
       let commands = 0;
       editor.focus = () => {
         hooks.document.activeElement = editor;
@@ -5207,12 +5209,15 @@ clockTest("auto-paste protects visible inline images in otherwise empty composer
       const pending = hooks.pasteIntoPlatform(carry, destination, "image-draft", Date.now() + 5000);
       if (["image", "restored-image", "text"].includes(kind)) {
         await assert.rejects(pending, error => error.diagnostics?.error_code === "editor_has_draft", label);
+        assert.equal(desc.textContent, "This chat has an unsent draft. Here’s your conversation, ready to be copied.", label);
+        assert.equal(modal.contextGeneratorCopyText, carry, label);
         assert.equal(commands, 0, label);
         assert.equal(editor.textContent, kind === "text" ? "Do not replace my draft." : "", label);
         if (kind !== "text") assert.ok(editor.children.includes(image), label);
         assert.equal(modal.style.display, "flex", label + " uses the existing copy fallback");
       } else {
         await pending;
+        assert.notEqual(modal.style.display, "flex", label);
         assert.equal(commands, 1, label);
         assert.equal(editor.textContent, carry, label);
       }
@@ -5715,7 +5720,7 @@ clockTest("destinations show the draft copy box on the first check without touch
       return true;
     });
     assert.equal(modal.style.display, "flex");
-    assert.equal(desc.textContent, "We noticed your text box has text in it. Here’s your conversation, ready to be copied.");
+    assert.equal(desc.textContent, "This chat has an unsent draft. Here’s your conversation, ready to be copied.");
     assert.equal(text.value, carry);
     assert.equal(editor.value, "My existing draft");
     assert.equal(editor.clicks, 0);
