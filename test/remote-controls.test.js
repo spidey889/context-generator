@@ -7,12 +7,12 @@ const { STORAGE_KEY, INTERVAL_MS, defaults, validate, disabled, create } = contr
 const json = value => new Response(JSON.stringify(value), { headers: { "Content-Type": "application/json" } });
 const stopped = { version: 1, disabled: { transfers: ["gemini"], automaticPaste: ["*"] } };
 
-function harness({ storage = {}, fetchImpl = async () => json(stopped), ...options } = {}) {
+function harness({ storage = {}, fetchImpl = async () => json(stopped), save, ...options } = {}) {
   const calls = [];
   let time = 1000000;
   const chrome = { storage: { local: {
     get: async () => structuredClone(storage),
-    set: async values => Object.assign(storage, structuredClone(values))
+    set: save ? values => save(structuredClone(values), storage) : async values => Object.assign(storage, structuredClone(values))
   } } };
   const client = create({ chrome, endpoint: () => "https://example.invalid/extension-controls.json",
     now: () => time, fetchImpl: (...args) => { calls.push(args); return fetchImpl(...args); }, ...options });
@@ -43,6 +43,68 @@ test("anonymous bounded checks deduplicate across tabs and persist across worker
   assert.equal(options.body, undefined); assert.deepEqual(options.headers, {});
   const restart = harness({ storage: h.storage, fetchImpl: () => assert.fail("fresh durable cache must avoid a request") });
   assert.deepEqual(await restart.client.refresh(), one);
+});
+
+test("stalled cache saves never block a newer pause and write only the latest waiting snapshot", async () => {
+  const writes = [];
+  let next = defaults();
+  const h = harness({ fetchImpl: () => json(next), save: (values, storage) => new Promise((resolve, reject) => {
+    writes.push({ config: values[STORAGE_KEY].config,
+      finish() { Object.assign(storage, values); resolve(); }, reject });
+  }) });
+  const finished = [];
+  // Drain microtasks rather than letting a broken implementation hang the suite
+  // while holding a mocked storage request.
+  async function refreshWithoutFinishingSave(expected) {
+    h.client.refresh().then(value => finished.push(value));
+    await new Promise(setImmediate);
+    assert.deepEqual(finished, [validate(expected)]);
+    finished.length = 0;
+  }
+
+  await refreshWithoutFinishingSave(defaults());
+  assert.equal(writes.length, 1);
+  next = { version: 1, disabled: { automaticPaste: ["deepseek"] } };
+  h.advance();
+  await refreshWithoutFinishingSave(next);
+  assert.equal(disabled(h.client.current(), "automaticPaste", "deepseek"), true);
+  next = stopped;
+  h.advance();
+  await refreshWithoutFinishingSave(next);
+  assert.equal(writes.length, 1, "no second writer may race the older save");
+
+  writes[0].finish();
+  await new Promise(setImmediate);
+  assert.equal(writes.length, 2, "only the last pending snapshot is written");
+  assert.deepEqual(writes[1].config, validate(stopped));
+  assert.deepEqual(h.client.current(), validate(stopped), "the old allow reaching disk never changes the live pause");
+  writes[1].finish();
+  await new Promise(setImmediate);
+  const restart = harness({ storage: h.storage, fetchImpl: () => assert.fail("the latest durable pause should survive restart") });
+  // Match the simulated clock after the two refresh intervals.
+  restart.advance();
+  restart.advance();
+  assert.deepEqual(await restart.client.refresh(), validate(stopped));
+  assert.equal(restart.calls.length, 0);
+});
+
+test("a rejected cache save does not stall refresh or prevent the latest pause from being saved", async () => {
+  const writes = [];
+  let next = defaults();
+  const h = harness({ fetchImpl: () => json(next), save: (values, storage) => new Promise((resolve, reject) => {
+    writes.push({ finish() { Object.assign(storage, values); resolve(); }, reject });
+  }) });
+  await h.client.refresh();
+  next = stopped;
+  h.advance();
+  assert.deepEqual(await h.client.refresh(), validate(stopped));
+  assert.equal(writes.length, 1);
+  writes[0].reject(new Error("storage unavailable"));
+  await new Promise(setImmediate);
+  assert.equal(writes.length, 2);
+  writes[1].finish();
+  await new Promise(setImmediate);
+  assert.deepEqual(h.storage[STORAGE_KEY].config, validate(stopped));
 });
 
 test("HTTP, malformed, oversize and offline responses cannot undo a cached stop; a valid response can", async () => {

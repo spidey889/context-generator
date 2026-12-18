@@ -55,6 +55,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   Keep the existing `input` and `change` notifications, silent fallbacks, ownership checks and Copy Summary.
   The offline regression uses both native command paths across the five adapters and exercises the silent fallback notifications. An installed Firefox fixture reproduces one unsent draft with the fix; the live site that triggered the report is unverified.
 
+- **Do not wait for the local remote-settings cache before a paste (#179).** A synthetic DeepSeek transfer timed out without reaching its editor when a local settings save stalled after an allow was already validated.
+  The worker now acts on the in-memory decision immediately and keeps one ordered cache writer, saving only the most recent waiting snapshot.
+  A newer paste pause is enforced by the existing worker authorization even if the destination page is still waiting for its settings notification.
+  Existing pages ask the worker for the live decision after a cache notification, so an older delayed save cannot lift a pause already received.
+  Regressions hold, fail and release cache writes, check paste expiry and pause, and verify durable restart behavior. The reproduction does not measure how often browser storage stalls in production.
+
 ## 2026-12-17
 
 - **Preserved the TokenHarbor opt-out for 2–3M chats.** Moving these chats to one request had bypassed the runtime opt-out because ordinary requests use the model catalog.

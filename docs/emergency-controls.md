@@ -33,10 +33,10 @@ Validate an edit before deploying with `node --test test/remote-controls.test.js
 
 ## Delivery and failure behavior
 
-- The worker checks on startup, a one-minute alarm, and source selection/worker actions when its shared cache is due. Concurrent tabs share one request. Local storage changes update existing pages without a reload.
+- The worker checks on startup, a one-minute alarm, and source selection/worker actions when its shared cache is due. Concurrent tabs share one request. A local storage change tells existing pages to read the worker's current settings without a reload; a late cache notification cannot override a newer decision.
 - One minute is the normal target, not a delivery guarantee: browser scheduling, sleep and lost connectivity can delay it. Browser and Vercel/CDN caches are bypassed.
 - Fetches have a three-second deadline covering headers and body, reject redirects, and accept at most 8,192 bytes of JSON. The page-to-worker wait is bounded separately. Requests contain no chat text, installation ID, AI account data, tab URL or cookies; the URL is fixed.
-- The last valid settings persist in local extension storage without automatic expiry. Offline, HTTP errors, malformed/oversized data, unknown schema versions/features/sites and invalid list types retain the last valid stop. First use without a valid cache remains enabled during an outage. Clearing extension storage clears that cache.
+- The worker uses validated settings immediately; it does not wait for the local cache write before allowing or stopping a paste. Writes are serialized and save the newest queued snapshot. The last successfully saved settings survive worker restart without automatic expiry. Offline, HTTP errors, malformed/oversized data, unknown schema versions/features/sites and invalid list types retain the last valid stop. First use without a valid cache remains enabled during an outage. Clearing extension storage clears that cache.
 - Only valid settings lift a cached stop. Keep schema `version: 1` and the four packaged switch names. Additional switches require compatibility planning and a client update.
 - The switch cannot undo a completed write or repair a worker that fails before the control module starts. Existing draft protection, cancellation, deadlines and capture size/completeness rules still apply. No automatic Send is added.
 
