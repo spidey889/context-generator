@@ -270,6 +270,8 @@ These timers are nested. The destination checks source ownership before writing,
 
 ### Composer and controls
 
+A visible inline image in the selected rich composer counts as an unsent draft even if there are no words. Check again after focus and before retrying an insertion; use the existing Copy Summary recovery. Hidden placeholders and control icons are not draft content.
+
 A native insertion that emits a trusted input event in its composer and passes readback does not get a second synthetic `beforeinput` with the full carry. Some editors apply that event as a new insertion. Keep the existing `input` and `change` notifications. Textarea setters, direct DOM writes and native writes without that evidence keep their existing notifications.
 
 - [platform-content.js](extension/platform-content.js) mounts the orb against each site's composer. Claude requires its inline toolbar. Other sites have validated placement fallbacks. Recheck site navigation, toolbar remounts, stale extension worlds and reserved space before editing CSS.

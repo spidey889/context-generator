@@ -6,6 +6,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-18
 
+- **Protect unsent inline images from automatic paste (#172).** An editor with no words can still contain an unsent image; the text-only check could replace it with the carry.
+  Check the selected rich editor for a visible inline image before insertion, after focus and during existing recovery paths.
+  Preserve the draft and use the existing Copy Summary fallback, just as for a text draft.
+  Hidden images, button icons and empty editor placeholders do not count as draft content.
+  Synthetic Claude and ChatGPT regressions cover images already present and images restored on focus, and show that normal pastes still land once and stay unsent.
+  This is limited to rendered images inside the composer; it does not claim protection for every provider-specific attachment UI.
+
 - **Confirm the current ChatGPT composer after a remount (#163).** A hidden-but-connected editor could still hold the draft and report success while its visible replacement was empty.
   Check the live composer at existing readback, stability and final-focus boundaries. Do not write into an empty replacement to guess whether the first write worked.
   Accept a carry retained in the replacement without a second edit. An empty or unrelated draft keeps Copy Summary available; it does not open another tab.
