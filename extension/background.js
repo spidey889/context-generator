@@ -876,6 +876,12 @@ function recordPasteCheckpoint(message, sender) {
     "editor_modal_count", "editor_owned_count", "editor_disabled_count", "editor_readonly_count", "editor_not_editable_count", "editor_ready_count"];
   for (const key of keys) if (safe[key] !== undefined) snapshot[key] = safe[key];
   snapshot.last_operation = searching ? "editor_wait" : ["paste_start", "editor_wait", "editor_insert", "editor_insert", "paste_verify", "paste_complete"][index];
+  if (message.checkpoint === "verified") {
+    // Preserve only this validated readback clue if the final reply is lost.
+    // Its original time lets the ordinary final reply dedupe the same event.
+    const clipping = safe.paste_events?.find(entry => entry.event === "paste_verify" && entry.code === "paste_unconfirmed");
+    if (clipping) target.events.push(clipping);
+  }
   target.events.push({ event: snapshot.last_operation,
     at_ms: safe.paste_ms ?? Math.max(0, Date.now() - target.startedAt) });
   snapshot.paste_events = target.events.slice();
@@ -1517,8 +1523,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sender?.tab,
       message.localDirect === true
     )
-      .then((result) => sendResponse({ ok: true, timing: result?.timing || null, marks: result?.marks || [], diagnostics: result?.diagnostics || null,
-        ...(result?.draftTailClipped === true ? { draftTailClipped: true } : {}) }))
+      .then((result) => sendResponse({ ok: true, timing: result?.timing || null, marks: result?.marks || [], diagnostics: result?.diagnostics || null }))
       .catch((error) => {
         const draftPresent = [error?.code, error?.diagnosticCode, error?.diagnostics?.error_code].includes("editor_has_draft");
         if (!["user_cancelled", "destination_has_history"].includes(error.code) && !draftPresent && !isSignInRecovery(error.diagnostics)) {
@@ -2602,17 +2607,15 @@ async function transferToDestinationObserved(
     markBackgroundTrace(trace, "destination already revealed", { tabId: destinationTabId });
   }
   checkTransferOperation(operation);
-  // The readback warning is presentation only; the delivery acknowledgement stays successful.
-  const draftTailClipped = pasteResult.draftTailClipped === true;
-  setBadge(draftTailClipped ? "!" : "OK", draftTailClipped ? "#9a6700" : "#1f8f4d", 2500).catch(() => {});
+  // A badge is optional presentation, not an acknowledgement prerequisite.
+  setBadge("OK", "#1f8f4d", 2500).catch(() => {});
   return {
     timing: {
       totalMs: Math.round(nowMs() - trace.startedAt),
       tabId: destinationTabId,
       paste: pasteResult?.timing || null
     },
-    marks: trace.marks,
-    ...(draftTailClipped ? { draftTailClipped } : {})
+    marks: trace.marks
   };
 }
 
