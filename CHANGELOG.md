@@ -6,6 +6,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-18
 
+- **Confirm the current ChatGPT composer after a remount (#163).** A hidden-but-connected editor could still hold the draft and report success while its visible replacement was empty.
+  Check the live composer at existing readback, stability and final-focus boundaries. Do not write into an empty replacement to guess whether the first write worked.
+  Accept a carry retained in the replacement without a second edit. An empty or unrelated draft keeps Copy Summary available; it does not open another tab.
+  A trusted Send control acting on the visible carry retires that transfer’s destination copy notice and skips the optional source backup box.
+  Cross-layer synthetic tests cover the empty and retained replacements, unrelated drafts, Send by click and Enter, and untrusted or empty controls without changing the normal wait.
+  This reproduces the reported editor state with synthetic chat data, not a claim about the live site.
+
 - **Don't confirm a paste that retained only hidden editor text (#182).** A visible rich message box could look empty while a hidden child still held the inserted carry.
   The rendered reading could be an empty string, but falling back to raw DOM text made the extension report delivery.
   Use the rendered reading for rich-editor verification and the live value for native input fields; the existing draft-protection checks are unchanged.
