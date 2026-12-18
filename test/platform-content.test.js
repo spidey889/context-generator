@@ -35,6 +35,88 @@ test("remote JSON stop is site-scoped, prevents picker reads and can be reversed
   }
 });
 
+// Uses the actual picker tile event, page admission, worker prepare and native-tab
+// boundary. Only the cache and the browser's source-tab lookup have injected delays.
+clockTest("destination picker opens one authorized background tab without waiting on stale page startup", async t => {
+  const { defaults, STORAGE_KEY } = require("../extension/remote-controls");
+  const sourceTab = { id: 8, url: "https://chatgpt.com/c/source", index: 1, windowId: 4 };
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  for (const slow of [false, true]) {
+    const events = {};
+    let gateCount = 0, pageChecks = 0;
+    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig: defaults(), useRealTimers: true,
+      remoteRefresh: async () => { gateCount++; return defaults(); },
+      tabGetImpl: id => {
+        if (id === sourceTab.id && !events.ownership) {
+          events.ownership = Date.now();
+          return sleep(30).then(() => sourceTab);
+        }
+      },
+      createTabImpl: tab => {
+        events.create = Date.now();
+        return tab;
+      }
+    });
+    const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", remoteControls: true,
+      storageGet: async () => { if (slow) await sleep(800); return { [STORAGE_KEY]: { config: defaults() } }; },
+      runtimeSendMessage: async message => {
+        if (message.type === "GET_REMOTE_CONTROLS") { pageChecks++; return { ok: true, config: defaults() }; }
+        if (message.type === "PREPARE_DESTINATION") {
+          events.request = Date.now();
+          return worker.prepare(message.destination, sourceTab, message.deadlineAt, message.transferId);
+        }
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    // Keep synthetic capture pending, rather than introducing provider/Send traffic.
+    hooks.window.__capCaptureChatGptJson = () => new Promise(() => {});
+    hooks.toggleDestinationSheet();
+    const picker = hooks.document.getElementById("context-generator-destination-sheet");
+    const tile = picker.querySelectorAll(".context-generator-destination-tile")[1];
+    assert.ok(tile);
+    assert.ok(pageChecks >= 1, "opening the picker warms only the worker controls");
+    assert.equal(worker.operations.created.length, 0, "opening the picker alone cannot open a tab");
+    events.click = Date.now();
+    tile.click(); tile.click();
+    await sleep(1100);
+    assert.equal(worker.operations.created.length, 1);
+    const { options } = worker.operations.created[0];
+    assert.equal(options.active, false);
+    assert.equal(options.openerTabId, sourceTab.id);
+    assert.ok(gateCount > 0);
+    assert.deepEqual(worker.operations.updated, []);
+    assert.equal(worker.operations.sent.filter(({message}) => message.type === "PASTE_CONTEXT").length, 0);
+    t.diagnostic(`${slow ? "800ms cache" : "warm cache"}: click→prepare ${events.request-events.click}ms; prepare→create ${events.create-events.request}ms`);
+    assert.ok(events.request - events.click < 100, "a valid current worker reply must not wait for the page's startup cache");
+    assert.ok(events.create - events.request >= 30, "the source tab check is mandatory");
+  }
+});
+
+clockTest("an unanswered or malformed picker settings reply must wait for the cached pause", async () => {
+  const { STORAGE_KEY } = require("../extension/remote-controls");
+  for (const reply of [undefined, { ok: true, config: { version: -1 } }]) {
+    let releaseCache, prepares = 0;
+    const cache = new Promise(resolve => { releaseCache = resolve; });
+    const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", remoteControls: true,
+      storageGet: () => cache,
+      runtimeSendMessage: async message => {
+        if (message.type === "GET_REMOTE_CONTROLS") return reply;
+        if (message.type === "PREPARE_DESTINATION") prepares++;
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    hooks.toggleDestinationSheet();
+    hooks.document.getElementById("context-generator-destination-sheet").querySelector(".context-generator-destination-tile").click();
+    await new Promise(setImmediate);
+    assert.equal(prepares, 0, "never treat a missing response as an allow");
+    releaseCache({ [STORAGE_KEY]: { config: { version: 1, disabled: { transfers: ["*"] } } } });
+    await new Promise(setImmediate);
+    assert.equal(prepares, 0, "never prepare a tab when startup recovers a pause");
+  }
+});
+
 test("remote automatic-paste stop preserves both empty composers and drafts, then permits restored delivery", async () => {
   for (const draft of ["", "My existing draft"] ) {
     const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
@@ -400,6 +482,7 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
   userAgent = "Chrome",
   online,
   storageSet = null,
+  storageGet = null,
   remoteControls = false,
   onStorageListener = null,
   initialScript = COMPILED_PLATFORM_CONTENT_SCRIPT
@@ -538,7 +621,7 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
       getURL: (assetPath) => `chrome-extension://test/${assetPath}`
     }
   };
-  if (storageSet || onStorageListener) chrome.storage = { local: { set: storageSet },
+  if (storageSet || storageGet || onStorageListener) chrome.storage = { local: { get: storageGet, set: storageSet },
     ...(onStorageListener ? { onChanged: { addListener: onStorageListener, removeListener() {} } } : {}) };
   const sandbox = {
     ...(remoteControls ? { CapRemoteControls: require("../extension/remote-controls") } : {}),
@@ -5278,11 +5361,12 @@ function installRecoveryDialogDom(hooks) {
     const listeners = new Map();
     let id = "";
     Object.defineProperty(node, "id", { get: () => id, set: value => { id = value; hooks.registerElementId(id, node); } });
+    node.classList = { add: (...names) => { node.className += " " + names.join(" "); }, remove() {} };
     node.style.getPropertyValue = () => "";
     node.style.setProperty = (key, value) => { node.style[key] = value; };
     node.addEventListener = (type, handler) => { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(handler); };
     node.removeEventListener = (type, handler) => listeners.get(type)?.delete(handler);
-    node.click = () => listeners.get("click")?.forEach(handler => handler({ target: node, stopPropagation() {} }));
+    node.click = () => listeners.get("click")?.forEach(handler => handler({ target: node, preventDefault() {}, stopPropagation() {} }));
     node.remove = () => { node.isConnected = false; if (id) hooks.registerElementId(id, null); };
     node.select = () => { node.selected = true; };
     return node;
