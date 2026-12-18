@@ -13,6 +13,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   A synthetic transfer regression checks actual writes, the full manual copy, destination count and zero sends. The installed-browser fixture counts trusted native writes for one-time and persistent clears.
   The fixture does not establish how often the live ChatGPT editor clears a draft.
 
+- **Stop when a destination leaves the new chat before paste (#177).** A prepared blank tab could start loading an existing chat during activation. Cap Context could confirm a write to the departing page even though the visible editor ended up empty.
+  The first reuse check inspected the pending address, but the last tab read before delivery checked for sign-in only.
+  The worker now checks for a known change of destination before dispatch and before retrying a missing receiver. It does not open a replacement tab or write to the old page.
+  A known empty-chat redirect can commit before delivery under the existing deadline. Stable tabs do not gain an extra poll.
+  The original source chat offers the small Zen Copy Summary notice. A source chat switch prevents copying a stale transfer.
+  Controlled worker and content-script tests cover a navigation starting during activation, the normal flow, a landing redirect, and the original source's copy action.
+
 - **Prefer ChatGPT’s message box over a separate feedback field (#175).** On a local ChatGPT-style page, a feedback textarea beat the recognized composer and received the entire carry while the destination reported success.
   Both fields were writable: a form, a prompt-like label and its position made the generic field look like the better editor.
   When more than one field is eligible for paste, known ChatGPT composer markers now take priority. With no such marker the existing fallback remains available.

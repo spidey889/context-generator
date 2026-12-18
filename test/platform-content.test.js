@@ -5738,6 +5738,62 @@ test("paste handoff bounds delivery to sixty seconds without extending an earlie
   }
 });
 
+test("a navigated destination offers one clickable Zen copy only in the original source chat", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const transcript = "Synthetic source. ".repeat(800), carry = "Exactly this summary.\nSecond line.";
+  for (const mode of ["copy", "switch before reply", "switch after offer"]) {
+    const gate = Promise.withResolvers(), observed = Promise.withResolvers(), messages = [], copied = [];
+    const sourceTab = { id: 7, url: "https://claude.ai/chat/source", windowId: 1 };
+    const tab = { id: 41, url: "https://grok.com/", windowId: 1 };
+    const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab: tab,
+      tabUpdateImpl: () => Object.assign(tab, { pendingUrl: "https://grok.com/c/other", status: "loading" })
+    });
+    const source = loadPlatformContent([], "claude.ai", { initialScript, visibilityState: "hidden", pathname: "/chat/source",
+      clipboardWrite: async value => copied.push(value), runtimeSendMessage: async message => {
+        messages.push(message.type);
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
+        if (message.type === "TRANSFER_TO_DESTINATION") {
+          const result = await worker.request(message, { tab: sourceTab });
+          observed.resolve(result); await gate.promise; return result;
+        }
+        return { ok: true };
+      } });
+    installRecoveryDialogDom(source);
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} };
+    source.registerElementId("context-generator-overlay", overlay);
+    source.document.querySelector = () => null;
+    const trace = source.beginTransferAttempt("grok", "destination tile");
+    source.markCaptureDone(trace, transcript);
+    const flow = source.runContextFlow("grok", Promise.resolve({ tabId: 41 }), transcript, trace);
+    const reply = await observed.promise;
+    assert.equal(reply.code, "destination_chat_changed");
+    assert.equal(worker.operations.created.length, 0);
+    assert.equal(worker.operations.sent.some(({message}) => message.type === "PASTE_CONTEXT" || message.type === "SHOW_PASTE_RECOVERY"), false);
+    assert.equal(messages.filter(type => type === "TRANSFER_TO_DESTINATION").length, 1);
+    if (mode === "switch before reply") source.navigate("/chat/other");
+    gate.resolve();
+    await flow;
+    const get = id => source.document.getElementById("context-generator-" + id);
+    assert.equal(get("fallback-modal"), null, "not the large source or destination dialog");
+    if (mode === "switch before reply") {
+      assert.equal(get("error-copy-again"), null, "no carry in a different source chat");
+    } else {
+      const button = get("error-copy-again");
+      assert.equal(trace.copyBoxShown, true);
+      assert.equal(get("error-title").textContent, "Chat changed. Copy summary instead.");
+      assert.equal(button.textContent, "Copy Summary");
+      const click = button.onclick;
+      if (mode === "switch after offer") source.navigate("/chat/other");
+      await click();
+      assert.deepEqual(copied, mode === "copy" ? [carry] : [], mode);
+    }
+    source.resetRunningFlag();
+  }
+});
+
 test("slow paste offers one passive source copy for the original ready handoff only", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
   const drain = () => new Promise(setImmediate);
