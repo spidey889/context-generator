@@ -30,6 +30,23 @@
   function create({ chrome, endpoint, headers = () => ({}), fetchImpl = (...args) => fetch(...args),
     now = Date.now, timeoutMs = 3000 } = {}) {
     let config = defaults(), checkedAt = 0, inflight = null;
+    let saving = false, queuedSave = null;
+    // Storage is a restart cache and a notification channel, not a prerequisite
+    // for using validated settings. One write at a time prevents late saves
+    // from overwriting newer decisions; keep only the latest waiting snapshot.
+    function saveInBackground(state) {
+      queuedSave = state;
+      if (saving) return;
+      saving = true;
+      void (async () => {
+        while (queuedSave) {
+          const next = queuedSave;
+          queuedSave = null;
+          try { await chrome.storage.local.set({ [STORAGE_KEY]: next }); } catch {}
+        }
+        saving = false;
+      })();
+    }
     const ready = Promise.resolve().then(() => chrome.storage.local.get(STORAGE_KEY)).then(stored => {
       const state = stored?.[STORAGE_KEY];
       const saved = validate(state?.config);
@@ -85,7 +102,7 @@
           controller.abort();
           if (reader) void reader.cancel().catch(() => {});
           checkedAt = now();
-          try { await chrome.storage.local.set({ [STORAGE_KEY]: { config, checkedAt } }); } catch {}
+          saveInBackground({ config, checkedAt });
         }
         return config;
       })();

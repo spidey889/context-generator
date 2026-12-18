@@ -304,7 +304,7 @@ async function waitForTransferWork(work, operation) {
   } finally { signal.removeEventListener("abort", onAbort); }
 }
 
-async function checkDestinationTransfer(transferId, sourceTabId) {
+async function checkDestinationTransfer(transferId, sourceTabId, destinationUrl) {
   const operation = transferOperations.get(transferId);
   checkTransferOperation(operation);
   // Destination work can survive a worker restart. Recheck the source rather
@@ -312,9 +312,14 @@ async function checkDestinationTransfer(transferId, sourceTabId) {
   if (!Number.isInteger(sourceTabId) || (operation && operation.sourceTabId !== sourceTabId)) {
     throw createTransferCancelledError();
   }
-  try { await chrome.tabs.get(sourceTabId); }
+  let source;
+  try { source = await chrome.tabs.get(sourceTabId); }
   catch { throw createTransferCancelledError(); }
   checkTransferOperation(operation);
+  // An editor may still be loading when a newer stop arrives. Honor the
+  // live worker decision here even if page notifications are waiting on disk.
+  return !remoteFeatureDisabled("automaticPaste", operation?.sourcePlatform || getPlatformFromUrl(source?.url),
+    operation?.destinationId || getPlatformFromUrl(destinationUrl));
 }
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -1408,8 +1413,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message?.type === "CHECK_TRANSFER_ACTIVE") {
-    checkDestinationTransfer(message.transferId, message.sourceTabId)
-      .then(() => sendResponse({ ok: true }))
+    checkDestinationTransfer(message.transferId, message.sourceTabId, sender?.tab?.url)
+      .then(allowed => sendResponse(allowed ? { ok: true } : { ok: false,
+        error: remoteDisabledError("automaticPaste").message, code: "feature_disabled" }))
       .catch(error => sendResponse({ ok: false, error: error.message, code: "user_cancelled" }));
     return true;
   }
