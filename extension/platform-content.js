@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-private-readback-no-second-edit-v260";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-deepseek-reload-copy-v261";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1007,13 +1007,21 @@
       sendResponse({ ok: Boolean(allowed) });
       return false;
     }
+    if (message?.type === "OFFER_DEEPSEEK_RELOAD_COPY") {
+      if (_sender?.id !== extensionRuntime.id || currentPlatform.id !== "deepseek") {
+        sendResponse({ ok: false });
+        return false;
+      }
+      showDeepSeekReloadCopy(message).then(sendResponse).catch(() => sendResponse({ ok: false }));
+      return true;
+    }
     if (message?.type === "PASTE_CONTEXT") {
       if (cancelledTransferIds.has(message.transferId)) {
         sendResponse({ ok: false, code: "user_cancelled", error: "Transfer cancelled." });
         return false;
       }
-      // A reload destroys the message port. Explicitly revoke the old writer
-      // before releasing a still-empty ChatGPT search to the same tab.
+      // Revoke the old writer synchronously on a confirmed pre-editor reload.
+      // ChatGPT may retry there; DeepSeek may only restore manual copy.
       let reloading = false, released = false;
       const trackReload = event => {
         reloading = event.isTrusted && event.navigationType === "reload" && event.destination.url === window.location.href;
@@ -1023,11 +1031,23 @@
         const guard = activePasteGuards.get(message.transferId);
         if (!guard?.waitingForFirstEditor) return;
         try { guard.check(); } catch { return; }
+        const deepSeek = currentPlatform.id === "deepseek";
+        const timeOrigin = window.performance?.timeOrigin;
+        if (deepSeek && (!Number.isFinite(timeOrigin) || timeOrigin <= 0)) return;
         guard.cancel();
         released = true;
-        sendResponse({ ok: false, code: "chatgpt_reload_before_editor" });
+        if (deepSeek) {
+          // Unloading can close the original paste channel even with a reply.
+          // Send the same positive proof out-of-band, without carrying any text.
+          try {
+            Promise.resolve(extensionRuntime.sendMessage({ type: "RELEASE_DEEPSEEK_PASTE_FOR_RELOAD",
+              transferId: message.transferId, timeOrigin })).catch(() => {});
+          } catch {}
+          sendResponse({ ok: false, code: "deepseek_reload_before_editor", timeOrigin });
+        } else sendResponse({ ok: false, code: "chatgpt_reload_before_editor" });
       };
-      if (message.transferId && message.destination === "chatgpt" && currentPlatform.id === "chatgpt") {
+      if (message.transferId && message.destination === currentPlatform.id
+          && (currentPlatform.id === "chatgpt" || (currentPlatform.id === "deepseek" && message.restoreCopyOnReload === true))) {
         addOwnedEventListener(window.navigation, "navigate", trackReload);
         addOwnedEventListener(window, "pagehide", releaseSearch);
       }
@@ -1105,6 +1125,40 @@
     }
 
     return false;
+  }
+
+  async function showDeepSeekReloadCopy(message) {
+    const { transferId, url, previousTimeOrigin, deadlineAt } = message;
+    const stillOwned = () => instanceActive && Boolean(transferId) && !cancelledTransferIds.has(transferId)
+      && Number.isFinite(deadlineAt) && Date.now() < deadlineAt && window.location.href === url
+      && document.visibilityState !== "prerender"
+      && !isRunning && !activePasteGuards.size && !activeCopyNotice && !destinationWaitingStatus;
+    if (!stillOwned()) return { ok: false, retry: window.location.href === url
+      && window.performance?.timeOrigin <= previousTimeOrigin };
+    const clock = window.performance;
+    if (!Number.isFinite(previousTimeOrigin) || !Number.isFinite(clock?.timeOrigin)) return { ok: false };
+    if (clock.timeOrigin <= previousTimeOrigin || !document.body || document.readyState !== "complete") return { ok: false, retry: true };
+    if (clock.getEntriesByType?.("navigation")?.[0]?.type !== "reload"
+        || !DESTINATION_LANDING_PATHS.deepseek.includes(window.location.pathname.replace(/\/+$/, "") || "/")
+        || getDestinationConversationMessages().length) return { ok: false };
+    const editor = findReadyPlatformInput(currentPlatform);
+    if (!editor) return { ok: false, retry: true };
+    if (getElementText(editor).trim()) return { ok: false };
+
+    const route = createConversationGuard("The destination conversation changed.", location => location.href);
+    try {
+      const reply = await extensionRuntime.sendMessage({ type: "CLAIM_DEEPSEEK_RELOAD_COPY", transferId });
+      route.check();
+      if (!stillOwned() || reply?.ok !== true || typeof reply.text !== "string" || !reply.text.trim()
+          || getDestinationConversationMessages().length) return { ok: false };
+      const ready = findReadyPlatformInput(currentPlatform);
+      if (!ready || getElementText(ready).trim()) return { ok: false };
+      showErrorOverlay("Copy your summary and paste it manually.", { text: reply.text, destinationName: currentPlatform.name,
+        recovery: { transferId, destination: "deepseek" }, pasteBackup: true, pendingCopy: true });
+      return { ok: true };
+    } finally {
+      route.dispose();
+    }
   }
 
   function finishDestinationWaitingStatus(transferId, result = null) {
