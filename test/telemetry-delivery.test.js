@@ -165,6 +165,8 @@ test("an accepted clipping observation reaches only consented diagnostics, not t
     await background.settled();
     assert.deepEqual(background.shared.local[OUTBOX] || [], []);
     if (!granted) {
+      await startOwnedPaste(background);
+      assert.equal((await pasteCheckpoint(background, "verified", { paste_populated: true, paste_events: [marker] })).ok, false);
       assert.deepEqual(posts, []);
       assert.deepEqual(background.shared.local[ACTIVE], {});
       assert.equal(background.shared.local[INSTALL], undefined);
@@ -1118,7 +1120,10 @@ test("accepted paste checkpoints survive blocked storage, terminal races and wor
   await startOwnedPaste(background);
   const release = blockStorage(background, "local", "get");
   const checkpoint = pasteCheckpoint(background, "received", { paste_ms: 0 });
-  const verified = pasteCheckpoint(background, "verified", { paste_ms: 20, paste_populated: true, editor_text_chars: 30 });
+  const marker = { event: "paste_verify", at_ms: 19, code: "paste_unconfirmed" };
+  const unrelatedEvents = Array.from({ length: 30 }, (_, i) => ({ event: "paste_start", at_ms: i }));
+  const verified = pasteCheckpoint(background, "verified", { paste_ms: 20, paste_populated: true, editor_text_chars: 30,
+    paste_events: [...unrelatedEvents, marker, marker] });
   const terminal = background.ack(event(1, { destinationPlatform: "gemini", status: "failed", lastStage: "paste_started", failureReason: "paste_failed",
     diagnostics: { version: 1, error_code: "message_timeout", paste_events: [] } }));
   try {
@@ -1134,7 +1139,9 @@ test("accepted paste checkpoints survive blocked storage, terminal races and wor
   await restarted.retry();
   assert.equal(delivered.at(-1).status, "failed");
   assert.equal(delivered.at(-1).diagnostics.paste_populated, true, "a paste observation must not rewrite the terminal outcome");
-  assert.deepEqual(delivered.at(-1).diagnostics.paste_events.map(entry => entry.event), ["paste_start", "paste_complete"]);
+  assert.deepEqual(delivered.at(-1).diagnostics.paste_events,
+    [{ event: "paste_start", at_ms: 0 }, marker, { event: "paste_complete", at_ms: 20 }],
+    "Only one valid clipping marker may supplement the bounded worker-owned milestones");
 });
 
 test("delivery diagnosis never waits for blocked storage", async () => {

@@ -2028,12 +2028,16 @@
   function recordTransferFailureDiagnostics(trace, error) {
     const contract = globalThis.CapTransferDiagnostics;
     const details = contract?.errorDetails(error, trace?.diagnostics?.last_operation);
-    const deliveryEvents = contract?.validate(error?.diagnostics)?.delivery_events;
-    // Keep the worker's validated delivery log in the terminal report. Error
-    // details are scalar-only, and late worker progress may be discarded.
-    // Don't let a broad wrapper restore a discarded capture/network label.
+    const safe = contract?.validate(error?.diagnostics);
+    const deliveryEvents = safe?.delivery_events;
+    const clipping = error?.code === "paste_unconfirmed"
+      && safe?.paste_events?.find(entry => entry.event === "paste_verify" && entry.code === "paste_unconfirmed");
+    // Keep the worker's validated delivery log and specific readback clue in
+    // the terminal report. Error details are scalar-only, and late worker
+    // progress may be discarded. Do not restore other discarded fields.
     mergeTransferDiagnostics(trace, details ? {
-      version: 1, ...details, ...(deliveryEvents?.length ? { delivery_events: deliveryEvents } : {})
+      version: 1, ...details, ...(deliveryEvents?.length ? { delivery_events: deliveryEvents } : {}),
+      ...(clipping ? { paste_events: [clipping] } : {})
     } : error?.diagnostics);
     const code = isNoConversationError(error) ? "no_conversation"
       : isExtensionContextInvalidated(error) ? "extension_reloaded"

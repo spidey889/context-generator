@@ -3807,28 +3807,31 @@ clockTest("accepted draft clipping is private, with identical paste and Copy Sum
   const words = Array.from({ length: 100 }, (_, index) => `word${index + 1}`);
   const carry = `1. **${words.slice(0, 50).join(" ")}**\n\n2. ${words.slice(50).join(" ")}`;
   const transcript = "Synthetic source conversation. ".repeat(350);
-  for (const [label, draft, clipped] of [
+  for (const [label, draft, clipped, lostReply = false] of [
     ["exact", carry, false],
     ["formatted", words.join(" \u00a0 "), false],
     ["duplicate (out of scope)", `${carry}\n\n${carry}`, false],
     ["last four words missing", carry.replace(/ word97 word98 word99 word100$/, ""), true],
-    ["part of the last word missing", carry.slice(0, -2), true]
+    ["part of the last word missing", carry.slice(0, -2), true],
+    ["clipped with lost final reply", carry.slice(0, -2), true, true]
   ]) {
     const sourceTab = { id: 9, url: "https://chatgpt.com/c/synthetic", windowId: 1 };
     const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
     const send = new FakeElement({ tag: "button", text: "Send", attrs: { "data-testid": "send-button" } });
     const writes = [], clipboard = [], sourceMessages = [], destinationReplies = [];
+    const telemetryAcks = [], verifiedCheckpoints = [];
     editor.onValueSet = text => {
       writes.push(text);
       // Native editor readback in the fixture; do not count this as another extension write.
       editor._value = draft;
     };
     let destination, destinationTab, latestRun, workerReply;
-    const worker = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true, sendMessageImpl: (tabId, message) => {
+    const telemetryStorage = {};
+    const worker = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true, noticeStorage: telemetryStorage, sendMessageImpl: (tabId, message) => {
       if (tabId !== destinationTab?.id || message.type !== "PASTE_CONTEXT") return { ok: true };
       return new Promise(resolve => destination.runtimeMessageListeners[0](message, {}, reply => {
         destinationReplies.push(reply);
-        resolve(reply);
+        resolve(lostReply ? undefined : reply);
       }));
     } });
     const source = loadPlatformContent([], "chatgpt.com", { initialScript, pathname: "/c/synthetic", visibilityState: "hidden",
@@ -3837,6 +3840,11 @@ clockTest("accepted draft clipping is private, with identical paste and Copy Sum
         sourceMessages.push(message);
         if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
         if (message.type === "TRANSFER_TO_DESTINATION") return workerReply = await worker.request(message, { tab: sourceTab });
+        if (message.type === "RECORD_TRANSFER_TELEMETRY") {
+          const ack = worker.request(message, { tab: sourceTab });
+          telemetryAcks.push(ack);
+          return ack;
+        }
         return { ok: true };
       }
     });
@@ -3845,7 +3853,11 @@ clockTest("accepted draft clipping is private, with identical paste and Copy Sum
     assert.equal(prepared.ok, true, label);
     destinationTab = worker.operations.created[0].tab;
     destination = loadPlatformContent([editor, send], "chatgpt.com", {
-      runtimeSendMessage: message => worker.request(message, { id: "cap-context-test", frameId: 0, tab: destinationTab }),
+      runtimeSendMessage: message => {
+        const ack = worker.request(message, { id: "cap-context-test", frameId: 0, tab: destinationTab });
+        if (message.type === "RECORD_PASTE_CHECKPOINT" && message.checkpoint === "verified") verifiedCheckpoints.push(ack);
+        return ack;
+      },
       clipboardWrite: async text => { clipboard.push(text); }
     });
     const notice = registerPasteBackupNotice(destination);
@@ -3855,20 +3867,26 @@ clockTest("accepted draft clipping is private, with identical paste and Copy Sum
     overlay.classList = { remove() {} };
     source.registerElementId("context-generator-overlay", overlay);
     const sourceCopyText = new FakeElement({ tag: "textarea" });
+    const sourceCopyTitle = new FakeElement();
     source.registerElementId("context-generator-fallback-modal", new FakeElement());
     source.registerElementId("context-generator-fallback-text", sourceCopyText);
+    source.registerElementId("context-generator-fallback-title", sourceCopyTitle);
     source.markCaptureDone(trace, transcript);
     await source.runContextFlow("chatgpt", Promise.resolve(prepared), transcript, trace);
+    assert.ok((await Promise.all(telemetryAcks)).every(ack => ack.ok === true), label);
+    assert.deepEqual((await Promise.all(verifiedCheckpoints)).map(ack => ack.ok), [true], label);
 
     assert.deepEqual(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").map(({ tabId }) => tabId),
       [destinationTab.id], label);
     assert.equal(worker.operations.created.length, 1, label);
     assert.deepEqual(destinationReplies.map(reply => reply.ok), [true], label);
-    assert.equal(workerReply.ok, true, label);
+    assert.equal(workerReply.ok, !lostReply, label);
+    assert.equal(workerReply.code, lostReply ? "paste_unconfirmed" : undefined, label);
     assert.deepEqual(writes, [carry], label);
     assert.equal(editor.value, draft, label);
     assert.equal(send.clicks, 0, label);
     assert.equal(sourceCopyText.value, carry, label);
+    assert.equal(sourceCopyTitle.textContent, lostReply ? "Check your destination tab" : "In case the paste didn't work", label);
     assert.equal(notice["copy-again"].textContent, "Copy Summary", label);
     assert.deepEqual(clipboard, [], label);
     await notice["copy-again"].onclick();
@@ -3876,17 +3894,20 @@ clockTest("accepted draft clipping is private, with identical paste and Copy Sum
     assert.equal(editor.value, draft, label);
 
     const terminal = sourceMessages.filter(message => message.type === "RECORD_TRANSFER_TELEMETRY" && message.event.status !== "started");
-    assert.deepEqual(terminal.map(({ event }) => [event.status, event.lastStage, event.failureReason]), [["succeeded", "completed", null]], label);
+    assert.deepEqual(terminal.map(({ event }) => [event.status, event.lastStage, event.failureReason]),
+      [lostReply ? ["failed", "paste_started", "paste_failed"] : ["succeeded", "completed", null]], label);
     const cue = destination.document.getElementById("context-generator-destination-status");
     assert.equal(cue.textContent, "Context ready. Review it, then send when you’re ready.", label);
-    assert.deepEqual(worker.operations.badges.filter(Boolean), ["OK"], label);
-    assert.equal(latestRun.status, "completed", label);
-    assert.equal(latestRun.timeline.at(-1).label, "transfer complete", label);
+    assert.deepEqual(worker.operations.badges.filter(Boolean), [lostReply ? "ERR" : "OK"], label);
+    assert.equal(latestRun.status, lostReply ? "failed" : "completed", label);
+    assert.equal(latestRun.timeline.some(step => step.label === "transfer complete"), !lostReply, label);
     assert.doesNotMatch(JSON.stringify(latestRun), /paste_unconfirmed|paste_incomplete|draft may be incomplete/i, label);
 
-    const marks = diagnostics => Array.from(diagnostics.paste_events).filter(mark => mark.code === "paste_unconfirmed");
-    for (const report of [destinationReplies[0], workerReply, terminal[0].event]) {
-      assert.equal(report.diagnostics.error_code, undefined, label);
+    const stored = telemetryStorage["context-generator-active-transfers-v1"]?.[trace.id]?.event;
+    assert.equal(stored?.status, lostReply ? "failed" : "succeeded", label);
+    const marks = diagnostics => Array.from(diagnostics.paste_events || []).filter(mark => mark.code === "paste_unconfirmed");
+    for (const report of [destinationReplies[0], workerReply, terminal[0].event, stored]) {
+      assert.equal(report.diagnostics.error_code, lostReply && report !== destinationReplies[0] ? "message_reply_missing" : undefined, label);
       const warnings = marks(report.diagnostics);
       assert.equal(warnings.length, clipped ? 1 : 0, label);
       if (clipped) {
