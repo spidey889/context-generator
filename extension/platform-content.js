@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-ordered-controls-cache-v264";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-handoff-copy-feedback-v266";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1946,24 +1946,25 @@
             () => { copyState = "failed"; return false; });
         } else copying = false;
       } catch { copying = false; copyState = "failed"; }
-      const [copied, stopped] = await Promise.all([
-        waitForHandoffAction(copying), waitForHandoffAction(stopDelivery().then(reply => {
-          stopConfirmed = reply?.ok === true; return stopConfirmed;
-        }))
-      ]);
+      // Revoke delivery immediately, preserving the destination tab. Its reply
+      // describes the stop, not whether the clipboard write succeeded.
+      const stopping = waitForHandoffAction(stopDelivery().then(reply => { stopConfirmed = reply?.ok === true; }));
+      const copied = await waitForHandoffAction(copying);
       if (!instanceActive || activeTransferTrace !== trace || trace.completed) return;
       let sourceChanged = false;
       try { trace.sourceGuard?.check(); } catch { sourceChanged = true; }
-      recordRecoveryCheckpoint(recovery, copyState === "pending" ? "copy_unconfirmed" : copied ? "copy_succeeded" : "copy_failed",
-        "handoff_copy", "clipboard", stopConfirmed);
+      const checkpoint = copyState === "pending" ? "copy_unconfirmed" : copied ? "copy_succeeded" : "copy_failed";
+      const report = () => recordRecoveryCheckpoint(recovery, checkpoint, "handoff_copy", "clipboard", stopConfirmed);
+      if (stopConfirmed !== undefined) report();
+      else stopping.then(report);
       cancelSourceTransfer(trace.id, trace);
       if (sourceChanged) return;
-      if (!copied || !stopped) {
-        // A cancellation acknowledgement stops future writes; the carry may
-        // already have landed before the click, even when clipboard copy fails.
-        showFallbackModal(text, getPlatform(trace.destinationId)?.name || "the destination", false, true, false, { recovery });
+      if (!copied) {
+        // The destination may already contain the draft, even if copy failed.
+        showFallbackModal(text, getPlatform(trace.destinationId)?.name || "the destination", false, true, false,
+          { recovery, handoffCopyMissed: true });
       } else {
-        showDestinationPasteStatus()?.(true, "Context copied. Auto-paste stopped. Check the destination before pasting.");
+        showErrorOverlay("Paste it into your new chat if the message box is empty.", { handoffCopied: true });
       }
     };
   }
@@ -10654,7 +10655,7 @@
     const message = userNotice ? String(error) : getUserFacingTransferErrorMessage(error);
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     // Keep recovery until copying succeeds; allow a short read before its exit.
-    const noticeDurationMs = userNotice ? 10000 : copiedContext?.pasteBackup ? null
+    const noticeDurationMs = copiedContext?.handoffCopied ? 3000 : userNotice ? 10000 : copiedContext?.pasteBackup ? null
       : copiedContext?.signInRequired ? (copiedContext.pendingCopy ? null : 2500) : copiedContext ? 16000 : 8000;
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
     const handoff = document.getElementById(OVERLAY_ID);
@@ -10777,7 +10778,7 @@
 
     const title = document.getElementById("context-generator-error-title");
     if (title) {
-      title.textContent = userNotice ? "Cap Context" : copiedContext?.pasteBackup ? "In case paste did not work" : copiedContext?.signInRequired ? (copiedContext.pendingCopy ? `Sign in to ${copiedContext.destinationName}` : "Summary copied to your clipboard") : copiedContext ? "Copied to clipboard" : isChatGptLoggedOutError
+      title.textContent = userNotice ? "Cap Context" : copiedContext?.handoffCopied ? "Copied." : copiedContext?.pasteBackup ? "In case paste did not work" : copiedContext?.signInRequired ? (copiedContext.pendingCopy ? `Sign in to ${copiedContext.destinationName}` : "Summary copied to your clipboard") : copiedContext ? "Copied to clipboard" : isChatGptLoggedOutError
         ? CHATGPT_LOGGED_OUT_ERROR_TITLE
         : isNoConversationError
           ? NO_CONVERSATION_ERROR_TITLE
@@ -10800,8 +10801,9 @@
     errorDiv.contextGeneratorUserNoticeId = userNotice ? copiedContext.noticeId : null;
     errorDiv.contextGeneratorPasteBackup = Boolean(copiedContext?.pasteBackup);
     errorDiv.setAttribute("role", copiedContext ? "status" : "alert");
+    const offerCopy = copiedContext && !userNotice && !copiedContext.handoffCopied;
     let copyAgain = document.getElementById("context-generator-error-copy-again");
-    if (copiedContext && !userNotice && !copyAgain) {
+    if (offerCopy && !copyAgain) {
       const dismiss = document.getElementById("context-generator-error-dismiss");
       const actions = document.createElement("div");
       actions.style.cssText = "position:relative;z-index:1;display:flex;justify-content:flex-end;gap:8px";
@@ -10815,13 +10817,13 @@
       protectOverlayPalette(copyAgain);
     }
     if (copyAgain) {
-      copyAgain.style.display = copiedContext && !userNotice ? "block" : "none";
+      copyAgain.style.display = offerCopy ? "block" : "none";
       copyAgain.textContent = copiedContext?.pendingCopy ? (copiedContext.pasteBackup ? "Copy Summary" : "Copy summary") : "Copy again";
       // Keep the actions steady when the copy label changes to its confirmation.
       copyAgain.style.minWidth = copiedContext?.pasteBackup ? "112px" : "";
       copyAgain.disabled = false;
       if (copyAgain.parentElement) copyAgain.parentElement.style.display = "flex";
-      if (copiedContext && !userNotice) {
+      if (offerCopy) {
         const owner = errorDiv.contextGeneratorCopyNoticeOwner = { transferId: copiedContext.recovery?.transferId };
         activeCopyNotice = errorDiv;
         let checkBackupChat;
@@ -11059,7 +11061,7 @@
   }
 
   function showFallbackModal(text, destinationName, isBackup = false, pasteUnconfirmed = false, draftPresent = false,
-    { destinationCopy = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false } = {}) {
+    { destinationCopy = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false } = {}) {
     // A new destination recovery owns the carry. A pending Copy again from an
     // older notice must not reopen its text over this dialog after rejection.
     const copyNotice = document.getElementById("context-generator-error-overlay");
@@ -11458,6 +11460,8 @@
         ? "We couldn’t summarize this large chat. Your complete conversation is safe here to copy."
         : draftPresent
         ? "We noticed your text box has text in it. Here’s your conversation, ready to be copied."
+        : handoffCopyMissed
+        ? "Copy wasn’t confirmed. Check your destination first. If it’s empty, select Copy Context to try again."
         : pasteUnconfirmed
         ? `The paste into ${destinationName} wasn't confirmed. Check that tab first. If the context is missing, copy it from here.`
         : pasteFailed
