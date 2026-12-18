@@ -3580,6 +3580,25 @@ async function run() {
       })))`);
       assert.deepEqual(state, { open:true, focus:true, position:true }, label);
     };
+    // F11-like growth and return: with enough room, even the rendered box
+    // must be identical. This simulates viewport sizes, not an OS keypress.
+    const stablePickerBox = () => claudePlacementSession.evaluate(`(() => {
+      const { x, y, width, height } = document.getElementById("context-generator-destination-sheet").getBoundingClientRect();
+      return [x, y, width, height];
+    })()`);
+    await assertClaudePickerRetained("Normal window keeps the picker anchored.");
+    await claudePlacementSession.evaluate(`Promise.all(document.getElementById("context-generator-destination-sheet")
+      .getAnimations().map(animation => animation.finished)).then(() => true)`);
+    const normalBox = await stablePickerBox();
+    const [normalWidth, normalHeight] = await claudePlacementSession.evaluate("[innerWidth, innerHeight]");
+    await claudePlacementSession.call("Emulation.setDeviceMetricsOverride", {
+      width:normalWidth + 240, height:normalHeight + 180, deviceScaleFactor:1, mobile:false
+    });
+    await assertClaudePickerRetained("Growing a fitting viewport must not move the picker.");
+    assert.deepEqual(await stablePickerBox(), normalBox, "Fullscreen-sized pane leaves the rendered picker unchanged.");
+    await claudePlacementSession.call("Emulation.clearDeviceMetricsOverride");
+    await assertClaudePickerRetained("Returning to a fitting normal window must not move the picker.");
+    assert.deepEqual(await stablePickerBox(), normalBox, "The normal window keeps its original picker layout.");
     await claudePlacementSession.evaluate(`document.getElementById("model").style.marginRight = "8px"`);
     await assertClaudePickerRetained("A native toolbar reflow must not move Claude's open picker.");
     for (const wrapper of ["editor", "actions", "host"]) {
@@ -3593,9 +3612,21 @@ async function run() {
       assert.equal(await claudePlacementSession.evaluate(`document.getElementById("context-generator-bubble") === window.__claudeAuditBubble
         && getComputedStyle(window.__claudeAuditBubble).position === "static"`), true, "Claude must reuse its inline orb after remount.");
     }
-    await claudePlacementSession.call("Emulation.setDeviceMetricsOverride", { width:390,height:240,deviceScaleFactor:1,mobile:false });
-    await assertClaudePickerRetained("A narrow/short viewport resize must preserve Claude's picker.");
+    // Resize the same open, focused orb picker as a Brave split pane would.
+    // Closing/reopening would conceal the original failure.
+    for (const [width, height] of [[640, 740], [320, 240]]) {
+      await claudePlacementSession.call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor:1, mobile:false });
+      await waitFor(() => claudePlacementSession.evaluate(`(() => {
+        const sheet = document.getElementById("context-generator-destination-sheet");
+        const r = sheet.getBoundingClientRect();
+        return sheet.getAttribute("aria-hidden") === "false"
+          && sheet.querySelectorAll(".context-generator-destination-tile").length === 5
+          && document.activeElement === window.__claudePickerFocus
+          && r.left >= 9 && r.top >= 9 && r.right <= innerWidth - 9 && r.bottom <= innerHeight - 9;
+      })()`), `Claude's focused picker inside its ${width} × ${height} pane`);
+    }
     await claudePlacementSession.call("Emulation.clearDeviceMetricsOverride");
+    await assertClaudePickerRetained("Widening the pane restores the opening position without refocusing.");
     await claudePlacementSession.evaluate(`(() => {
       window.__claudeComposerGap = document.getElementById("claude-composer");
       window.__claudeComposerGapMarker = document.createComment("temporary composer replacement");
@@ -3629,7 +3660,7 @@ async function run() {
     })()`);
     await waitFor(() => claudePlacementSession.evaluate(`getComputedStyle(document.getElementById("context-generator-bubble")).position === "static"
       && getComputedStyle(document.getElementById("send")).visibility === "hidden"`), "Claude compact empty Voice mode");
-    process.stdout.write("✓ Claude picker stays at its opening position through reflow, remounts, resize and composer gaps with focus intact; explicit dismissals pass.\n");
+    process.stdout.write("✓ Claude picker stays anchored through reflow, remounts and composer gaps, and fits resized panes with focus intact; explicit dismissals pass.\n");
 
     for (const platform of ["chatgpt", "claude"]) {
       const fixtureUrl = `${origin}/free-placement?${SMOKE_PLATFORM_QUERY}=${platform}`;

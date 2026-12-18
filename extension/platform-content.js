@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-deepseek-copy-and-source-takeover-v279";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-picker-viewport-v280";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -8495,7 +8495,11 @@
 
     addOwnedEventListener(sheet, "click", (event) => event.stopPropagation());
     addOwnedEventListener(window, "scroll", updateDestinationBackdropCutout, { capture: true, passive: true });
-    addOwnedEventListener(window, "resize", updateDestinationBackdropCutout);
+    addOwnedEventListener(window, "resize", () => {
+      if (sheet.contextGeneratorOpeningPosition && !isRunning && sheet.dataset.contextGeneratorPhase !== "choosing")
+        positionDestinationSheet(sheet);
+      updateDestinationBackdropCutout();
+    });
     document.body.appendChild(sheet);
     addOwnedEventListener(document, "click", () => {
       if (!isDestinationSheetOpen()) return;
@@ -8601,9 +8605,9 @@
     sheet.style.transform = "translate3d(0,3px,0)";
     sheet.style.display = "block";
     destinationSheetPathname = window.location.pathname;
-    delete sheet.dataset.contextGeneratorPositionLocked;
+    delete sheet.contextGeneratorOpeningPosition;
     resetDestinationTiles(sheet);
-    positionDestinationSheet();
+    positionDestinationSheet(sheet);
     const bubble = document.getElementById(BUBBLE_ID);
     if (bubble) {
       bubble.setAttribute("aria-expanded", "true");
@@ -8667,7 +8671,7 @@
       }
       sheet.style.opacity = "0";
       sheet.style.transform = DESTINATION_SHEET_CLOSED_TRANSFORM;
-      delete sheet.dataset.contextGeneratorPositionLocked;
+      delete sheet.contextGeneratorOpeningPosition;
       if (shouldAnimate && sheet.style.display === "block") {
         destinationSheetHideTimer = setTimeout(() => {
           sheet.style.display = "none";
@@ -8856,33 +8860,28 @@
     for (const backdrop of getOrbBackdrops()) backdrop.style.clipPath = "";
   }
 
-  function positionDestinationSheet() {
-    const sheet = document.getElementById(DESTINATION_SHEET_ID);
-    const bubble = document.getElementById(BUBBLE_ID);
-    if (!sheet || sheet.style.display === "none") return;
-    if (sheet.dataset.contextGeneratorPositionLocked === "true") return;
-
+  function positionDestinationSheet(sheet) {
     const margin = 10;
-    const orbRect = bubble?.getBoundingClientRect();
-    // The toolbar remains usable while the native composer/orb is absent.
-    const bubbleRect = orbRect?.width > 0 && orbRect?.height > 0 ? orbRect
-      : { right: window.innerWidth - margin, top: window.innerHeight, bottom: window.innerHeight };
-    const sheetWidth = Math.min(DESTINATION_SHEET_WIDTH, window.innerWidth - margin * 2);
-    const sheetHeight = Math.min(sheet.offsetHeight || 330, Math.max(0, window.innerHeight - margin * 2));
-    const left = Math.max(
-      margin,
-      Math.min(
-        bubbleRect.right - sheetWidth,
-        window.innerWidth - sheetWidth - margin
-      )
-    );
-    const preferredTop = bubbleRect.top - sheetHeight - margin;
-    const top = preferredTop >= margin ? preferredTop : bubbleRect.bottom + margin;
+    const width = Math.min(DESTINATION_SHEET_WIDTH, window.innerWidth - 2 * margin);
+    const height = Math.min(sheet.offsetHeight || 330, Math.max(0, window.innerHeight - 2 * margin));
+    const clamp = (position, available) => Math.round(Math.max(margin, Math.min(position, available - margin)));
 
-    sheet.style.left = `${Math.round(left)}px`;
-    sheet.style.top = `${Math.round(Math.max(margin, Math.min(top, window.innerHeight - sheetHeight - margin)))}px`;
-    sheet.style.transformOrigin = preferredTop >= margin ? "bottom right" : "top right";
-    sheet.dataset.contextGeneratorPositionLocked = "true";
+    // Sample the anchor once: shrinking the pane can move the picker, but
+    // composer reflow and remounts must not drag it away from where it opened.
+    if (!sheet.contextGeneratorOpeningPosition) {
+      const orbRect = document.getElementById(BUBBLE_ID)?.getBoundingClientRect();
+      const rect = orbRect?.width > 0 && orbRect?.height > 0 ? orbRect
+        : { right: window.innerWidth - margin, top: window.innerHeight, bottom: window.innerHeight };
+      const above = rect.top - height - margin;
+      sheet.contextGeneratorOpeningPosition = {
+        left: clamp(rect.right - width, window.innerWidth - width),
+        top: clamp(above >= margin ? above : rect.bottom + margin, window.innerHeight - height)
+      };
+      sheet.style.transformOrigin = above >= margin ? "bottom right" : "top right";
+    }
+    const { left, top } = sheet.contextGeneratorOpeningPosition;
+    sheet.style.left = `${clamp(left, window.innerWidth - width)}px`;
+    sheet.style.top = `${clamp(top, window.innerHeight - height)}px`;
   }
 
   function resetDestinationTiles(sheet) {
