@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-inline-picker-resize-v284";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-picker-resize-quick-send-v285";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -3801,6 +3801,9 @@
           hideErrorOverlay(activeCopyNotice, { immediate: true });
         }
       }
+      // The site can clear its composer as soon as this event returns. Freeze
+      // only the existing readback's yes/no clue, not the text or a new DOM read.
+      if (guard.diagnostics && !guard.verifiedInput) guard.clippedAtUserAction = acceptedReadbackIsClipped(text);
       userHandled = true;
       guard.reportRetention("retention_user_handled", null, "user");
       if (pendingPasteRecheck?.guard === guard) cancelPendingPasteRecheck();
@@ -3909,6 +3912,12 @@
       observe({ composer_wait_ms: composerWaitMs, page_load_ms: pageLoadMs, user_handled: Boolean(guard?.userHandled) });
       // User actions are recognised only after this carry was seen in the editor.
       if (guard?.userHandled) observe({ paste_populated: true });
+      // Every successful exit publishes the same observation before the checkpoint.
+      try {
+        if (diagnostics && (guard?.userHandled ? guard.clippedAtUserAction : acceptedReadbackIsClipped(text))) {
+          globalThis.CapTransferDiagnostics?.event(diagnostics, "paste_verify", Date.now() - startedAt, "paste_events", "paste_unconfirmed");
+        }
+      } catch { /* Optional reporting must not invalidate an acknowledgement. */ }
       guard?.reportCheckpoint?.("verified");
       return { composerWaitMs, pageLoadMs, ...(guard?.userSent ? { userSent: true } : {}) };
     };
@@ -4038,7 +4047,6 @@
               throw createDiagnosticError(`${destination.name} editor changed while focusing the pasted context.`, "paste_focus_changed");
             }
             guard.verifiedInput = current;
-            noteAcceptedReadbackClipping(text, diagnostics, Date.now() - startedAt);
             return getTiming();
           } else {
             lastError = createDiagnosticError(`Paste operation failed to populate the ${destination.name} editor.`, "paste_not_populated");
@@ -4670,17 +4678,13 @@
     return remember(false);
   }
 
-  function noteAcceptedReadbackClipping(text, diagnostics, elapsedMs) {
-    // Use the last accepted readback without scanning the editor again. This is
-    // a private verification clue, not a failed acknowledgement or a retry.
+  function acceptedReadbackIsClipped(text) {
     const readback = editorVerificationCache;
-    if (!diagnostics || readback?.text !== text || !readback.result || readback.actualText === text) return;
+    if (readback?.text !== text || !readback.result || readback.actualText === text) return false;
     try {
       const actual = normalizeVerificationText(readback.actualText);
-      if (actual.length > 0 && actual.length < readback.normalized.length && readback.normalized.startsWith(actual)) {
-        globalThis.CapTransferDiagnostics?.event(diagnostics, "paste_verify", elapsedMs, "paste_events", "paste_unconfirmed");
-      }
-    } catch { /* Optional reporting must not invalidate an acknowledgement. */ }
+      return actual.length > 0 && actual.length < readback.normalized.length && readback.normalized.startsWith(actual);
+    } catch { return false; } // Optional diagnostics never change paste or user actions.
   }
 
   function normalizeVerificationText(text) {

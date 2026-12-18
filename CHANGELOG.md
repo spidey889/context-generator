@@ -88,6 +88,7 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   The acceptance check, writes, retries, retention and Copy Summary are unchanged; this does not address duplicate text.
   Regressions compare clipped, exact and formatting-only readbacks, preserve the full copy backup and exercise the opt-out and both relay validators.
   Controlled synthetic clipping demonstrates the report only; it does not prove that a live site clipped a draft.
+  Follow-up (#207): a quick Send or edit used to skip the private clue. Successful verification now includes the same text-free observation from before that action, without rereading the changed draft or changing the acknowledgement.
 
 - **Keep the destination open on Escape after paste (#174).** Monitoring a verified unsent draft no longer intercepts the destination’s Escape key or cancels its tab. Escape still cancels a pending transfer.
 
