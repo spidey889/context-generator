@@ -782,10 +782,13 @@
       const summaryTimingDetail = cacheHit
         ? `Cache hit; original ${formatBackendLabel(summary)}: ${formatDuration(summary.originalSummaryMs)}`
         : `${formatBackendLabel(summary)}: ${formatDuration(summary.providerMs)}`;
-      const status = stats.status === "completed" ? "Completed"
-        : stats.status === "copy_ready" ? "Copy box shown"
-        : stats.status === "paste_incomplete" ? "Draft may be incomplete"
-        : "Failed";
+      // #202 stored its user-facing warning on otherwise completed receipts.
+      // Display those old receipts like new ones without rewriting their data.
+      const legacyPasteWarning = stats.status === "paste_incomplete";
+      const status = stats.status === "completed" || legacyPasteWarning ? "Completed"
+        : stats.status === "copy_ready" ? "Copy box shown" : "Failed";
+      const timeline = (stats.timeline || []).map(step =>
+        legacyPasteWarning && step.label === "draft may be incomplete" ? { ...step, label: "transfer complete" } : step);
 
       app.innerHTML = `
         <section class="hero">
@@ -849,7 +852,7 @@
             <span>${escapeHtml(formatNumber(stats.timeline?.length || 0))} marks</span>
           </div>
           <div class="timeline-list">
-            ${(stats.timeline || []).map(timelineStep).join("")}
+            ${timeline.map(timelineStep).join("")}
           </div>
         </section>
       `;

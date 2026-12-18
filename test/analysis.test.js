@@ -30,8 +30,10 @@ test("analysis shows the latest metadata and a visible notice when raw text exce
   assert.equal(elements.get('rawScrapedText').textContent, "Exact <captured> text");
   context.renderStats({ ...receipt, rawScrapedTextOmitted: undefined });
   assert.doesNotMatch(context.app.innerHTML, /Chat text too large/);
-  context.renderStats({ ...receipt, status: "paste_incomplete" });
-  assert.match(context.app.innerHTML, /<span>Status<\/span><strong>Draft may be incomplete<\/strong>/);
+  context.renderStats({ ...receipt, status: "paste_incomplete", timeline: [{ label: "draft may be incomplete", totalMs: 50 }] });
+  assert.match(context.app.innerHTML, /<span>Status<\/span><strong>Completed<\/strong>/);
+  assert.match(context.app.innerHTML, /<strong>transfer complete<\/strong>/);
+  assert.doesNotMatch(context.app.innerHTML, /draft may be incomplete/i);
 });
 
 test("analysis receipt shows the served model and does not report it as failed", () => {

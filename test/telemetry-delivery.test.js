@@ -149,6 +149,41 @@ test("Firefox: declined diagnostics discard old queues and do not record new att
   assert.equal(background.evaluate("preparedSummaryTelemetry.size"), 0);
 });
 
+test("an accepted clipping observation reaches only consented diagnostics, not the failure outcome", async () => {
+  const { validateTelemetryPayload } = require("../api/telemetry-validation");
+  const edge = await import("../supabase/functions/transfer-telemetry/validation.mjs");
+  const marker = { event: "paste_verify", at_ms: 550, code: "paste_unconfirmed" };
+  const completed = event(1, { status: "succeeded", lastStage: "completed", diagnostics: {
+    version: 1, paste_populated: true, paste_events: [marker, { event: "paste_complete", at_ms: 551 }]
+  } });
+  for (const granted of [true, false]) {
+    const posts = [];
+    const background = worker((_url, options) => { posts.push(JSON.parse(options.body)); return success(); },
+      profile(), NOW, "1.4.36", { granted });
+    await background.settled();
+    assert.equal((await background.ack(completed)).ok, granted);
+    await background.settled();
+    assert.deepEqual(background.shared.local[OUTBOX] || [], []);
+    if (!granted) {
+      await startOwnedPaste(background);
+      assert.equal((await pasteCheckpoint(background, "verified", { paste_populated: true, paste_events: [marker] })).ok, false);
+      assert.deepEqual(posts, []);
+      assert.deepEqual(background.shared.local[ACTIVE], {});
+      assert.equal(background.shared.local[INSTALL], undefined);
+      continue;
+    }
+    assert.equal(posts.length, 1);
+    for (const validate of [validateTelemetryPayload, edge.validateTelemetryPayload]) {
+      const allowed = validate(posts[0]);
+      assert.deepEqual(allowed.diagnostics.paste_events[0], marker);
+      assert.equal(allowed.diagnostics.error_code, undefined);
+      assert.equal(allowed.status, "succeeded");
+      assert.equal(allowed.last_stage, "completed");
+      assert.equal(allowed.failure_reason, null);
+    }
+  }
+});
+
 test("Firefox: consent revocation aborts delivery and drops retries without breaking the worker", async () => {
   const consent = { granted: true };
   let requestSignal;
@@ -1085,7 +1120,10 @@ test("accepted paste checkpoints survive blocked storage, terminal races and wor
   await startOwnedPaste(background);
   const release = blockStorage(background, "local", "get");
   const checkpoint = pasteCheckpoint(background, "received", { paste_ms: 0 });
-  const verified = pasteCheckpoint(background, "verified", { paste_ms: 20, paste_populated: true, editor_text_chars: 30 });
+  const marker = { event: "paste_verify", at_ms: 19, code: "paste_unconfirmed" };
+  const unrelatedEvents = Array.from({ length: 30 }, (_, i) => ({ event: "paste_start", at_ms: i }));
+  const verified = pasteCheckpoint(background, "verified", { paste_ms: 20, paste_populated: true, editor_text_chars: 30,
+    paste_events: [...unrelatedEvents, marker, marker] });
   const terminal = background.ack(event(1, { destinationPlatform: "gemini", status: "failed", lastStage: "paste_started", failureReason: "paste_failed",
     diagnostics: { version: 1, error_code: "message_timeout", paste_events: [] } }));
   try {
@@ -1101,7 +1139,9 @@ test("accepted paste checkpoints survive blocked storage, terminal races and wor
   await restarted.retry();
   assert.equal(delivered.at(-1).status, "failed");
   assert.equal(delivered.at(-1).diagnostics.paste_populated, true, "a paste observation must not rewrite the terminal outcome");
-  assert.deepEqual(delivered.at(-1).diagnostics.paste_events.map(entry => entry.event), ["paste_start", "paste_complete"]);
+  assert.deepEqual(delivered.at(-1).diagnostics.paste_events,
+    [{ event: "paste_start", at_ms: 0 }, marker, { event: "paste_complete", at_ms: 20 }],
+    "Only one valid clipping marker may supplement the bounded worker-owned milestones");
 });
 
 test("delivery diagnosis never waits for blocked storage", async () => {
