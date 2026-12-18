@@ -98,7 +98,7 @@ async function run() {
     source = await CdpSession.connect(target.webSocketDebuggerUrl); await source.call("Runtime.enable");
     const context = await waitFor(() => source.getExtensionContextId(), "installed source extension");
     await waitFor(() => source.evaluate("typeof window.__handoffStart === 'function'", context), "handoff test probe");
-    for (const scenario of ["copy", "clipboard-failure", "clipboard-failure-after-insert", "stop-unconfirmed", "timeout", "success"]) {
+    for (const scenario of ["copy", "clipboard-failure", "clipboard-failure-after-insert", "stop-unconfirmed", "timeout", "success", "slow-paste"]) {
       await source.call("Page.bringToFront");
       await source.evaluate("document.getElementById('context-generator-fallback-dismiss')?.click()");
       const before = destinations;
@@ -118,6 +118,13 @@ async function run() {
       if (scenario === "clipboard-failure-after-insert") {
         await destination.evaluate("document.getElementById('prompt-textarea').disabled=false");
         await waitFor(() => destination.evaluate("document.getElementById('prompt-textarea').value").then(value => value === expected), "paste before the manual-copy click");
+      }
+      if (scenario === "slow-paste") {
+        await waitFor(() => source.evaluate("document.getElementById('context-generator-fallback-text')?.value", context)
+          .then(value => value === expected), "passive source backup while destination is disabled", 20000);
+        assert.equal(await destination.evaluate("document.visibilityState"), "visible", "Offering a backup does not activate the source.");
+        assert.equal(await destination.evaluate("document.getElementById('prompt-textarea').value"), "");
+        assert.equal(await source.evaluate("window.__handoffTrace.completed", context), false);
       }
       await source.call("Page.bringToFront");
       if (scenario === "copy") {
@@ -184,6 +191,14 @@ async function run() {
         await waitFor(() => source.evaluate("window.__handoffTrace.expired", context), "bounded paste timeout");
         assert.equal(await source.evaluate("document.getElementById('context-generator-fallback-text').value"), expected);
         assert.match(await source.evaluate("document.getElementById('context-generator-fallback-modal').textContent"), /check.*destination/i);
+      } else if (scenario === "slow-paste") {
+        await source.evaluate("document.getElementById('context-generator-fallback-copy').click()");
+        await waitFor(() => source.evaluate("!document.getElementById('context-generator-fallback-modal')"), "source copy closed while paste continues");
+        assert.deepEqual(await source.evaluate("window.__handoffCopied", context), [expected]);
+        await destination.evaluate("document.getElementById('prompt-textarea').disabled=false");
+        await source.evaluate("window.__handoffWork", context);
+        assert.equal(await destination.evaluate("document.getElementById('prompt-textarea').value"), expected, "The same destination finishes after source copy.");
+        assert.equal(await source.evaluate("!document.getElementById('context-generator-fallback-modal')"), true, "Late success does not reopen the source box.");
       } else {
         await destination.evaluate("document.getElementById('prompt-textarea').disabled=false");
         await source.evaluate("window.__handoffWork", context);
@@ -197,7 +212,7 @@ async function run() {
         assert.equal(await destination.evaluate("document.getElementById('prompt-textarea').value"), expected, "Copy leaves the destination draft intact.");
       }
       assert.equal(await source.evaluate("document.getElementById('context-generator-handoff-copy').style.display"), "none");
-      if (scenario !== "success") {
+      if (!["success", "slow-paste"].includes(scenario)) {
         await destination.evaluate("document.getElementById('prompt-textarea').disabled=false; document.getElementById('prompt-textarea').value='User takes over manually';");
         await new Promise(resolve => setTimeout(resolve, 1200));
         assert.equal(await destination.evaluate("document.getElementById('prompt-textarea').value"), "User takes over manually", "No delayed insert or recovery can overwrite manual input.");

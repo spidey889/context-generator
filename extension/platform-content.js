@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-incoming-picker-warmup-v276b";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-pending-source-copy-v277";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -110,6 +110,7 @@
   // Default JSON transfer budget; also reserved after the DOM capture allowance.
   const RUNNING_AUTO_RESET_MS = 360000;
   const PASTE_HANDOFF_TIMEOUT_MS = 60000;
+  const PASTE_SOURCE_COPY_DELAY_MS = 10000;
   const DOM_CAPTURE_MIN_ALLOWANCE_MS = 20 * 60 * 1000;
   const DOM_CAPTURE_MAX_ALLOWANCE_MS = 2 * 60 * 60 * 1000;
   // Keep aligned with background.js: delivery is restricted to new-chat routes.
@@ -1432,14 +1433,17 @@
         deadlineAt: transferTrace.deadlineAt,
         deferFinalActivation: !requiresFocusedPaste
       });
+      stopPendingSourceCopy(transferTrace);
+      if (pasteResponse.userSent === true) dismissPendingSourceCopy(transferTrace);
       mergeTransferDiagnostics(transferTrace, pasteResponse?.diagnostics);
       checkTransferDeadline(transferTrace);
       clearHandoffCopyAction();
       markTransferTrace(transferTrace, "paste done", pasteResponse?.timing || null);
       // Inactive delivery needs recovery before final activation can fail.
       // Already-focused local delivery can save its receipt before building UI.
-      if (!localDirect && pasteResponse.userSent !== true) showFallbackModal(summary, getPlatform(destinationId)?.name || "the destination", true, false, false,
-        { recovery: { transferId: transferTrace.id, destination: destinationId } });
+      if (!localDirect && pasteResponse.userSent !== true) showSourcePasteFallback(transferTrace, () =>
+        showFallbackModal(summary, getPlatform(destinationId)?.name || "the destination", true, false, false,
+          { recovery: { transferId: transferTrace.id, destination: destinationId } }));
       if (!requiresFocusedPaste) {
         await completeHandoffForDestinationReveal(transferTrace, true);
         checkTransferDeadline(transferTrace);
@@ -1459,8 +1463,9 @@
       markTransferTrace(transferTrace, "transfer complete");
       finishTransferTrace(transferTrace);
       resetRunningFlag();
-      if (localDirect && pasteResponse.userSent !== true) showFallbackModal(summary, getPlatform(destinationId)?.name || "the destination", true, false, false,
-        { recovery: { transferId: transferTrace.id, destination: destinationId } });
+      if (localDirect && pasteResponse.userSent !== true) showSourcePasteFallback(transferTrace, () =>
+        showFallbackModal(summary, getPlatform(destinationId)?.name || "the destination", true, false, false,
+          { recovery: { transferId: transferTrace.id, destination: destinationId } }));
     } catch (error) {
       // Manual takeover owns the pending clipboard/cancellation feedback. Late
       // delivery replies must not dismiss it or finish this attempt twice.
@@ -1477,8 +1482,8 @@
         || (transferStage === "paste" && error.code === "destination_has_history");
       if (manualCopyRecovery && summary) {
         try {
-          transferTrace.copyBoxShown = showContextTransferFailure(error, { destinationId, stage: transferStage, summary,
-            transferId: transferTrace.id }) === true;
+          transferTrace.copyBoxShown = showSourcePasteFallback(transferTrace, () => showContextTransferFailure(error, {
+            destinationId, stage: transferStage, summary, transferId: transferTrace.id })) === true;
         } catch {
           // A recovery UI failure must remain a failed attempt, never a claimed recovery.
           transferTrace.copyBoxShown = false;
@@ -1492,12 +1497,9 @@
       }
       finishTransferTrace(transferTrace, getSafeTelemetryFailureReason(error, transferStage));
       resetRunningFlag();
-      if (!manualCopyRecovery) showContextTransferFailure(error, {
-        destinationId,
-        stage: transferStage,
-        summary,
-        transferId: transferTrace.id
-      });
+      if (!manualCopyRecovery) showSourcePasteFallback(transferTrace, () => showContextTransferFailure(error, {
+        destinationId, stage: transferStage, summary, transferId: transferTrace.id
+      }));
       if (!transferTrace.copyBoxShown) await notifyBackground({ type: "CONTEXT_TRANSFER_ERROR", error: error.message }).catch(() => {});
     }
   }
@@ -1887,7 +1889,10 @@
     // animation, scroll or attachment await. A later return cannot revive it.
     // Stop pending presentation on navigation without awaiting the summary.
     trace.sourceGuard = createConversationGuard("The conversation changed during capture. Return to the source chat and try again.",
-      undefined, () => stopSourceDestinationProgress(trace));
+      undefined, () => {
+        trace.pendingSourceCopy?.revoke();
+        stopSourceDestinationProgress(trace);
+      });
     setTransferDeadline(trace, Date.now() + RUNNING_AUTO_RESET_MS);
   }
 
@@ -1918,14 +1923,63 @@
     } catch {}
   }
 
+  function dismissPendingSourceCopy(trace) {
+    const modal = document.getElementById("context-generator-fallback-modal");
+    if (trace.pendingSourceCopy?.offered && modal?.contextGeneratorRecovery?.transferId === trace.id)
+      modal.contextGeneratorClose?.({ restoreFocus: false });
+  }
+
+  function stopPendingSourceCopy(trace) {
+    const offer = trace?.pendingSourceCopy;
+    if (!offer) return;
+    clearTimeout(offer.timer);
+    offer.timer = null;
+    removeOwnedEventListener(window, "pagehide", offer.revoke);
+  }
+
+  function showSourcePasteFallback(trace, show) {
+    const offer = trace.pendingSourceCopy;
+    if (offer) {
+      // The modal owns any in-flight clipboard action. A late result must not
+      // replace it, or reopen it after the user closed/copied it.
+      try { trace.sourceGuard?.check(); } catch { return false; }
+      if (offer.stale) return false;
+      if (offer.offered) return document.getElementById("context-generator-fallback-modal")?.contextGeneratorRecovery?.transferId === trace.id;
+    }
+    return show();
+  }
+
+  function schedulePendingSourceCopy(trace, text, recovery) {
+    if (trace.pendingSourceCopy) return;
+    const offer = trace.pendingSourceCopy = { offered: false, stale: false, timer: null, revoke() {
+      offer.stale = true;
+      stopPendingSourceCopy(trace);
+      dismissPendingSourceCopy(trace);
+    } };
+    addOwnedEventListener(window, "pagehide", offer.revoke);
+    offer.timer = setTimeout(() => {
+      offer.timer = null;
+      if (activeTransferTrace !== trace || trace.completed || trace.manualCopy || offer.stale) return;
+      try { checkTransferDeadline(trace); } catch { return; }
+      const existing = document.getElementById("context-generator-fallback-modal");
+      if (existing) {
+        offer.offered = !existing.contextGeneratorDestinationCopy && existing.contextGeneratorRecovery?.transferId === trace.id;
+        return;
+      }
+      offer.offered = showFallbackModal(text, getPlatform(trace.destinationId)?.name || "the destination", true, false, false,
+        { recovery, pendingSourceCopy: true }) === true;
+    }, PASTE_SOURCE_COPY_DELAY_MS);
+  }
+
   function startPasteHandoff(trace, text) {
     const recovery = { transferId: trace.id, destination: trace.destinationId };
+    schedulePendingSourceCopy(trace, text, recovery);
     const stopDelivery = () => notifyBackground({ type: "CANCEL_TRANSFER", transferId: trace.id, preserveDestination: true });
     // Give the destination the same absolute write deadline as the source UI.
     // Even a suspended timer or lost cancellation reply cannot permit late writes.
     setTransferDeadline(trace, Math.min(trace.deadlineAt || Infinity, Date.now() + PASTE_HANDOFF_TIMEOUT_MS), () => {
       stopDelivery().catch(() => {});
-      showFallbackModal(text, getPlatform(trace.destinationId)?.name || "the destination", false, true, false, { recovery });
+      showSourcePasteFallback(trace, () => showFallbackModal(text, getPlatform(trace.destinationId)?.name || "the destination", false, true, false, { recovery }));
     });
     const button = document.getElementById("context-generator-handoff-copy");
     if (!button) return;
@@ -1935,6 +1989,7 @@
     button.onclick = async () => {
       if (activeTransferTrace !== trace || trace.completed || trace.cancelled || trace.expired) return;
       try { checkTransferDeadline(trace); } catch { return; }
+      stopPendingSourceCopy(trace);
       trace.manualCopy = true;
       trace.cancelled = true;
       clearRunningResetTimer();
@@ -3128,6 +3183,7 @@
     // Cancellation can finish during handoff, before capture consumption owns
     // cleanup. Release only this attempt's snapshot, never a newer picker's.
     if (pickerJsonCapture?.trace === trace) clearPickerJsonCapture();
+    stopPendingSourceCopy(trace);
     trace.sourceGuard?.dispose();
     trace.completed = true;
     if (telemetryFailureReason && Number.isInteger(trace.earlyProgressTabId)) {
@@ -11182,14 +11238,14 @@
     }, 280);
   }
 
-  function watchDestinationPasteRecovery(modal, transferId) {
+  function watchPasteRecovery(modal, transferId, source = false) {
     const dismiss = () => {
       if (modal.contextGeneratorPasteRecovery !== owner) return;
       if (modal.contextGeneratorClose) modal.contextGeneratorClose({ restoreFocus: false });
       else { owner.dispose(); modal.remove(); }
     };
-    const guard = createConversationGuard("The destination conversation changed.",
-      location => getPasteLandingIdentity(location, currentPlatform.id), dismiss);
+    const guard = createConversationGuard("The conversation changed.",
+      source ? getConversationIdentity : location => getPasteLandingIdentity(location, currentPlatform.id), dismiss);
     const owner = {
       transferId,
       dismiss,
@@ -11208,7 +11264,7 @@
   }
 
   function showFallbackModal(text, destinationName, isBackup = false, pasteUnconfirmed = false, draftPresent = false,
-    { destinationCopy = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false } = {}) {
+    { destinationCopy = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false } = {}) {
     // A new destination recovery owns the carry. A pending Copy again from an
     // older notice must not reopen its text over this dialog after rejection.
     const copyNotice = document.getElementById("context-generator-error-overlay");
@@ -11611,7 +11667,7 @@
     modal.contextGeneratorPreviousFocus = document.activeElement;
 
     const title = document.getElementById("context-generator-fallback-title");
-    if (title) title.textContent = signInRequired ? `Sign in to ${destinationName}` : draftPresent ? "Your draft is safe" : pasteUnconfirmed ? "Check your destination tab" : pasteFailed ? "Pasting failed" : isBackup ? "In case the paste didn't work" : "Context is ready to copy";
+    if (title) title.textContent = signInRequired ? `Sign in to ${destinationName}` : draftPresent ? "Your draft is safe" : pasteUnconfirmed ? "Check your destination tab" : pasteFailed ? "Pasting failed" : pendingSourceCopy ? "Your context is ready to copy" : isBackup ? "In case the paste didn't work" : "Context is ready to copy";
 
     const desc = document.getElementById("context-generator-fallback-desc");
     if (desc) {
@@ -11629,6 +11685,8 @@
         ? `The paste into ${destinationName} wasn't confirmed. Check that tab first. If the context is missing, copy it from here.`
         : pasteFailed
         ? `Your context is ready. Copy it and paste it into ${destinationName}'s message box.`
+        : pendingSourceCopy
+        ? `You can copy your context here. Check ${destinationName} before pasting it yourself.`
         : isBackup
         ? `If anything got lost on the way to ${destinationName}, no worries—your context is right here. Copy it from here.`
         : `Auto-paste did not land in ${destinationName}. The context is safe here - copy it, paste it into the message box, then send when ready.`;
@@ -11649,14 +11707,14 @@
       textarea.scrollTop = 0;
     }
 
-    if (destinationCopy && pasteFailed && recovery?.destination === currentPlatform.id) {
-      watchDestinationPasteRecovery(modal, recovery.transferId);
+    if (pendingSourceCopy || (destinationCopy && pasteFailed && recovery?.destination === currentPlatform.id)) {
+      watchPasteRecovery(modal, recovery.transferId, pendingSourceCopy);
     }
 
     // Announce the dialog without automatically highlighting its Copy button.
     // Tab still enters its controls, and a replaced/closed box cannot take focus.
     const focusOwner = modal.contextGeneratorCopyOwner;
-    setTimeout(() => {
+    if (!pendingSourceCopy) setTimeout(() => {
       if (modal.isConnected && modal.contextGeneratorCopyOwner === focusOwner) modal.focus?.({ preventScroll: true });
     }, 0);
     // A normal successful transfer always keeps a backup box. Record opening
@@ -12620,6 +12678,7 @@
 
   function resetRunningFlag({ immediate = false } = {}) {
     stopDomCaptureSizeCheck(activeTransferTrace);
+    stopPendingSourceCopy(activeTransferTrace);
     sourceReplySnapshot = null;
     isRunning = false;
     activeTransferTrace = null;
