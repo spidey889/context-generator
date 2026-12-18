@@ -4234,6 +4234,13 @@ async function run() {
         const area = document.getElementById("chatgpt-typing-area");
         area.innerHTML = '<div class="ProseMirror" contenteditable="true" role="textbox" aria-label="Ask ChatGPT"></div>';
         const editor = area.firstElementChild;
+        // Mount a separate editable form at the same time. Both are visible;
+        // the generic textarea wins the old geometry score by four points.
+        Object.assign(area.closest("form").style, { left: "60%", width: "56vw" });
+        const feedback = document.createElement("form");
+        Object.assign(feedback.style, { left: "2%", transform: "none", width: "25vw" });
+        feedback.innerHTML = '<textarea id="fixture-feedback" aria-label="Write feedback"></textarea>';
+        document.body.append(feedback);
         window.__capChatGptWrites = 0;
         window.__capChatGptSubmissions = 0;
         // Native insertion also emits input; our editor change event marks
@@ -4369,6 +4376,8 @@ async function run() {
       assert.ok(remoteStats.destinationTiming.composerWaitMs >= CHATGPT_COMPOSER_DELAY_MS,
         "The real paste receiver must wait through the entire composer delay.");
       assert.equal(state.destinationRequests, 1, "A slow composer must not open another destination.");
+      assert.equal(await destinationSession.evaluate("document.getElementById('fixture-feedback').value"), "",
+        "The adjacent feedback form must never receive the carry.");
       assert.deepEqual(await destinationSession.evaluate(`({
         writes: window.__capChatGptWrites, sends: window.__capContextSmokeSendClicks, submits: window.__capChatGptSubmissions
       })`), { writes: 1, sends: 0, submits: 0 }, "Insert exactly one unsent draft.");

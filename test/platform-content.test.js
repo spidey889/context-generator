@@ -954,6 +954,64 @@ test("native popovers do not discard a still-visible verified composer", () => {
   }
 });
 
+clockTest("ChatGPT pastes into its own composer beside a non-modal feedback form", async () => {
+  const carry = "Keep this synthetic project summary.";
+  for (const mode of ["prompt ID", "test ID", "typing area", "composer markdown", "logged out", "existing draft", "only composer", "legitimate fallback"]) {
+    const rich = mode !== "legitimate fallback";
+    const editor = new FakeElement({ tag: rich ? "div" : "textarea", attrs: {
+      ...(rich ? { contenteditable: "true", role: "textbox" } : {}),
+      ...(mode === "test ID" ? { "data-testid": "prompt-textarea" } :
+        mode === "typing area" ? { class: "ProseMirror" } :
+        mode === "composer markdown" ? { "data-composer-markdown": "" } :
+        mode === "logged out" ? { "data-mobile-composer-prompt": "" } :
+        rich ? { id: "prompt-textarea" } : {}),
+      "aria-label": "Ask ChatGPT"
+    }, rect: { left: 10, right: 430, width: 420, top: 480, bottom: 550, height: 70 } });
+    editor.isContentEditable = rich;
+    const form = new FakeElement({ tag: "form", attrs: mode === "logged out" ? { "data-logged-out": "" } : {} });
+    const area = mode === "typing area" ? form.appendChild(new FakeElement({ attrs: { id: "chatgpt-typing-area" } })) : form;
+    area.appendChild(editor);
+    if (mode === "existing draft") editor.textContent = "Already typing here.";
+    const feedback = new FakeElement({ tag: "textarea", attrs: { "aria-label": "Write feedback" },
+      rect: { left: 500, right: 900, width: 400, top: 590, bottom: 660, height: 70 } });
+    new FakeElement({ tag: "form" }).appendChild(feedback);
+    const send = new FakeElement({ tag: "button", attrs: { "data-testid": "send-button" } });
+    const withFeedback = mode !== "only composer" && mode !== "legitimate fallback";
+    const hooks = loadPlatformContent(withFeedback ? [feedback, editor, send] : [editor, send], "chatgpt.com");
+    installRecoveryDialogDom(hooks);
+    const writes = [];
+    for (const field of [editor, feedback]) {
+      field.focus = () => { hooks.document.activeElement = field; };
+      field.onValueSet = () => writes.push(field);
+    }
+    hooks.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+    hooks.document.createRange = () => ({ selectNodeContents() {} });
+    hooks.document.execCommand = (command, _ui, text) => {
+      const field = hooks.document.activeElement;
+      if (command !== "insertText" || field !== editor || !rich) return false;
+      writes.push(field); field.textContent = text;
+      hooks.dispatchDocumentEvent("input", { target: field, isTrusted: true });
+      return true;
+    };
+    const result = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+      type: "PASTE_CONTEXT", destination: "chatgpt", text: carry, transferId: "feedback-" + mode
+    }, {}, resolve));
+    assert.equal(feedback.value, "", mode + ": never write the summary into the feedback form");
+    assert.equal(send.clicks, 0, mode);
+    if (mode === "existing draft") {
+      assert.equal(result.ok, false);
+      assert.equal(result.diagnostics.error_code, "editor_has_draft");
+      assert.equal(editor.innerText, "Already typing here.");
+      assert.equal(writes.length, 0);
+    } else {
+      assert.equal(result.ok, true, mode);
+      assert.equal(rich ? editor.innerText : editor.value, carry, mode);
+      assert.deepEqual(writes, [editor], mode + ": one write to the intended field");
+      assert.match(hooks.document.getElementById("context-generator-destination-status").textContent, /Context ready/, mode);
+    }
+  }
+});
+
 test("native modal editors cannot replace the verified chat composer", () => {
   for (const hostname of ["claude.ai", "chatgpt.com", "gemini.google.com", "grok.com", "chat.deepseek.com"]) {
     const composer = new FakeElement({ tag: "form" });
