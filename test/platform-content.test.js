@@ -4278,8 +4278,8 @@ clockTest("DeepSeek must not re-offer destination Copy after Dismiss or a Send h
       assert.equal(submitted, carry);
     });
     freshInput.onValueSet = text => replacementWrites.push(text);
-    await worker.reloadTab(ownedTab.id);
     const activationCount = worker.operations.updated.length;
+    await worker.reloadTab(ownedTab.id);
     // The replacement is fully loaded; the site has not rendered the user's submitted turn yet.
     assert.equal(fresh.document.readyState, "complete");
     await fresh.delay(Math.max(0, acknowledgedAt + 5200 - Date.now()));
