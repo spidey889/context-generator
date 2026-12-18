@@ -1509,14 +1509,12 @@ async function verifyPickerProductChanges(session, state) {
   assert.equal(await session.evaluate('getComputedStyle(document.getElementById("context-generator-destination-sheet")).transitionDuration'), "0s");
   await session.call("Emulation.setEmulatedMedia", { features: [] });
   for (const width of [390, 320]) {
-    // Claude freezes an open picker. Explicitly reopen at the new viewport
-    // size to check its initial fit; retention is exercised separately below.
-    if (JSON_SOURCE === "claude") {
-      await session.evaluate('document.getElementById("context-generator-bubble").click()');
-      await waitFor(() => session.evaluate('getComputedStyle(document.getElementById("context-generator-destination-sheet")).display === "none"'), "explicit Claude picker dismissal before resize");
-    }
+    // This loop checks a freshly opened picker at each narrow size. Close it
+    // explicitly, rather than assuming a resize dismisses a stable toolbar.
+    await session.evaluate('document.getElementById("context-generator-bubble").click()');
+    await waitFor(() => session.evaluate('getComputedStyle(document.getElementById("context-generator-destination-sheet")).display === "none"'), "explicit picker dismissal before resize");
     await session.call("Emulation.setDeviceMetricsOverride", { width, height: 740, deviceScaleFactor: 1, mobile: false });
-    await waitFor(() => session.evaluate('getComputedStyle(document.getElementById("context-generator-destination-sheet")).display === "none"'), "picker closure before narrow reopening");
+    await session.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
     await session.evaluate('document.getElementById("context-generator-bubble").click()');
     await waitFor(() => session.evaluate('getComputedStyle(document.getElementById("context-generator-destination-sheet")).opacity === "1"'), "the narrow picker");
     assert.equal(await session.evaluate(`(() => {
@@ -3293,7 +3291,7 @@ async function run() {
         && window.__gptSmokeButton.nextElementSibling===document.querySelector('.gpt-model')`),"ChatGPT hidden control-group recovery without resize");
       await sourceSession.call("Emulation.clearDeviceMetricsOverride");
       // Restoring the viewport/draft queues native resize and placement work.
-      // Finish that reflow before opening a picker that resize intentionally closes.
+      // Finish that reflow before testing the separate body-replacement dismissal.
       await sourceSession.evaluate(`(() => {
         const input=document.getElementById('prompt-textarea');input.textContent=window.__gptAuditDraft;
         input.dispatchEvent(new Event('input',{bubbles:true}));
@@ -3719,7 +3717,7 @@ async function run() {
         }
         await session.call("Emulation.clearDeviceMetricsOverride");
         // CDP can return before the final native resize event. Wait for a quiet
-        // viewport and placement frames before opening a resize-owned picker.
+        // viewport and placement frames before checking the open picker and its owner.
         await session.evaluate(`new Promise(resolve => {
           let timer, frame;
           const finish = () => { removeEventListener("resize", changed); resolve(); };
@@ -3734,6 +3732,29 @@ async function run() {
         await waitFor(async () => (await session.evaluate(probe))?.beforeModel, `${platform} free-layout desktop anchor after resize`);
         await session.evaluate(`document.getElementById("context-generator-bubble").click()`);
         await waitFor(() => session.evaluate(`getComputedStyle(document.getElementById("context-generator-destination-sheet")).opacity === "1"`), `${platform} free-layout picker`);
+        if (platform === "chatgpt") {
+          // Exercise both production resize listeners on the same open native-toolbar picker.
+          // Stay above the fixture's 640px breakpoint to retain the same native controls.
+          const [oldWidth, oldHeight] = await session.evaluate(`(() => {
+            const sheet = document.getElementById("context-generator-destination-sheet");
+            const tile = sheet.querySelector(".context-generator-destination-tile");
+            tile.focus(); window.__gptPicker = { sheet, tile, left: sheet.style.left, top: sheet.style.top, resized: false };
+            addEventListener("resize", () => { window.__gptPicker.resized = true; }, { once:true });
+            return [innerWidth, innerHeight];
+          })()`);
+          await session.call("Emulation.setDeviceMetricsOverride", { width:700, height:420, deviceScaleFactor:1, mobile:false });
+          await waitFor(() => session.evaluate(`(() => {
+            const { sheet, tile, resized } = window.__gptPicker, r = sheet.getBoundingClientRect();
+            return resized && innerWidth === 700 && innerHeight === 420 && sheet.getAttribute("aria-hidden") === "false"
+              && document.activeElement === tile && r.left >= 9 && r.top >= 9 && r.right <= innerWidth - 9 && r.bottom <= innerHeight - 9;
+          })()`), "ChatGPT's same focused inline picker fits the resized pane");
+          await session.call("Emulation.clearDeviceMetricsOverride");
+          await waitFor(() => session.evaluate(`(() => {
+            const { sheet, tile, left, top } = window.__gptPicker;
+            return innerWidth === ${oldWidth} && innerHeight === ${oldHeight} && sheet.getAttribute("aria-hidden") === "false"
+              && document.activeElement === tile && sheet.style.left === left && sheet.style.top === top;
+          })()`), "ChatGPT's inline picker returns to its opening position");
+        }
         await session.evaluate(`(() => {
           const old = document.querySelector(${JSON.stringify(platform === "claude" ? '[data-cds="ChatComposer"]' : '[data-composer-body]')});
           const next = old.cloneNode(true); next.querySelector("#context-generator-bubble")?.remove();

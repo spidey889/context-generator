@@ -3501,6 +3501,46 @@ clockTest("an open toolbar picker stays reachable when its viewport shrinks, the
   assert.ok(!messages.includes("PREPARE_DESTINATION"), "resize must not select a destination");
 });
 
+for (const [platform, host] of [["chatgpt", "chatgpt.com"], ["gemini", "gemini.google.com"], ["grok", "grok.com"], ["deepseek", "chat.deepseek.com"]]) {
+  clockTest(`${platform} inline orb picker survives a window resize but not a chat change`, () => {
+    const f = platform === "chatgpt" ? inlineChatGptFixture() : inlineProviderFixture(platform);
+    const messages = [];
+    const h = loadPlatformContent(Object.values(f), host, { runtimeSendMessage: async message => {
+      messages.push(message.type); return { ok: true };
+    } });
+    installRecoveryDialogDom(h);
+    // These install the actual listeners in production startup order.
+    h.startFloatingButtonMonitoring();
+    h.scheduleDestinationSheetPreload();
+    const paint = () => h.animationFrameCallbacks.splice(0).forEach(callback => callback());
+    paint();
+    const bubble = h.document.getElementById("context-generator-bubble");
+    assert.equal(bubble.style.position, "static", "exercise a recognized native toolbar, not the floating fallback");
+    bubble.getBoundingClientRect = () => ({ left: 830, right: 866, top: 480, bottom: 516, width: 36, height: 36 });
+    bubble.click();
+    const sheet = h.document.getElementById("context-generator-destination-sheet");
+    assert.equal(sheet.getAttribute("aria-hidden"), "false");
+    const focus = sheet.querySelectorAll(".context-generator-destination-tile")[2];
+    h.document.activeElement = focus;
+    const position = () => [sheet.style.left, sheet.style.top];
+    const opening = position();
+    const resize = (width, height) => {
+      h.window.innerWidth = width; h.window.innerHeight = height;
+      h.dispatchWindowEvent("resize"); paint();
+      assert.equal(sheet.getAttribute("aria-hidden"), "false", "resizing a stable toolbar must not close the picker");
+      assert.equal(h.document.activeElement, focus);
+      assert.equal(bubble.getAttribute("aria-expanded"), "true");
+      return position();
+    };
+    assert.deepEqual(resize(1400, 900), opening, "a fitting picker must not move");
+    assert.deepEqual(resize(480, 400), ["118px", "60px"], "a clipped picker moves just inside the pane");
+    assert.deepEqual(resize(1280, 720), opening, "widening restores the same opening position");
+    h.navigate("/another-chat"); h.dispatchWindowEvent("resize"); paint();
+    assert.equal(sheet.getAttribute("aria-hidden"), "true", "do not preserve the picker across chat navigation");
+    assert.ok(!messages.includes("PREPARE_DESTINATION"), "resizing is not a selection");
+  });
+}
+
 clockTest("toolbar opening before the first composer placement survives its queued frame", () => {
   const f = inlineChatGptFixture();
   const hooks = loadPlatformContent(Object.values(f));
