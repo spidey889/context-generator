@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-visible-paste-readback-v262";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-ordered-controls-cache-v264";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -526,6 +526,7 @@
   let remoteControlConfig = globalThis.CapRemoteControls?.defaults();
   let remoteControlsReady = Promise.resolve();
   let remoteControlsStorageListener = null;
+  let remoteControlsRequest = 0, remoteControlsApplied = 0;
 
   function remoteFeatureDisabled(feature, ...platforms) {
     return globalThis.CapRemoteControls?.disabled(remoteControlConfig, feature, ...(platforms.length ? platforms : [currentPlatform.id])) || false;
@@ -575,11 +576,15 @@
 
   async function refreshRemoteControls() {
     if (!globalThis.CapRemoteControls) return;
+    const request = ++remoteControlsRequest;
     let timer;
     try {
       const result = await Promise.race([extensionRuntime.sendMessage({ type: "GET_REMOTE_CONTROLS" }),
         new Promise(resolve => { timer = setTimeout(() => resolve(null), 4000); })]);
-      if (result?.ok) applyRemoteControls(result.config);
+      if (result?.ok && request > remoteControlsApplied) {
+        remoteControlsApplied = request;
+        applyRemoteControls(result.config);
+      }
     } catch {} finally { clearTimeout(timer); }
   }
 
@@ -587,13 +592,16 @@
     const controls = globalThis.CapRemoteControls;
     if (!controls) return;
     remoteControlsStorageListener = (changes, area) => {
+      // The worker can accept a newer decision while an older save finishes.
+      // The storage notice wakes this tab, but only the worker supplies the
+      // current decision once this page has started.
       if (area === "local" && changes[controls.STORAGE_KEY]?.newValue?.config)
-        applyRemoteControls(changes[controls.STORAGE_KEY].newValue.config);
+        void refreshRemoteControls();
     };
     chrome.storage?.onChanged?.addListener(remoteControlsStorageListener);
     try {
       const stored = await chrome.storage?.local?.get?.(controls.STORAGE_KEY);
-      applyRemoteControls(stored?.[controls.STORAGE_KEY]?.config);
+      if (!remoteControlsApplied) applyRemoteControls(stored?.[controls.STORAGE_KEY]?.config);
     } catch {}
     await refreshRemoteControls();
   }

@@ -51,6 +51,41 @@ test("remote automatic-paste stop preserves both empty composers and drafts, the
   }
 });
 
+test("late controls cache updates and older replies cannot clear a newer worker paste pause", async () => {
+  const { STORAGE_KEY, defaults } = require("../extension/remote-controls");
+  const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+  const pause = { version: 1, disabled: { automaticPaste: ["claude"] } };
+  let onChanged;
+  const replies = [];
+  const hooks = loadPlatformContent([editor], "claude.ai", { pathname: "/new", remoteControls: true,
+    onStorageListener: listener => { onChanged = listener; },
+    runtimeSendMessage: message => message.type === "GET_REMOTE_CONTROLS"
+      ? new Promise(resolve => { replies.push(config => resolve({ ok: true, config })); }) : Promise.resolve({ ok: true })
+  });
+  const tick = () => new Promise(setImmediate);
+  await tick();
+  assert.equal(replies.length, 1);
+  replies.shift()(pause);
+  await tick();
+  const notify = config => onChanged({ [STORAGE_KEY]: { newValue: { config } } }, "local");
+  notify(defaults());
+  const requestsAfterStaleSave = replies.length;
+  await assert.rejects(hooks.pasteIntoPlatform("Exact complete carry", "claude"), { code: "feature_disabled" });
+  assert.equal(editor.value, "", "the obsolete cached allow must not lift the live pause");
+  // If the cache write is still stale, the worker may reply with a stricter state.
+  // Capture that reply and delay it until after the newer request's reply.
+  const older = replies.shift();
+  notify(pause);
+  const newer = replies.shift();
+  if (newer) newer(pause);
+  await tick();
+  if (older) older(defaults());
+  await tick();
+  await assert.rejects(hooks.pasteIntoPlatform("Exact complete carry", "claude"), { code: "feature_disabled" });
+  assert.equal(editor.value, "");
+  assert.equal(requestsAfterStaleSave, 1, "cache notification must consult the current worker decision");
+});
+
 test("waiting for the first controls reply cannot grant paste permission to a different conversation", async () => {
   let reply;
   const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
@@ -366,6 +401,7 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
   online,
   storageSet = null,
   remoteControls = false,
+  onStorageListener = null,
   initialScript = COMPILED_PLATFORM_CONTENT_SCRIPT
 } = {}) {
   let hooks = null;
@@ -502,7 +538,8 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
       getURL: (assetPath) => `chrome-extension://test/${assetPath}`
     }
   };
-  if (storageSet) chrome.storage = { local: { set: storageSet } };
+  if (storageSet || onStorageListener) chrome.storage = { local: { set: storageSet },
+    ...(onStorageListener ? { onChanged: { addListener: onStorageListener, removeListener() {} } } : {}) };
   const sandbox = {
     ...(remoteControls ? { CapRemoteControls: require("../extension/remote-controls") } : {}),
     TextEncoder,

@@ -26,7 +26,8 @@ function loadBackgroundForTransferTest({
   noticeStorage = null,
   cryptoImpl = null,
   remoteConfig = null,
-  remoteRefresh = null
+  remoteRefresh = null,
+  remoteClient = null
 } = {}) {
   let messageListener = null;
   let toolbarClickListener = null;
@@ -53,9 +54,9 @@ function loadBackgroundForTransferTest({
     AbortController,
     Date,
     TextEncoder,
-    ...(remoteConfig ? { CapRemoteControls: {
+    ...((remoteConfig || remoteClient) ? { CapRemoteControls: {
       ...require("../../extension/remote-controls"),
-      create: () => ({ refresh: remoteRefresh || (async () => remoteConfig), current: () => remoteConfig })
+      create: () => remoteClient || ({ refresh: remoteRefresh || (async () => remoteConfig), current: () => remoteConfig })
     } } : {}),
     crypto: cryptoImpl || require("node:crypto").webcrypto,
     URL,

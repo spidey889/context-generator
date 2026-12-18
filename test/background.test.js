@@ -225,6 +225,102 @@ test("automatic-paste stop after native activation prevents dispatch and fresh-t
   assert.equal(worker.operations.created.length, 0);
 });
 
+for (const paused of [false, true]) clockTest(`paste uses a validated ${paused ? "pause" : "allow"} while saving remote controls stalls`, async t => {
+  const { create } = require("../extension/remote-controls");
+  const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
+  let startSave, finishSave, result;
+  const saveStarted = new Promise(resolve => { startSave = resolve; });
+  const save = new Promise(resolve => { finishSave = resolve; });
+  const client = create({
+    chrome: { storage: { local: { get: async () => ({}), set: () => { startSave(); return save; } } } },
+    endpoint: () => "https://example.invalid/extension-controls.json",
+    fetchImpl: async () => new Response(JSON.stringify({ version: 1, disabled: { automaticPaste: paused ? ["deepseek"] : [] } }),
+      { headers: { "Content-Type": "application/json" } })
+  });
+  const worker = loadBackgroundForTransferTest({
+    sourceTab, preparedTab: { id: 41, url: "https://chat.deepseek.com/", windowId: 1 }, remoteClient: client
+  });
+  const pending = worker.sendTransfer("deepseek", 41, true, Date.now() + 60000, sourceTab).then(reply => { result = reply; });
+  const pastes = () => worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT");
+  await saveStarted;
+  await new Promise(setImmediate);
+  const earlyResult = result, earlyPastes = pastes().length;
+  t.mock.timers.tick(61000);
+  finishSave();
+  await pending;
+  assert.ok(earlyResult, `the decision must settle before disk; eventual result: ${result.code || "ok"}`);
+  assert.equal(earlyResult.ok, !paused);
+  assert.equal(earlyResult.code, paused ? "feature_disabled" : undefined);
+  assert.equal(earlyPastes, paused ? 0 : 1);
+  assert.equal(pastes().length, earlyPastes, "finishing storage after expiry must not send again");
+  assert.equal(worker.operations.created.length, 0);
+});
+
+clockTest("a newer pause blocks a waiting destination even while the previous allow is still saving", async () => {
+  const { create } = require("../extension/remote-controls");
+  const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
+  const destinationTab = { id: 41, url: "https://chat.deepseek.com/", windowId: 1 };
+  let paused = false, diskWrites = 0, finishDisk, editorReady, dispatch, writes = 0;
+  let controlsNow = Date.now();
+  const disk = new Promise(resolve => { finishDisk = resolve; });
+  const editorGate = new Promise(resolve => { editorReady = resolve; });
+  const dispatched = new Promise(resolve => { dispatch = resolve; });
+  const client = create({
+    chrome: { storage: { local: { get: async () => ({}), set: () => { diskWrites++; return disk; } } } },
+    now: () => controlsNow,
+    endpoint: () => "https://example.invalid/extension-controls.json",
+    fetchImpl: async () => new Response(JSON.stringify({ version: 1, disabled: { automaticPaste: paused ? ["deepseek"] : [] } }),
+      { headers: { "Content-Type": "application/json" } })
+  });
+  const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab: destinationTab, remoteClient: client,
+    sendMessageImpl: async (_tabId, message) => {
+      if (message.type !== "PASTE_CONTEXT") return { ok: true };
+      dispatch();
+      await editorGate;
+      const permission = await worker.request({ type: "CHECK_TRANSFER_ACTIVE", transferId: message.transferId, sourceTabId: message.sourceTabId },
+        { id: "cap-context-test", tab: destinationTab, frameId: 0 });
+      if (permission.ok) writes++;
+      return permission;
+    }
+  });
+  const pending = worker.sendTransfer("deepseek", destinationTab.id, true, Date.now() + 60000, sourceTab);
+  try {
+    await dispatched;
+    paused = true;
+    controlsNow += 60000;
+    await client.refresh();
+    editorReady();
+    assert.equal((await pending).code, "feature_disabled");
+    assert.equal(writes, 0);
+    assert.equal(diskWrites, 1, "the old allow remains in flight while the pause is already enforced");
+    assert.equal(worker.operations.created.length, 0);
+  } finally {
+    editorReady();
+    finishDisk();
+  }
+});
+
+clockTest("controls accepted after a transfer deadline cannot start a late paste", async t => {
+  const { create } = require("../extension/remote-controls");
+  const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
+  let respond;
+  const client = create({
+    chrome: { storage: { local: { get: async () => ({}), set: async () => {} } } },
+    endpoint: () => "https://example.invalid/extension-controls.json",
+    fetchImpl: () => new Promise(resolve => { respond = resolve; })
+  });
+  const worker = loadBackgroundForTransferTest({ sourceTab, remoteClient: client,
+    preparedTab: { id: 41, url: "https://chat.deepseek.com/", windowId: 1 } });
+  const pending = worker.sendTransfer("deepseek", 41, true, Date.now() + 500, sourceTab);
+  await new Promise(setImmediate);
+  assert.equal(typeof respond, "function");
+  t.mock.timers.tick(501);
+  respond(new Response('{"version":1,"disabled":{}}', { headers: { "Content-Type": "application/json" } }));
+  assert.equal((await pending).code, "transfer_timeout");
+  assert.equal(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 0);
+  assert.equal(worker.operations.created.length, 0);
+});
+
 test("remote controls requests reject unsupported tabs and other extensions", async () => {
   const remoteConfig = { version: 1, disabled: { transfers: ["*"] } };
   const worker = loadBackgroundForTransferTest({ remoteConfig });
