@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-escape-after-paste-v256";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-clipped-draft-report-v257";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1063,10 +1063,11 @@
         addOwnedEventListener(document, "visibilitychange", showCopyBackup);
       } else showCopyBackup();
       pasteIntoPlatform(message.text, message.destination, message.transferId, message.deadlineAt, message.sourceTabId)
-        .then((timing) => {
-          finishStatus(true);
+        .then(({ draftTailClipped, ...timing }) => {
+          finishStatus(true, draftTailClipped ? "Draft may be incomplete. Check it before sending." : null);
           const pasteMs = Math.round(getNow() - pasteStartedAt);
-          sendResponse({ ok: true, timing: { pasteMs, ...timing }, diagnostics: timing?.diagnostics || null });
+          sendResponse({ ok: true, timing: { pasteMs, ...timing }, diagnostics: timing.diagnostics || null,
+            ...(draftTailClipped ? { draftTailClipped } : {}) });
         })
         .catch((error) => {
           if (released) return;
@@ -1365,6 +1366,7 @@
       });
       mergeTransferDiagnostics(transferTrace, pasteResponse?.diagnostics);
       checkTransferDeadline(transferTrace);
+      transferTrace.draftTailClipped = pasteResponse?.draftTailClipped === true;
       clearHandoffCopyAction();
       markTransferTrace(transferTrace, "paste done", pasteResponse?.timing || null);
       // Inactive delivery needs recovery before final activation can fail.
@@ -3195,13 +3197,15 @@
     const captureDetail = getMarkDetail(trace, "capture done") || {};
     const pasteDetail = getMarkDetail(trace, "paste done") || {};
     const failureMark = trace.marks.find((mark) => mark.label.startsWith("failed:"));
+    const status = trace.captureHadInvalidText ? "failed" : trace.copyBoxShown ? "copy_ready"
+      : failureMark ? "failed" : trace.draftTailClipped ? "paste_incomplete" : "completed";
     const completedAtEpoch = Date.now();
     const rawScrapedText = typeof trace.rawScrapedText === "string" ? trace.rawScrapedText : null;
 
     return {
       version: 1,
       transferId: trace.id,
-      status: trace.captureHadInvalidText ? "failed" : trace.copyBoxShown ? "copy_ready" : failureMark ? "failed" : "completed",
+      status,
       failure: trace.captureHadInvalidText ? "Some ChatGPT text could not be read." : failureMark?.label.replace(/^failed:\s*/, "") || null,
       source: {
         id: trace.sourcePlatformId,
@@ -3283,7 +3287,7 @@
         tabId: pasteDetail.tabId ?? null
       },
       timeline: trace.marks.map((mark) => ({
-        label: mark.label,
+        label: status === "paste_incomplete" && mark.label === "transfer complete" ? "draft may be incomplete" : mark.label,
         deltaMs: mark.deltaMs,
         totalMs: mark.totalMs,
         detail: sanitizeTraceDetail(formatTraceDetail(mark.detail))
@@ -3704,7 +3708,7 @@
       if (event) globalThis.CapTransferDiagnostics?.event(diagnostics, event, Date.now() - startedAt, "paste_events", code);
     };
     observe({ paste_retry_limit_ms: retryTimeoutMs, paste_verify_limit_ms: verifyTimeoutMs, paste_stability_ms: stabilityMs });
-    const getTiming = () => {
+    const getTiming = (draftTailClipped = false) => {
       // DOMContentLoaded is page load, not SPA composer hydration.
       const navigationTiming = window.performance?.getEntriesByType?.("navigation")?.[0];
       const pageLoadMs = navigationTiming?.domContentLoadedEventEnd > 0 ? Math.round(navigationTiming.domContentLoadedEventEnd) : null;
@@ -3712,7 +3716,7 @@
       // User actions are recognised only after this carry was seen in the editor.
       if (guard?.userHandled) observe({ paste_populated: true });
       guard?.reportCheckpoint?.("verified");
-      return { composerWaitMs, pageLoadMs };
+      return { composerWaitMs, pageLoadMs, ...(draftTailClipped ? { draftTailClipped } : {}) };
     };
 
     while (Date.now() - startedAt <= retryTimeoutMs) {
@@ -3788,7 +3792,7 @@
               observe({ editor_connected: input.isConnected, editor_text_chars: getElementText(input).length });
               throw createDiagnosticError(`${destination.name} editor changed while focusing the pasted context.`, "paste_focus_changed");
             }
-            return getTiming();
+            return getTiming(acceptedReadbackLooksClipped(text));
           } else {
             lastError = createDiagnosticError(`Paste operation failed to populate the ${destination.name} editor.`, "paste_not_populated");
             observe({ editor_last_error_code: "paste_not_populated" }, "failure", "paste_not_populated");
@@ -4321,6 +4325,19 @@
       }
     }
     return remember(false);
+  }
+
+  function acceptedReadbackLooksClipped(text) {
+    // Use the final accepted readback, not a new scan after the user could edit or Send.
+    // A shorter normalized prefix is evidence of clipping, not grounds to replay the paste.
+    const readback = editorVerificationCache;
+    if (readback?.text !== text || !readback.result || readback.actualText === text) return false;
+    try {
+      const actual = normalizeVerificationText(readback.actualText);
+      return actual.length > 0 && actual.length < readback.normalized.length && readback.normalized.startsWith(actual);
+    } catch {
+      return false; // Optional reporting must not invalidate an acknowledgement.
+    }
   }
 
   function normalizeVerificationText(text) {

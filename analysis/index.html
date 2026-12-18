@@ -782,6 +782,10 @@
       const summaryTimingDetail = cacheHit
         ? `Cache hit; original ${formatBackendLabel(summary)}: ${formatDuration(summary.originalSummaryMs)}`
         : `${formatBackendLabel(summary)}: ${formatDuration(summary.providerMs)}`;
+      const status = stats.status === "completed" ? "Completed"
+        : stats.status === "copy_ready" ? "Copy box shown"
+        : stats.status === "paste_incomplete" ? "Draft may be incomplete"
+        : "Failed";
 
       app.innerHTML = `
         <section class="hero">
@@ -797,7 +801,7 @@
               </div>
             </div>
             <div class="hero-footer">
-              ${mini("Status", stats.status === "completed" ? "Completed" : stats.status === "copy_ready" ? "Copy box shown" : "Failed")}
+              ${mini("Status", status)}
               ${mini("Served model", formatModelDisplayName(summary.model))}
               ${mini("Profile", summary.profile || "n/a")}
             </div>

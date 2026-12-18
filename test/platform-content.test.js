@@ -3801,6 +3801,91 @@ clockTest("destination status follows verified insertion and cleans up without s
   assert.equal(hooks.document.getElementById("context-generator-destination-status"), null);
 });
 
+clockTest("a clipped draft changes reporting but not the one paste or Copy Summary", async () => {
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const words = Array.from({ length: 100 }, (_, index) => `word${index + 1}`);
+  const carry = `1. **${words.slice(0, 50).join(" ")}**\n\n2. ${words.slice(50).join(" ")}`;
+  const transcript = "Synthetic source conversation. ".repeat(350);
+  for (const [label, draft, clipped] of [
+    ["exact", carry, false],
+    ["formatted", words.join(" \u00a0 "), false],
+    ["duplicate (out of scope)", `${carry}\n\n${carry}`, false],
+    ["last four words missing", carry.replace(/ word97 word98 word99 word100$/, ""), true],
+    ["part of the last word missing", carry.slice(0, -2), true]
+  ]) {
+    const sourceTab = { id: 9, url: "https://chatgpt.com/c/synthetic", windowId: 1 };
+    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    const send = new FakeElement({ tag: "button", text: "Send", attrs: { "data-testid": "send-button" } });
+    const writes = [], clipboard = [], sourceMessages = [], destinationReplies = [];
+    editor.onValueSet = text => {
+      writes.push(text);
+      // Native editor readback in the fixture; do not count this as another extension write.
+      editor._value = draft;
+    };
+    let destination, destinationTab, latestRun, workerReply;
+    const worker = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true, sendMessageImpl: (tabId, message) => {
+      if (tabId !== destinationTab?.id || message.type !== "PASTE_CONTEXT") return { ok: true };
+      return new Promise(resolve => destination.runtimeMessageListeners[0](message, {}, reply => {
+        destinationReplies.push(reply);
+        resolve(reply);
+      }));
+    } });
+    const source = loadPlatformContent([], "chatgpt.com", { initialScript, pathname: "/c/synthetic", visibilityState: "hidden",
+      storageSet: async record => { latestRun = record["context-generator-last-transfer-stats-v1"]; },
+      runtimeSendMessage: async message => {
+        sourceMessages.push(message);
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
+        if (message.type === "TRANSFER_TO_DESTINATION") return workerReply = await worker.request(message, { tab: sourceTab });
+        return { ok: true };
+      }
+    });
+    const trace = source.beginTransferAttempt("chatgpt", "destination tile");
+    const prepared = await worker.prepare("chatgpt", sourceTab, trace.deadlineAt, trace.id);
+    assert.equal(prepared.ok, true, label);
+    destinationTab = worker.operations.created[0].tab;
+    destination = loadPlatformContent([editor, send], "chatgpt.com", {
+      runtimeSendMessage: message => worker.request(message, { id: "cap-context-test", frameId: 0, tab: destinationTab }),
+      clipboardWrite: async text => { clipboard.push(text); }
+    });
+    const notice = registerPasteBackupNotice(destination);
+    installRecoveryDialogDom(destination);
+    source.document.querySelector = () => null;
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} };
+    source.registerElementId("context-generator-overlay", overlay);
+    const sourceCopyText = new FakeElement({ tag: "textarea" });
+    source.registerElementId("context-generator-fallback-modal", new FakeElement());
+    source.registerElementId("context-generator-fallback-text", sourceCopyText);
+    source.markCaptureDone(trace, transcript);
+    await source.runContextFlow("chatgpt", Promise.resolve(prepared), transcript, trace);
+
+    assert.deepEqual(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").map(({ tabId }) => tabId),
+      [destinationTab.id], label);
+    assert.equal(worker.operations.created.length, 1, label);
+    assert.deepEqual(destinationReplies.map(reply => reply.ok), [true], label);
+    assert.equal(workerReply.ok, true, label);
+    assert.deepEqual(writes, [carry], label);
+    assert.equal(editor.value, draft, label);
+    assert.equal(send.clicks, 0, label);
+    assert.equal(sourceCopyText.value, carry, label);
+    assert.equal(notice["copy-again"].textContent, "Copy Summary", label);
+    assert.deepEqual(clipboard, [], label);
+    await notice["copy-again"].onclick();
+    assert.deepEqual(clipboard, [carry], label);
+    assert.equal(editor.value, draft, label);
+
+    const terminal = sourceMessages.filter(message => message.type === "RECORD_TRANSFER_TELEMETRY" && message.event.status !== "started");
+    assert.deepEqual(terminal.map(({ event }) => [event.status, event.lastStage, event.failureReason]), [["succeeded", "completed", null]], label);
+    const cue = destination.document.getElementById("context-generator-destination-status");
+    assert.equal(cue.textContent, clipped ? "Draft may be incomplete. Check it before sending."
+      : "Context ready. Review it, then send when you’re ready.", label);
+    assert.deepEqual(worker.operations.badges.filter(Boolean), [clipped ? "!" : "OK"], label);
+    assert.equal(latestRun.status, clipped ? "paste_incomplete" : "completed", label);
+    assert.equal(latestRun.timeline.at(-1).label, clipped ? "draft may be incomplete" : "transfer complete", label);
+  }
+});
+
 clockTest("destination status reports failure without overwriting a restored draft", async () => {
   const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
   input.value = "My draft";
