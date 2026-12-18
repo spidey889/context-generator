@@ -3471,6 +3471,36 @@ clockTest("toolbar opens the shared picker without an orb and reuses it across r
   assert.deepEqual(messages, [], "opening never starts transfer telemetry, summary or destination work");
 });
 
+clockTest("an open toolbar picker stays reachable when its viewport shrinks, then returns to its opening position", () => {
+  const messages = [];
+  const h = loadPlatformContent([], "claude.ai", { pathname: "/chat/source", runtimeSendMessage: async m => {
+    messages.push(m.type); return { ok: true };
+  } });
+  installRecoveryDialogDom(h);
+  h.runtimeMessageListeners[0]({ type: "OPEN_DESTINATION_PICKER" }, {}, () => {});
+  const sheet = h.document.getElementById("context-generator-destination-sheet");
+  const tiles = sheet.querySelectorAll(".context-generator-destination-tile");
+  assert.equal(tiles.length, 5);
+  h.document.activeElement = tiles[2];
+  const origin = sheet.style.transformOrigin;
+  const resize = (width, height) => {
+    h.window.innerWidth = width; h.window.innerHeight = height;
+    h.dispatchWindowEvent("resize");
+    assert.equal(h.document.getElementById(sheet.id), sheet, "do not close or rebuild the open picker");
+    assert.equal(sheet.getAttribute("aria-hidden"), "false");
+    assert.equal(h.document.activeElement, tiles[2]);
+    assert.equal(sheet.style.transformOrigin, origin, "do not replay the opening animation");
+    return [sheet.style.left, sheet.style.top];
+  };
+  const opening = [sheet.style.left, sheet.style.top];
+  assert.deepEqual(opening, ["918px", "380px"]);
+  assert.deepEqual(resize(640, 480), ["278px", "140px"]);
+  assert.deepEqual(resize(320, 240), ["10px", "10px"]);
+  assert.deepEqual(resize(1280, 720), opening);
+  assert.deepEqual(resize(1440, 900), opening, "an anchor that fits stays put");
+  assert.ok(!messages.includes("PREPARE_DESTINATION"), "resize must not select a destination");
+});
+
 clockTest("toolbar opening before the first composer placement survives its queued frame", () => {
   const f = inlineChatGptFixture();
   const hooks = loadPlatformContent(Object.values(f));
