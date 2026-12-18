@@ -2389,7 +2389,9 @@ for (const mode of ["inert", "disabled", "detached", "hidden", "before-write", "
     const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab, useRealTimers: true,
       sendMessageImpl: (_id, message) => message.type === "PASTE_CONTEXT"
         ? new Promise(resolve => hooks.runtimeMessageListeners[0](message, {}, resolve)) : { ok: true } });
+    const clipboard = [];
     const hooks = loadPlatformContent(elements, "claude.ai", { userAgent: "Chrome", visibilityState: "visible",
+      clipboardWrite: async text => { clipboard.push(text); },
       runtimeSendMessage: message => worker.request(message, { id: "cap-context-test", frameId: 0, tab: preparedTab }) });
     const notice = registerPasteBackupNotice(hooks);
     installRecoveryDialogDom(hooks);
@@ -2428,6 +2430,13 @@ for (const mode of ["inert", "disabled", "detached", "hidden", "before-write", "
       assert.equal(old.textContent, partial);
       assert.equal(sibling.value, "");
       assert.equal(notice["copy-again"].textContent, "Copy Summary");
+      assert.deepEqual(clipboard, [], "No automatic copy");
+      await notice["copy-again"].onclick();
+      assert.deepEqual(clipboard, [carry], "Manual copy must give the full summary, not the partial draft");
+      assert.equal(writes, 1, "Copy must not retry the native paste");
+      assert.equal(old.textContent, partial);
+      assert.equal(sibling.value, "");
+      assert.equal(send.clicks, 0);
     }
     hooks.teardownContextGeneratorInstance();
   });
@@ -8440,7 +8449,7 @@ clockTest("an in-flight picker paste belongs to its original source chat, not me
   const transcript = "Ordinary synthetic source text. ".repeat(380);
   const carry = "This is the exact unsent summary from the original chat.";
   for (const mode of ["steady", "hash only", "before write", "tab snapshot only", "away and back",
-    "after write", "after acknowledgement", "restart unchanged", "restart changed"]) {
+    "after write", "after acknowledgement", "restart unchanged", "restart changed", "pending chat", "pending fragment"]) {
     const original = "https://chatgpt.com/c/source-a";
     const sourceTab = { id: 8, windowId: 1, url: original };
     const searched = Promise.withResolvers(), finished = Promise.withResolvers();
@@ -8469,6 +8478,16 @@ clockTest("an in-flight picker paste belongs to its original source chat, not me
         if (message.type === "TRANSFER_TO_DESTINATION") {
           workerReply = await worker.request(message, sender(sourceTab));
           if (mode === "after acknowledgement") change("/c/source-b");
+          // Commit the pending navigation only after the worker made its write decision.
+          if (sourceTab.pendingUrl) {
+            const next = new URL(sourceTab.pendingUrl);
+            delete sourceTab.pendingUrl;
+            if (mode === "pending chat") change(next.pathname);
+            else {
+              sourceTab.url = next.href;
+              worker.changeTabUrl(sourceTab.id, next.href);
+            }
+          }
           return workerReply;
         }
         if (["PREPARE_DESTINATION", "ACTIVATE_DESTINATION_TAB", "REVEAL_DESTINATION_PROGRESS",
@@ -8500,6 +8519,8 @@ clockTest("an in-flight picker paste belongs to its original source chat, not me
     if (["before write", "tab snapshot only", "away and back", "restart changed"].includes(mode)) {
       change("/c/source-b", mode !== "tab snapshot only");
       if (mode === "away and back") change("/c/source-a");
+    } else if (mode === "pending chat" || mode === "pending fragment") {
+      sourceTab.pendingUrl = mode === "pending chat" ? "https://chatgpt.com/c/source-b" : original + "#turn";
     } else if (mode === "hash only") {
       sourceTab.url += "#turn"; worker.changeTabUrl(sourceTab.id, sourceTab.url);
     }
@@ -8508,8 +8529,8 @@ clockTest("an in-flight picker paste belongs to its original source chat, not me
     elements.unshift(editor);
     await finished.promise;
     await source.delay(20);  // allow the terminal receipt and any copy UI to settle
-    const blocked = ["before write", "tab snapshot only", "away and back", "restart changed"].includes(mode);
-    const sourceStayed = ["steady", "hash only", "restart unchanged"].includes(mode);
+    const blocked = ["before write", "tab snapshot only", "away and back", "restart changed", "pending chat"].includes(mode);
+    const sourceStayed = ["steady", "hash only", "restart unchanged", "pending fragment"].includes(mode);
     assert.deepEqual(writes, blocked ? [] : [carry], mode);
     assert.equal(workerReply.ok, !blocked, mode);
     assert.equal(receipt.status, blocked ? "cancelled" : "completed", mode);
