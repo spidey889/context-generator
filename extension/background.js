@@ -1434,6 +1434,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (operation.sourceTabId !== tabId) { sendResponse({ ok: false }); return false; }
       // A restarted worker may have lost the destination inventory. Latch the
       // cancellation, but keep recovery cautious rather than claiming revocation.
+      if (!operation.controller.signal.aborted) operation.keepLateCreatedTab = true;
       cancelTransferOperation(operation, { waitForDestinations: true }).then(ok => sendResponse({ ok: ok && knownOperation }));
       return true;
     }
@@ -2914,6 +2915,9 @@ async function createDestinationTab(destination, options = {}) {
     if (options.operation?.controller.signal.aborted) {
       // Creation cannot be withdrawn once submitted. The user may already have
       // taken over the resulting tab; never remove a focused or repurposed tab.
+      // Manual copy stops future work without closing even an already-submitted
+      // recovery tab. The native create itself can no longer be withdrawn.
+      if (options.operation.keepLateCreatedTab) checkTransferOperation(options.operation);
       const current = await chrome.tabs.get(destinationTab.id).catch(() => null);
       if (current?.active === false && (current.pendingUrl || current.url) === destination.url
           && (!current.url || current.url === "about:blank" || current.url === destination.url)) {

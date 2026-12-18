@@ -5449,6 +5449,120 @@ test("paste handoff bounds delivery to sixty seconds without extending an earlie
   }
 });
 
+test("slow paste offers one passive source copy for the original ready handoff only", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+  const drain = () => new Promise(setImmediate);
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const transcript = "Synthetic source conversation. ".repeat(450);
+  const carry = "An exact summary.\n\nSecond line with  two spaces.";
+  for (const scenario of ["fast", "slow", "copy", "denied", "close", "fail", "early-fail", "cancel", "switch", "late-switch", "sent", "timeout", "existing", "settled-copy", "newer-attempt"]) {
+    const summary = Promise.withResolvers(), paste = Promise.withResolvers();
+    const messages = [], writes = [];
+    const hooks = loadPlatformContent([], "claude.ai", { initialScript, visibilityState: "hidden", pathname: "/chat/source",
+      clipboardWrite: async text => { writes.push(text); if (scenario === "denied") throw Error("denied"); },
+      runtimeSendMessage: async message => {
+        messages.push(message);
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return summary.promise;
+        if (message.type === "TRANSFER_TO_DESTINATION") return paste.promise;
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    const byId = suffix => hooks.document.getElementById("context-generator-fallback-" + suffix);
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} };
+    hooks.registerElementId("context-generator-overlay", overlay);
+    hooks.document.querySelector = () => null;
+    const trace = hooks.beginTransferAttempt("grok", "destination tile");
+    hooks.markCaptureDone(trace, transcript);
+    const flow = hooks.runContextFlow("grok", Promise.resolve({ tabId: 41 }), transcript, trace);
+    const ok = { ok: true, timing: { tabId: 41 }, userSent: scenario === "sent" };
+    const failure = { ok: false, error: "Unconfirmed paste", code: "paste_unconfirmed" };
+    try {
+      await drain();
+      t.mock.timers.tick(11000);
+      assert.equal(byId("modal"), null, "no box during summary generation");
+      summary.resolve({ ok: true, summary: carry });
+      await drain();
+      assert.equal(messages.filter(m => m.type === "TRANSFER_TO_DESTINATION").length, 1, scenario);
+      t.mock.timers.tick(9999);
+      assert.equal(byId("modal"), null, scenario);
+      if (scenario === "fast" || scenario === "early-fail") {
+        paste.resolve(scenario === "fast" ? ok : failure);
+        await flow;
+        const original = byId("modal")?.contextGeneratorCopyOwner;
+        assert.ok(original, "existing successful backup or failed-paste recovery");
+        t.mock.timers.tick(10001);
+        assert.equal(byId("modal").contextGeneratorCopyOwner, original, "no extra offer on a settled handoff");
+        continue;
+      }
+      if (scenario === "cancel") hooks.runtimeMessageListeners[0]({ type: "CANCEL_TRANSFER", transferId: trace.id }, {}, () => {});
+      if (scenario === "switch") { hooks.navigate("/chat/other"); hooks.navigate("/chat/source"); }
+      if (scenario === "existing") {
+        const existing = hooks.document.createElement("div");
+        existing.id = "context-generator-fallback-modal";
+        existing.contextGeneratorRecovery = { transferId: trace.id };
+        t.mock.timers.tick(1);
+        assert.equal(byId("modal"), existing);
+        existing.remove();
+        paste.resolve(ok); await flow;
+        assert.equal(byId("modal"), null, "do not reopen a fallback the user already closed");
+        continue;
+      }
+      const before = messages.length;
+      t.mock.timers.tick(1);
+      if (["cancel", "switch"].includes(scenario)) {
+        assert.equal(byId("modal"), null, scenario);
+        paste.resolve(ok); await flow;
+        assert.equal(byId("modal"), null, "late result cannot reopen a stale box");
+        continue;
+      }
+      const modal = byId("modal"), owner = modal.contextGeneratorCopyOwner;
+      assert.equal(byId("text").value, carry);
+      assert.match(byId("desc").textContent, /check Grok before pasting/i);
+      assert.equal(trace.completed, false, "paste is still running");
+      modal.focus = () => assert.fail("passive offer must not move focus");
+      t.mock.timers.tick(1);
+      assert.equal(messages.length, before, "offer does not call worker, switch tabs, or change the attempt");
+      assert.equal(writes.length, 0, "showing the offer does not touch the clipboard");
+      if (scenario === "copy" || scenario === "denied") {
+        byId("copy").click();
+        assert.deepEqual(writes, [carry], "clipboard starts in the click without waiting on cancellation");
+        const stops = messages.filter(m => m.type === "CANCEL_TRANSFER");
+        assert.equal(stops.length, 1);
+        assert.equal(stops[0].transferId, trace.id);
+        assert.equal(stops[0].preserveDestination, true, "no closing the target tab");
+        await drain();
+        if (scenario === "denied") {
+          assert.match(byId("copy").textContent, /manually/);
+          byId("copy").click(); await drain();
+          assert.deepEqual(writes, [carry, carry], "retry keeps the exact complete summary");
+        }
+        else assert.equal(byId("modal"), null, "source copy success dismisses immediately");
+      } else if (scenario === "close") byId("dismiss").click();
+      else if (scenario === "late-switch") { hooks.navigate("/chat/other"); hooks.navigate("/chat/source"); }
+      else if (scenario === "timeout") t.mock.timers.tick(50000);
+      paste.resolve(scenario === "fail" ? failure : ok);
+      await flow;
+      if (["close", "copy", "late-switch", "sent"].includes(scenario)) assert.equal(byId("modal"), null, scenario);
+      else assert.equal(byId("modal")?.contextGeneratorCopyOwner, owner, "late outcome does not replace the box or clipboard owner");
+      assert.equal(messages.filter(m => m.type === "TRANSFER_TO_DESTINATION").length, 1);
+      if (["settled-copy", "newer-attempt"].includes(scenario)) {
+        const newer = scenario === "newer-attempt" && hooks.beginTransferAttempt("gemini", "new transfer");
+        byId("copy").click(); await drain();
+        assert.deepEqual(writes, [carry], "settled source backup is clipboard-only");
+        if (newer) assert.equal(newer.cancelled, undefined, "a new attempt is not cancelled by the old box");
+      }
+      assert.equal(messages.filter(m => m.type === "CANCEL_TRANSFER").length, ["copy", "denied", "timeout"].includes(scenario) ? 1 : 0,
+        "only deliberate Copy of the pending attempt or its existing hard timeout stops delivery");
+    } finally {
+      summary.resolve({ ok: true, summary: carry }); paste.resolve(ok);
+      hooks.teardownContextGeneratorInstance();
+    }
+  }
+});
+
 test("handoff copy confirms in the source Zen notice before revocation replies and ignores double clicks", async () => {
   const copied = [], messages = [];
   let acknowledge, finishPaste;
