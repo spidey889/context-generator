@@ -980,6 +980,24 @@ test("native modal editors cannot replace the verified chat composer", () => {
   }
 });
 
+test("ChatGPT arrival skips unknown or ambiguous paint without treating it as blank or as paste evidence", () => {
+  const script = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,", "      readChatGptSwitchPaint, scrapeConversationText,"));
+  const hooks = loadPlatformContent([], "chatgpt.com", { initialScript: script });
+  let entries = [{ name: "hidden", startTime: 0 }, { name: "visible", startTime: 50 }];
+  let paints = [{ name: "first-contentful-paint", startTime: 110 }];
+  hooks.window.navigation.currentEntry = { index: 0 };
+  hooks.window.performance = { timeOrigin: 10000, getEntriesByType: key => key === "paint" ? paints : entries };
+  const read = origin => hooks.readChatGptSwitchPaint(origin);
+  assert.equal(read(10000), 60);
+  assert.equal(read(9999), null, "replacement document or another navigation");
+  assert.equal(read(null), null, "manual tab without ownership proof");
+  paints = []; assert.equal(read(10000), null, "missing paint is not evidence of blank pixels");
+  paints = [{ name: "first-contentful-paint", startTime: 30 }]; assert.equal(read(10000), 0);
+  entries.push({ name: "hidden", startTime: 150 }, { name: "visible", startTime: 160 }); assert.equal(read(10000), null);
+  entries = [{ name: "visible", startTime: 0 }]; assert.equal(read(10000), null);
+  hooks.window.performance.getEntriesByType = () => { throw Error("unavailable"); }; assert.equal(read(10000), null);
+});
+
 // Exercise the actual document-start bridge and worker before document-end UI.
 test("only the first, owned ChatGPT paste document can defer its next picker", async () => {
   const bridge = fs.readFileSync(path.join(__dirname, "../extension/chatgpt-json-capture.js"), "utf8");
@@ -4611,6 +4629,12 @@ clockTest("ChatGPT confirms the live composer after replacement and leaves trust
     const prepared = await worker.prepare("chatgpt", sourceTab, trace.deadlineAt, trace.id);
     assert.equal(prepared.ok, true, scenario);
     const destinationTab = worker.operations.created[0].tab;
+    const origin = Date.now();
+    const claim = await worker.request({ type: "CLAIM_INCOMING_PICKER_WARMUP", startedAt: origin }, {
+      id: "cap-context-test", frameId: 0, documentId: "fixture-document", url: "https://chatgpt.com/",
+      tab: { ...destinationTab, active: false, url: "https://chatgpt.com/", openerTabId: sourceTab.id }
+    });
+    assert.equal(claim.defer, true, scenario);
     destination = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: message => {
       if (message.type === "RECORD_PASTE_CHECKPOINT" && message.checkpoint === "verified") verified.push(message);
       return worker.request(message, { id: "cap-context-test", frameId: 0, tab: destinationTab });
@@ -4661,6 +4685,12 @@ clockTest("ChatGPT confirms the live composer after replacement and leaves trust
       }
       return true;
     };
+    destination.window.navigation.currentEntry = { index: 0 };
+    const latePaint = scenario !== "retained replacement";
+    destination.window.performance.timeOrigin = origin;
+    destination.window.performance.getEntriesByType = type => type === "visibility-state"
+      ? [{ name: "hidden", startTime: 0 }, { name: "visible", startTime: 20 }]
+      : type === "paint" ? [{ name: "first-contentful-paint", startTime: latePaint ? 320 : 10 }] : [];
     const destinationCopy = registerPasteBackupNotice(destination);
     installRecoveryDialogDom(destination);
 
@@ -4669,6 +4699,14 @@ clockTest("ChatGPT confirms the live composer after replacement and leaves trust
 
     assert.equal(workerReply.ok, success, scenario);
     assert.equal(workerReply.userSent === true, sent, scenario);
+    if (scenario === "ordinary" || scenario === "retained replacement" || scenario === "Send click clears the composer") {
+      assert.deepEqual(JSON.parse(JSON.stringify(workerReply.timing.paste.chatGptSwitch)), {
+        firstContentPaintAfterRevealMs: latePaint ? 300 : 0, outcome: sent ? "send_observed" : "exact_draft"
+      }, scenario);
+    }
+    if (!success || scenario === "Send Enter from the replacement navigates")
+      assert.equal(workerReply.timing?.paste?.chatGptSwitch, undefined, scenario);
+
     assert.equal(verified.length, success ? 1 : 0, scenario);
     assert.equal(oldEditor.isConnected, true, scenario);
     assert.equal(oldEditor.innerText, carry, scenario);

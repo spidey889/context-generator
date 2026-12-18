@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-deepseek-copy-and-source-takeover-v279";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-owned-chatgpt-paint-check-v280";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1105,7 +1105,7 @@
         addOwnedEventListener(window, "pagehide", stopWaitingForBackup);
         addOwnedEventListener(document, "visibilitychange", showCopyBackup);
       } else showCopyBackup();
-      pasteIntoPlatform(message.text, message.destination, message.transferId, message.deadlineAt, message.sourceTabId)
+      pasteIntoPlatform(message.text, message.destination, message.transferId, message.deadlineAt, message.sourceTabId, message.chatGptArrivalOrigin)
         .then(({ diagnostics, userSent, ...timing }) => {
           if (userSent) stopWaitingForBackup();
           finishStatus(userSent ? null : true);
@@ -3444,6 +3444,7 @@
         composerWaitMs: pasteDetail.paste?.composerWaitMs ?? null,
         pageLoadMs: pasteDetail.paste?.pageLoadMs ?? null,
         pasteMs: pasteDetail.paste?.pasteMs ?? pasteDetail.pasteMs ?? null,
+        ...(pasteDetail.paste?.chatGptSwitch ? { chatGptSwitch: pasteDetail.paste.chatGptSwitch } : {}),
         tabId: pasteDetail.tabId ?? null
       },
       timeline: trace.marks.map((mark) => ({
@@ -3627,7 +3628,23 @@
     } catch { return undefined; } // Optional diagnosis must never affect pasting.
   }
 
-  async function pasteIntoPlatform(text, destinationId, transferId = null, deadlineAt = null, sourceTabId = null) {
+  // First content paint can include extension text. This compares browser timestamps, not
+  // pixels, and cannot diagnose a later gray frame. Missing evidence stays unknown.
+  function readChatGptSwitchPaint(origin) {
+    try {
+      const perf = window.performance;
+      if (!Number.isFinite(origin) || origin !== perf?.timeOrigin || document.visibilityState !== "visible"
+          || currentPlatform?.id !== "chatgpt" || window.location.href !== "https://chatgpt.com/"
+          || window.navigation?.currentEntry?.index !== 0) return null;
+      const states = perf.getEntriesByType("visibility-state");
+      if (states.length !== 2 || states[0].name !== "hidden" || states[1].name !== "visible") return null;
+      const paint = perf.getEntriesByType("paint").find(entry => entry.name === "first-contentful-paint");
+      if (!Number.isFinite(paint?.startTime) || !Number.isFinite(states[1].startTime)) return null;
+      return Math.round(Math.max(0, paint.startTime - states[1].startTime));
+    } catch { return null; }
+  }
+
+  async function pasteIntoPlatform(text, destinationId, transferId = null, deadlineAt = null, sourceTabId = null, chatGptArrivalOrigin = null) {
     const startedAt = Date.now();
     const diagnostics = { version: 1, diagnostics_revision: 3, last_operation: "paste_start", editor_insert_attempted: false, summary_chars: text?.length || 0,
       document_ready_state: document.readyState,
@@ -3660,11 +3677,17 @@
     };
     reportCheckpoint("received");
     try {
-      const timing = await pasteIntoPlatformObserved(text, destinationId, transferId, deadlineAt, sourceTabId, diagnostics, startedAt, reportCheckpoint);
+      const timing = await pasteIntoPlatformObserved(text, destinationId, transferId, deadlineAt, sourceTabId, diagnostics, startedAt, reportCheckpoint, chatGptArrivalOrigin);
       globalThis.CapTransferDiagnostics?.update(diagnostics, { paste_ms: Date.now() - startedAt, last_operation: "paste_complete" });
       globalThis.CapTransferDiagnostics?.event(diagnostics, "paste_complete", Date.now() - startedAt, "paste_events");
       return { ...timing, diagnostics: globalThis.CapTransferDiagnostics?.snapshot(diagnostics) || null };
     } catch (error) {
+      const ms = readChatGptSwitchPaint(chatGptArrivalOrigin);
+      if (ms !== null) {
+        // A failure may not return a receipt to the source. No content/IDs, storage,
+        // network, retry or UI: keep this clue only in this destination's console.
+        try { console.debug("[Cap Context] ChatGPT arrival", { firstContentPaintAfterRevealMs: ms, outcome: "unconfirmed" }); } catch {}
+      }
       globalThis.CapTransferDiagnostics?.update(diagnostics, { paste_ms: Date.now() - startedAt });
       globalThis.CapTransferDiagnostics?.failure(diagnostics, error, "destination", Date.now() - startedAt);
       error.diagnostics = globalThis.CapTransferDiagnostics?.snapshot(diagnostics) || null;
@@ -3682,7 +3705,7 @@
     }
   }
 
-  async function pasteIntoPlatformObserved(text, destinationId, transferId, deadlineAt, sourceTabId, diagnostics, diagnosticStartedAt, reportCheckpoint) {
+  async function pasteIntoPlatformObserved(text, destinationId, transferId, deadlineAt, sourceTabId, diagnostics, diagnosticStartedAt, reportCheckpoint, chatGptArrivalOrigin) {
     if (remoteFeatureDisabled("automaticPaste")) throw remoteDisabledError("automaticPaste");
     if (cancelledTransferIds.has(transferId)) throw createTransferCancelledError();
     checkTransferDeadline({ deadlineAt });
@@ -3732,6 +3755,19 @@
         schedulePostActivationPasteRecheck(trimmedText, destination, deadlineAt, guard);
         retainedGuard = true;
       }
+      // The ordinary verifier deliberately accepts some formatting/word changes.
+      // Do not describe those as an exact draft, infer delivery from paint, or
+      // reread/modify the editor just for this optional local observation.
+      if (Number.isFinite(chatGptArrivalOrigin)) try {
+        const afterRevealMs = readChatGptSwitchPaint(chatGptArrivalOrigin);
+        if (afterRevealMs !== null) {
+          const cache = editorVerificationCache;
+          const outcome = guard.userSent ? "send_observed"
+            : !guard.userHandled && cache?.text === trimmedText && cache.actualText === trimmedText && isLiveChatGptPasteEditor(guard.verifiedInput)
+              ? "exact_draft" : "unconfirmed";
+          timing.chatGptSwitch = { firstContentPaintAfterRevealMs: afterRevealMs, outcome };
+        }
+      } catch { /* Observation never changes a verified result. */ }
       return timing;
     } finally {
       globalThis.CapTransferDiagnostics?.update(diagnostics, { ...observeDestinationPageState(),

@@ -211,6 +211,8 @@ chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
     // even if the user comes back before the pending browser lookup resolves.
     if (changeInfo.url) {
       for (const operation of transferOperations.values()) {
+        if (operation.chatGptArrival?.tabId === tabId && changeInfo.url !== DESTINATIONS.chatgpt.url)
+          delete operation.chatGptArrival;
         if (operation.incomingPickerWarmup?.tabId === tabId && changeInfo.url !== DESTINATIONS.chatgpt.url)
           delete operation.incomingPickerWarmup;
         if (operation.sourceTabId === tabId && operation.preparingSourceUrl
@@ -225,6 +227,8 @@ chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
   // though its tab ID survives. Record the observed interruption in the worker.
   const interruptedAt = Date.now();
   for (const operation of transferOperations.values()) {
+    if (operation.chatGptArrival?.tabId === tabId && changeInfo.url && changeInfo.url !== DESTINATIONS.chatgpt.url)
+      delete operation.chatGptArrival;
     const fresh = operation.incomingPickerWarmup;
     if (fresh?.tabId === tabId) {
       if (fresh.sawLoading || (changeInfo.url && changeInfo.url !== DESTINATIONS.chatgpt.url)) delete operation.incomingPickerWarmup;
@@ -1393,6 +1397,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             && message.startedAt >= fresh.openedAt - 2
             && !remoteFeatureDisabled("transfers", operation.sourcePlatform, "chatgpt")
             && !remoteFeatureDisabled("automaticPaste", operation.sourcePlatform, "chatgpt")) {
+          // Associate the optional paint sample with the first positively owned document only.
+          operation.chatGptArrival = { tabId: tab.id, timeOrigin: message.startedAt };
           sendResponse({ defer: true, until: fresh.until }); return false;
         }
       }
@@ -3181,6 +3187,8 @@ async function pasteIntoDestinationTab(
         transferId,
         sourceTabId: operation?.sourceTabId ?? null,
         deadlineAt: trace?.deadlineAt,
+        ...(destinationId === "chatgpt" && operation?.chatGptArrival?.tabId === tabId
+          ? { chatGptArrivalOrigin: operation.chatGptArrival.timeOrigin } : {}),
         ...(reloadUrl ? { restoreCopyOnReload: true } : {})
       },
       deadline - Date.now(),

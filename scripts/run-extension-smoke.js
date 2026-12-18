@@ -381,6 +381,8 @@ async function createSmokeExtension(tempRoot, origin) {
       `const DESTINATION_LANDING_PATHS = ${JSON.stringify(smokeLandingPaths)};`, "new-chat landing paths");
   };
   platformSource = translateLandingPaths(platformSource);
+  platformSource = replaceOnce(platformSource, 'window.location.href !== "https://chatgpt.com/"',
+    `window.location.href !== ${JSON.stringify(`${origin}/destination?${SMOKE_PLATFORM_QUERY}=chatgpt`)}`, "owned ChatGPT paint-check landing");
   if (DOM_ESTIMATE_SMOKE) {
     // Hold the fixture's DOM read (not its independent native count) so the
     // installed handoff can be inspected/cancelled while capture is outstanding.
@@ -4369,6 +4371,16 @@ async function run() {
       assert.ok(remoteStats.destinationTiming.composerWaitMs >= CHATGPT_COMPOSER_DELAY_MS,
         "The real paste receiver must wait through the entire composer delay.");
       assert.equal(state.destinationRequests, 1, "A slow composer must not open another destination.");
+      // Read the real browser timeline independently. No screenshot or live chat data.
+      const paints = await destinationSession.evaluate(`({
+        states: performance.getEntriesByType('visibility-state').map(x => [x.name, x.startTime]),
+        paint: performance.getEntriesByName('first-contentful-paint', 'paint')[0]?.startTime ?? null
+      })`);
+      if (paints.states.map(entry => entry[0]).join(",") === "hidden,visible" && paints.paint !== null) {
+        assert.deepEqual(remoteStats.destinationTiming.chatGptSwitch, {
+          firstContentPaintAfterRevealMs: Math.round(Math.max(0, paints.paint - paints.states[1][1])), outcome: "exact_draft"
+        }, "The local exact-draft receipt should match the native Brave visibility/paint timeline.");
+      }
       assert.deepEqual(await destinationSession.evaluate(`({
         writes: window.__capChatGptWrites, sends: window.__capContextSmokeSendClicks, submits: window.__capChatGptSubmissions
       })`), { writes: 1, sends: 0, submits: 0 }, "Insert exactly one unsent draft.");
