@@ -786,7 +786,7 @@
       // Display those old receipts like new ones without rewriting their data.
       const legacyPasteWarning = stats.status === "paste_incomplete";
       const status = stats.status === "completed" || legacyPasteWarning ? "Completed"
-        : stats.status === "copy_ready" ? "Copy box shown" : "Failed";
+        : stats.status === "copy_ready" ? "Copy box shown" : stats.status === "cancelled" ? "Cancelled" : "Failed";
       const timeline = (stats.timeline || []).map(step =>
         legacyPasteWarning && step.label === "draft may be incomplete" ? { ...step, label: "transfer complete" } : step);
 
