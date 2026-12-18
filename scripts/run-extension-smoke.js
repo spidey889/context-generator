@@ -369,6 +369,10 @@ async function createSmokeExtension(tempRoot, origin) {
   // Production guards use native new-chat routes; the isolated server puts all
   // destination composers at /destination. Translate only the copied extension
   // so the smoke still exercises route ownership rather than disabling it.
+  const receiverBridgePath = path.join(extensionRoot, "chatgpt-json-capture.js");
+  const bridgeSource = await fs.promises.readFile(receiverBridgePath, "utf8");
+  await fs.promises.writeFile(receiverBridgePath, replaceOnce(bridgeSource, 'const landing = "https://chatgpt.com/";',
+    `const landing = ${JSON.stringify(`${origin}/destination?${SMOKE_PLATFORM_QUERY}=chatgpt`)};`, "ChatGPT receiver hint landing"));
   const smokeLandingPaths = Object.fromEntries(Object.keys(platformUrls).map(id => [id, ["/destination"]]));
   const translateLandingPaths = source => {
     const declaration = source.match(/const DESTINATION_LANDING_PATHS = \{[\s\S]*?\n\s*\};/)?.[0];
@@ -611,6 +615,7 @@ function destinationFixture() {
 <head>
   <meta charset="utf-8">
   <title>Cap Context smoke destination</title>
+  ${CHATGPT_DELAYED_COMPOSER_SMOKE ? '<script src="/incoming-document-parser.js"></script>' : ""}
   <style>
     body{margin:0;min-height:100vh;background:#f4f0e8;color:#26221e;font:16px system-ui}
     form{position:fixed;left:50%;bottom:34px;width:min(760px,calc(100vw - 48px));transform:translateX(-50%);padding:18px;background:white;border:1px solid #d8d0c4;border-radius:18px}
@@ -1184,6 +1189,14 @@ async function startFixtureServer() {
       await new Promise(resolve => setTimeout(resolve, 1500));
       response.writeHead(200, { "Content-Type": "application/javascript" });
       response.end("window.__capContextSmokeLoadFinished = true;");
+      return;
+    }
+    if (CHATGPT_DELAYED_COMPOSER_SMOKE && url.pathname === "/incoming-document-parser.js") {
+      // Exercise an actual cold document: the document-start ownership hint can
+      // arrive while the parser is busy, without blocking production startup.
+      await new Promise(resolve => setTimeout(resolve, 300));
+      response.writeHead(200, { "Content-Type": "application/javascript" });
+      response.end("/* synthetic parser-blocking resource */");
       return;
     }
     if (url.pathname === "/destination") {
@@ -4213,8 +4226,10 @@ async function run() {
         session.getExtensionContextId()), "ChatGPT searching before any composer mounts");
       // Start the delay when the real receiver first looks for an editor, not
       // when the tab opens or the summary starts. The HTML itself is ready.
-      const before = await session.evaluate(`({ ready: document.readyState, editor: Boolean(document.querySelector("textarea, [contenteditable]")) })`);
-      assert.deepEqual(before, { ready: "complete", editor: false });
+      const before = await session.evaluate(`({ ready: document.readyState, editor: Boolean(document.querySelector("textarea, [contenteditable]")),
+        picker: Boolean(document.getElementById("context-generator-destination-sheet")) })`);
+      assert.deepEqual(before, { ready: "complete", editor: false, picker: false },
+        "An owned cold ChatGPT receiver should start a paste without first building its onward picker.");
       await session.evaluate(`new Promise(resolve => setTimeout(() => {
         const area = document.getElementById("chatgpt-typing-area");
         area.innerHTML = '<div class="ProseMirror" contenteditable="true" role="textbox" aria-label="Ask ChatGPT"></div>';
@@ -4357,6 +4372,8 @@ async function run() {
       assert.deepEqual(await destinationSession.evaluate(`({
         writes: window.__capChatGptWrites, sends: window.__capContextSmokeSendClicks, submits: window.__capChatGptSubmissions
       })`), { writes: 1, sends: 0, submits: 0 }, "Insert exactly one unsent draft.");
+      await waitFor(() => destinationSession.evaluate('Boolean(document.getElementById("context-generator-destination-sheet"))'),
+        "the hidden onward picker to warm after the visible ChatGPT composer appears");
       process.stdout.write("✓ DeepSeek Orb → ChatGPT: composer absent for 5.2 seconds, exact draft written once, no Send.\n");
     }
     const finishStart = remoteStats.timeline.find(mark => mark.label === "handoff finish start");

@@ -979,6 +979,114 @@ test("native modal editors cannot replace the verified chat composer", () => {
   }
 });
 
+// Exercise the actual document-start bridge and worker before document-end UI.
+test("only the first, owned ChatGPT paste document can defer its next picker", async () => {
+  const bridge = fs.readFileSync(path.join(__dirname, "../extension/chatgpt-json-capture.js"), "utf8");
+  const landing = "https://chatgpt.com/";
+  const sourceTab = { id: 9, url: "https://claude.ai/chat/source", windowId: 1, index: 0 };
+  for (const scenario of ["owned", "manual visible", "manual hidden", "other tab", "other opener", "reload", "late reply",
+      "navigated", "reused", "older document", "paused", "missing reply", "during reply away/back", "after reply away/back", "foreground after claim", "explicit click"]) {
+    const owns = !scenario.startsWith("manual");
+    const remoteConfig = { version: 1, disabled: scenario === "paused" ? { automaticPaste: ["chatgpt"] } : {} };
+    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig });
+    const { tabId } = owns ? await worker.prepare("chatgpt", sourceTab, Date.now() + 60000) : { tabId: 321 };
+    const visibility = scenario === "manual visible" ? "visible" : "hidden";
+    const hooks = loadPlatformContent([], "chatgpt.com", { visibilityState: visibility });
+    installRecoveryDialogDom(hooks);
+    const fonts = [], create = hooks.document.createElement;
+    let logoDecodes = 0;
+    hooks.document.createElement = tag => {
+      const element = create(tag);
+      if (tag === "img") element.decode = async () => { logoDecodes++; };
+      return element;
+    };
+    hooks.document.fonts = { load: async font => fonts.push(font) };
+    const sender = { id: "cap-context-test", frameId: 0, documentId: "fixture-document", url: landing, tab: {
+      id: scenario === "other tab" ? tabId + 1 : tabId, active: visibility === "visible", url: landing,
+      openerTabId: scenario === "other opener" ? sourceTab.id + 1 : sourceTab.id } };
+    if (scenario === "reused") { worker.changeTabUrl(tabId, landing + "c/other"); worker.changeTabUrl(tabId, landing); }
+    if (scenario === "navigated") sender.tab.pendingUrl = landing + "c/other";
+    const navigation = new EventTarget(); navigation.currentEntry = { index: 0 };
+    const win = { navigation, postMessage() {} }; win.top = win;
+    const msg = { type: "CLAIM_INCOMING_PICKER_WARMUP", startedAt: Date.now() };
+    let calls = 0, settle;
+    const parked = new Promise(resolve => { settle = resolve; });
+    const context = { window: win, location: new URL(landing), document: { visibilityState: visibility },
+      performance: { timeOrigin: scenario === "older document" ? 1 : Date.now(),
+        getEntriesByType: () => [{ type: scenario === "reload" ? "reload" : "navigate" }] },
+      chrome: { runtime: { sendMessage: async message => {
+        calls++;
+        if (scenario === "missing reply") throw Error("receiver unavailable");
+        const reply = await worker.request(message, sender);
+        if (scenario === "late reply" || scenario === "during reply away/back") await parked;
+        return reply;
+      } } }, console: { info() {} } };
+    vm.runInNewContext(bridge, context);
+    if (scenario === "late reply") win.__contextGeneratorPlatformLoaded = "already started";
+    const roundTrip = () => {
+      for (const url of [landing + "c/other", landing]) {
+        context.location = new URL(url);
+        navigation.dispatchEvent(new Event("currententrychange"));
+      }
+    };
+    if (scenario === "during reply away/back") { await new Promise(setImmediate); roundTrip(); }
+    settle(); await new Promise(setImmediate);
+    if (scenario === "after reply away/back") roundTrip();
+    if (scenario === "foreground after claim") hooks.setVisibility("visible");
+    hooks.window.__capIncomingPickerWarmup = win.__capIncomingPickerWarmup;
+    hooks.scheduleDestinationSheetPreload();
+    const deferred = ["owned", "foreground after claim", "explicit click"].includes(scenario);
+    assert.equal(Boolean(hooks.document.getElementById("context-generator-destination-sheet")), !deferred, scenario);
+    assert.equal(fonts.length, deferred ? 0 : 1, scenario);
+    assert.equal(logoDecodes > 0, !deferred, scenario);
+    if (scenario === "manual visible" || scenario === "reload") assert.equal(calls, 0, scenario);
+    if (deferred) {
+      assert.equal((await worker.request(msg, { ...sender, documentId: "later-document" })).defer, false);
+      hooks.scheduleDestinationSheetPreload();
+      assert.equal(fonts.length, 0);
+      // An explicit open must work immediately even before any idle work.
+      hooks.toggleDestinationSheet();
+      assert.equal(hooks.document.getElementById("context-generator-destination-sheet").getAttribute("aria-hidden"), "false");
+    }
+    assert.equal(worker.operations.created.length, owns ? 1 : 0, scenario);
+    assert.equal(worker.operations.sent.some(x => x.message.type === "PASTE_CONTEXT"), false);
+    assert.deepEqual(worker.operations.updated, []);
+  }
+});
+
+clockTest("an incoming picker resumes on a visible attribute-only composer without the orb or focus, or falls back at expiry", async t => {
+  for (const scenario of ["attribute only", "navigation", "expired", "teardown"]) {
+    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea", "data-display": "none" } });
+    const hooks = loadPlatformContent([editor], "chatgpt.com", { visibilityState: "hidden", remoteControls: true });
+    installRecoveryDialogDom(hooks);
+    const fonts = []; hooks.document.fonts = { load: async value => fonts.push(value) };
+    hooks.applyRemoteControls({ version: 1, disabled: { inlineOrb: ["chatgpt"] } });
+    hooks.window.__capIncomingPickerWarmup = { landing: hooks.window.location.href, until: Date.now() + 1000 };
+    hooks.scheduleDestinationSheetPreload();
+    const activeWatch = () => hooks.mutationObservers.find(o => o.observed.some(({ options }) =>
+      options.attributes && options.attributeFilter?.includes("contenteditable")));
+    assert.equal(activeWatch(), undefined, "do not watch mutations in a hidden receiving tab");
+    hooks.setVisibility("visible");
+    const watch = activeWatch();
+    assert.ok(watch, "visible incoming tab gets an independent, temporary readiness watch");
+    const paint = () => hooks.animationFrameCallbacks.splice(0).forEach(cb => cb());
+    paint(); t.mock.timers.tick(1);
+    assert.equal(fonts.length, 0, "do not warm for a hidden fallback editor");
+    if (scenario === "attribute only") {
+      editor.setAttribute("data-display", "block"); // The existing editor became visible, without a child or focus event.
+      watch.callback([{ type: "attributes", target: editor, attributeName: "style" }]);
+      paint(); t.mock.timers.tick(1);
+    } else if (scenario === "navigation") {
+      hooks.navigate("/c/other"); t.mock.timers.tick(1);
+    } else if (scenario === "expired") t.mock.timers.tick(1001);
+    else { hooks.teardownContextGeneratorInstance(); t.mock.timers.tick(1001); }
+    assert.equal(activeWatch(), undefined, scenario);
+    assert.equal(fonts.length, scenario === "teardown" ? 0 : 1, scenario);
+    assert.equal(hooks.document.getElementById("context-generator-bubble"), null, "the orb stays disabled");
+    assert.equal(hooks.document.activeElement, null, "do not take focus");
+  }
+});
+
 test("picker UI preloads while page resources are loading without opening or starting a transfer", async () => {
   const messages = [];
   const hooks = loadPlatformContent([], "chatgpt.com", {
