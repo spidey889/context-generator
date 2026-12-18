@@ -1957,8 +1957,7 @@ async function verifyDraftTransfer({ sourceSession, devToolsPort, origin, state,
   "the signed draft report with both recovery boxes");
   await waitFor(() => telemetryFixture.verifyDraftOutcome(completeDraft).then(() => true), "the saved complete draft report");
   process.stdout.write("✓ The native login/signup clue reached the saved diagnosis without page text or URLs.\n");
-  // Source copying keeps the modal and existing feedback; only destination
-  // recovery fades into the copied notice.
+  // A confirmed source copy closes immediately. Destination recovery has its own fade.
   await verifyRecoveryPalette(sourceSession, sourceSession.getExtensionContextId());
   await verifyDestinationCopyNotice(destination, destination.getExtensionContextId());
   // The ordinary remote summary has no hidden local-carry wrapper. Exercise
@@ -2187,7 +2186,7 @@ async function verifyCopyNoticeTeardown(session, contextId) {
   process.stdout.write("✓ Reduced motion skips the fade; teardown releases pending Copy again without changing replacement-instance UI.\n");
 }
 
-async function verifyRecoveryPalette(session, contextId, { nativeCopy = false } = {}) {
+async function verifyRecoveryPalette(session, contextId, { nativeCopy = false, sourceSummary = true } = {}) {
   await session.call("Emulation.setFocusEmulationEnabled", { enabled: true });
   const result = await session.evaluate(`(async () => {
     const modal = document.getElementById("context-generator-fallback-modal");
@@ -2253,6 +2252,28 @@ async function verifyRecoveryPalette(session, contextId, { nativeCopy = false } 
         const color = ["initial", "transparent"].includes(copy.style.backgroundColor) ? "rgba(0, 0, 0, 0)" : copy.style.backgroundColor;
         return computed.backgroundImage === image && computed.backgroundColor === color && computed.color === copy.style.color;
       };
+      if (${sourceSummary}) {
+        // A failed source copy must leave a usable, fully selected backup.
+        // Retry on that very box: success must dismiss it, not reset its button.
+        const payload = modal.contextGeneratorCopyText;
+        failCopy = true;
+        copy.click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const manualText = modal.querySelector("textarea");
+        const failurePreserved = modal.isConnected && copiedText === null
+          && copy.textContent === "Select text and copy manually" && buttonPalettePreserved()
+          && manualText.value === payload && manualText.selectionStart === 0
+          && manualText.selectionEnd === manualText.value.length;
+        failCopy = false;
+        copy.click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        const notice = document.getElementById("context-generator-error-overlay");
+        const successPreserved = !modal.isConnected && !document.getElementById("context-generator-fallback-modal")
+          && copiedText === payload && notice?.getAttribute("role") === "status"
+          && document.getElementById("context-generator-error-title")?.textContent === "Copied.";
+        return { available: true, checked: cases.length, preserved, titleBackgroundPreserved,
+          focusPreserved, failurePreserved, successPreserved };
+      }
       copy.click();
       await new Promise(resolve => setTimeout(resolve, 0));
       const successPreserved = copy.textContent === "Copied!" && buttonPalettePreserved()
@@ -2297,20 +2318,24 @@ async function verifyRecoveryPalette(session, contextId, { nativeCopy = false } 
         element.style.removeProperty("--darkreader-inline-" + key);
       }
       dismiss.removeAttribute("data-darkreader-inline-outline");
-      copy.replaceChildren(...originalContent);
-      copy.style.setProperty("background", originalBackground, "important");
-      copy.style.setProperty("color", originalColor, "important");
-      document.getElementById("context-generator-fallback-text").setSelectionRange(0, 0);
-      modal.contextGeneratorSetExpanded?.(false);
-      copy.focus();
+      if (modal.isConnected) {
+        copy.replaceChildren(...originalContent);
+        copy.style.setProperty("background", originalBackground, "important");
+        copy.style.setProperty("color", originalColor, "important");
+        modal.querySelector("textarea").setSelectionRange(0, 0);
+        modal.contextGeneratorSetExpanded?.(false);
+        copy.focus();
+      }
     }
   })()`, contextId);
   assert.equal(result.available, true, "The recovery dialog must be available after delivery.");
-  for (const key of ["preserved", "titleBackgroundPreserved", "focusPreserved", "successPreserved", "resetPreserved", "failurePreserved", "nativeCopyPreserved"]) {
+  const expected = ["preserved", "titleBackgroundPreserved", "focusPreserved", "failurePreserved", "successPreserved"];
+  if (!sourceSummary) expected.push("resetPreserved", "nativeCopyPreserved");
+  for (const key of expected) {
     assert.equal(result[key], true, `Dark Reader must not override recovery ${key}: ${JSON.stringify(result)}`);
   }
   if (nativeCopy) process.stdout.write("✓ Compact draft preview expands/collapses; Clipboard API, native fallback and manual selection keep the complete carry.\n");
-  process.stdout.write(`✓ Recovery dialog: ${result.checked} palette checks resist Dark Reader; focus, copy success/reset/failure colors preserved.\n`);
+  process.stdout.write(`✓ Recovery dialog: ${result.checked} palette checks resist Dark Reader; ${sourceSummary ? "failed copy retained the source box and successful retry dismissed it" : "focus and copy success/reset/failure colors preserved"}.\n`);
 }
 
 async function verifyChatGptComposerReload({ sourceSession, devToolsPort, origin }) {
@@ -3070,8 +3095,9 @@ async function run() {
       const draftRecovery = process.env.CAP_CONTEXT_DRAFT_RECOVERY_SMOKE === "1";
       await sourceSession.evaluate(draftRecovery ? "window.__capSmokeShowDraftRecovery()" : "window.__capSmokeShowRecovery()", contextId);
       if (draftRecovery) await verifyCompactDraftPayload(sourceSession, contextId);
-      await verifyRecoveryPalette(sourceSession, contextId, { nativeCopy: draftRecovery });
+      await verifyRecoveryPalette(sourceSession, contextId, { nativeCopy: draftRecovery, sourceSummary: !draftRecovery });
       if (process.env.CAP_CONTEXT_RECOVERY_SCREENSHOT) {
+        if (!draftRecovery) await sourceSession.evaluate("window.__capSmokeShowRecovery()", contextId);
         const shot = await sourceSession.call("Page.captureScreenshot", { format: "png" });
         await fs.promises.writeFile(path.resolve(process.env.CAP_CONTEXT_RECOVERY_SCREENSHOT), Buffer.from(shot.data, "base64"));
         await sourceSession.call("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
