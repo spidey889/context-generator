@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-source-copy-confirmed-v274";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-incoming-picker-warmup-v276";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -616,6 +616,7 @@
   let destinationSheetAnimationFrame = null;
   let destinationSheetWarmupTimer = null;
   let destinationSheetPreloadScheduled = false;
+  let incomingPickerWarmupPending = false;
   let destinationSheetPathname = null;
   let pickerJsonCapture = null;
   let pendingJsonCapture = Promise.resolve();
@@ -6861,6 +6862,10 @@
       return null;
     }
     const input = findPlatformInput();
+    if (incomingPickerWarmupPending && input && document.visibilityState === "visible") {
+      incomingPickerWarmupPending = false;
+      requestAnimationFrame(() => setTimeout(scheduleDestinationSheetPreload, 0));
+    }
     const existingBubble = document.getElementById(BUBBLE_ID) || inlineBubble || transientComposerPlacement?.bubble || null;
     if (!input) {
       if (currentPlatform.id === "claude" && retainClaudeInlineMount(existingBubble, null)) return existingBubble;
@@ -8064,12 +8069,19 @@
   }
 
   function scheduleDestinationSheetPreload() {
-    if (!instanceActive || destinationSheetPreloadScheduled) return;
+    if (!instanceActive || destinationSheetPreloadScheduled || incomingPickerWarmupPending) return;
     if (!document.body) {
       addOwnedEventListener(document, "DOMContentLoaded", scheduleDestinationSheetPreload);
       return;
     }
     removeOwnedEventListener(document, "DOMContentLoaded", scheduleDestinationSheetPreload);
+    const hint = window.__capIncomingPickerWarmup;
+    if (hint) delete window.__capIncomingPickerWarmup;
+    if (currentPlatform.id === "chatgpt" && hint?.landing && window.location.href === hint.landing
+        && Number.isFinite(hint.until) && hint.until > Date.now()) {
+      incomingPickerWarmupPending = true;
+      return; // Explicit orb/toolbar opens still build immediately via ensureDestinationSheet().
+    }
     destinationSheetPreloadScheduled = true;
     if (!ensureLiveExtensionInstance() || isRunning || isDestinationSheetOpen()) return;
     // Start local UI assets as soon as the DOM exists. Waiting for window.load
