@@ -1978,6 +1978,45 @@ test("paste selects a writable contenteditable when another editor is aria-disab
   }
 });
 
+clockTest("DeepSeek paste chooses the interactive textarea, never the visible inert placeholder", async () => {
+  const carry = "A complete unsent carry.";
+  for (const mode of ["ancestor", "self", "disabled", "during-focus", "inert-only", "after-write"]) {
+    const form = new FakeElement({ tag: "form" });
+    const old = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message DeepSeek" } });
+    form.appendChild(old);
+    const real = new FakeElement({ tag: "textarea" });
+    const send = new FakeElement({ tag: "button", text: "Send" });
+    const writes = [];
+    const hooks = loadPlatformContent([form, old, ...(mode === "inert-only" ? [] : [real]), send],
+      "chat.deepseek.com", { pathname: "/a/chat", visibilityState: "hidden" });
+    installRecoveryDialogDom(hooks);
+    assert.equal(hooks.findReadyPlatformInput(), old, "The placeholder really would have won before it became unavailable.");
+    if (mode === "self") old.setAttribute("inert", ""); // Boolean attribute: presence is what matters.
+    if (mode === "ancestor" || mode === "inert-only") form.setAttribute("inert", "");
+    if (mode === "disabled") old.disabled = true;
+    if (mode === "during-focus") old.focus = () => { form.setAttribute("inert", ""); };
+    old.onValueSet = () => { writes.push("old"); if (mode === "after-write") form.setAttribute("inert", ""); };
+    real.onValueSet = () => writes.push("real");
+    const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+      type: "PASTE_CONTEXT", destination: "deepseek", text: carry, transferId: "inert-" + mode
+    }, {}, resolve));
+    if (mode === "after-write") {
+      assert.equal(reply.code, "paste_unconfirmed", "An editor retired during insertion cannot prove delivery.");
+      assert.deepEqual(writes, ["old"], "Do not automatically duplicate a possible draft in the real editor.");
+    } else if (mode === "inert-only") {
+      assert.equal(reply.ok, false);
+      assert.equal(reply.diagnostics.editor_seen, false, "An inert retained input is not a safe destination.");
+      assert.deepEqual(writes, []);
+    } else {
+      assert.equal(reply.ok, true, mode);
+      assert.deepEqual(writes, ["real"], mode);
+      assert.equal(old.value, "", mode);
+      assert.equal(real.value, carry, mode);
+    }
+    assert.equal(send.clicks, 0, mode);
+  }
+});
+
 test("paste retains a verified composer through a temporary disabled state", () => {
   const form = new FakeElement({ tag: "form" });
   const input = new FakeElement({
@@ -2819,7 +2858,7 @@ test("large damaged paste verification finishes without blocking and never confi
   const workLimit = PLATFORM_CONTENT_SOURCE.match(/const PASTE_VERIFICATION_WORK_LIMIT = (\d+);/)[1];
   const worker = new Worker(`
     const {parentPort, workerData} = require('node:worker_threads');
-    const check = new Function('getElementText', 'let editorVerificationCache = null; const PASTE_VERIFICATION_WORK_LIMIT = '+workerData.limit+';'+workerData.code+';return editorContainsText;')(e=>e.value);
+    const check = new Function('getElementText', 'isInertEditor', 'let editorVerificationCache = null; const PASTE_VERIFICATION_WORK_LIMIT = '+workerData.limit+';'+workerData.code+';return editorContainsText;')(e=>e.value, ()=>false);
     const words = Array.from({length:370000},(_,i)=>'term'+i);
     const expected = words.join(' '), damaged = words.map((w,i)=>i%16===0?'changed'+i:w).join(' ');
     const first = check({value:damaged}, expected), unchanged = check({value:damaged}, expected);

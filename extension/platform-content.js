@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-protect-inline-image-drafts-v267";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-inert-paste-target-v268";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -3845,6 +3845,9 @@
             observe({ editor_insert_attempted: true });
             guard?.reportCheckpoint?.("insert_started");
             mayHaveDraft = guard.insert(input) !== false;
+            // Focus can retire this candidate before any write. Rediscover the
+            // usable sibling rather than verifying an editor we never changed.
+            if (!mayHaveDraft && isInertEditor(input)) continue;
           }
 
           let readbackInput = input;
@@ -3853,7 +3856,7 @@
             // A detached editor with no evidence of insertion can still use
             // the existing startup recovery. A hidden, mounted writer may
             // still own the draft; never write a replacement to test that.
-            if (!guard.hasVerifiedDraft && !isHiddenMountedPasteEditor(readbackInput)) return readbackInput;
+            if (!guard.hasVerifiedDraft && !isRetiredMountedPasteEditor(readbackInput)) return readbackInput;
             guard.check();
             const reason = readbackInput.isConnected ? "paste_not_retained" : "editor_detached";
             const current = findReadyPlatformInput(destination);
@@ -4122,8 +4125,13 @@
     }
   }
 
+  function isInertEditor(element) {
+    // A visible textarea in an inert subtree still accepts a scripted value write.
+    return Boolean(element?.closest?.("[inert]"));
+  }
+
   function isEditorReady(element) {
-    if (!element || !isVisible(element) || isDisabled(element)) return false;
+    if (!element || !isVisible(element) || isDisabled(element) || isInertEditor(element)) return false;
 
     if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
       return !element.readOnly;
@@ -4136,8 +4144,8 @@
     return Boolean(element?.isConnected && isEditorReady(element));
   }
 
-  function isHiddenMountedPasteEditor(element) {
-    return element.isConnected && !isVisible(element);
+  function isRetiredMountedPasteEditor(element) {
+    return element.isConnected && (!isVisible(element) || isInertEditor(element));
   }
 
   function scoreInputCandidate(element) {
@@ -4206,7 +4214,7 @@
       guard?.check();
       valueSetter?.call(element, text);
       observe({ insertion_method: "value_setter" });
-      if (destination.id === "chatgpt" && isHiddenMountedPasteEditor(element)) return true;
+      if (isInertEditor(element) || (destination.id === "chatgpt" && isRetiredMountedPasteEditor(element))) return true;
       dispatchEditorEvents(element, text);
       return true;
     }
@@ -4219,7 +4227,7 @@
       const { applied, emittedInput } = runNativeEditorInsert(element, "insertHTML", html);
       // Synchronous native handlers can retire this node. Do not dispatch a
       // second edit request into a retired editor; verify its successor above.
-      if (destination.id === "chatgpt" && isHiddenMountedPasteEditor(element)) return true;
+      if (destination.id === "chatgpt" && isRetiredMountedPasteEditor(element)) return true;
       const hasText = editorContainsText(element, text, true);
       if (applied) {
         observe({ insertion_method: "insert_html" });
@@ -4327,13 +4335,13 @@
     // ChatGPT turns long clipboard pastes into attachments outside the editor.
     // Insert as text so a hidden card cannot trigger a second fallback copy.
     let emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
-    if (isHiddenMountedPasteEditor(element)) return;
+    if (isRetiredMountedPasteEditor(element)) return;
     let hasText = editorContainsText(element, text, true);
 
     if (!hasText) {
       if (!prepareRetry()) return;
       emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
-      if (isHiddenMountedPasteEditor(element)) return;
+      if (isRetiredMountedPasteEditor(element)) return;
       hasText = editorContainsText(element, text, true);
     }
 
@@ -4431,6 +4439,12 @@
   }
 
   function editorContainsText(element, text, afterWrite = false) {
+    if (isInertEditor(element)) {
+      // A possible write in a newly inactive editor is not proof of delivery
+      // and must not be replayed. Before insertion this is simply not a match.
+      if (afterWrite) throw createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
+      return false;
+    }
     // One carry and one observed value only; never an unbounded conversation cache.
     // Disposal/teardown releases it. Unchanged polls need no repeated tokenisation.
     if (!editorVerificationCache || editorVerificationCache.text !== text) {

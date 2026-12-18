@@ -2442,6 +2442,13 @@ async function verifyDeepSeekPaste({ browserSession, sourceSession, devToolsPort
         surface.style.cssText = 'position:fixed;left:80px;bottom:40px;width:700px';
         surface.innerHTML = '<textarea name="search" placeholder="Message DeepSeek" rows="2"></textarea><div role="button" tabindex="0" class="ds-button ds-button--primary ds-button--circle" style="width:34px;height:34px;background:#4c8dff"><svg width="16" height="16"><path d="M8 14V2M3 7l5-5 5 5" stroke="white"/></svg></div>';
         document.querySelector('form').replaceWith(surface);
+        // This equally visible placeholder would outrank the real no-form
+        // composer. Browser inert prevents interaction, not a scripted value write.
+        const retired = document.createElement('form');
+        retired.inert = true;
+        retired.style.cssText = 'position:fixed;left:80px;bottom:120px';
+        retired.innerHTML = '<textarea id="inert-placeholder" placeholder="Message DeepSeek" style="width:480px"></textarea>';
+        surface.after(retired);
         const editor = surface.querySelector('textarea');
         window.__deepseekWrites = 0; window.__deepseekSends = 0;
         editor.addEventListener('input', () => window.__deepseekWrites++);
@@ -2456,6 +2463,7 @@ async function verifyDeepSeekPaste({ browserSession, sourceSession, devToolsPort
       const result = await send(delivery);
       assert.equal(result.ok, true, JSON.stringify(result));
       assert.equal(await session.evaluate("document.querySelector('textarea').value"), carry);
+      assert.equal(await session.evaluate("document.getElementById('inert-placeholder').value"), "", "No automatic write to the retired composer.");
       assert.equal(await session.evaluate("window.__deepseekSends"), 0, "pasting never sends");
       if (scenario === "send-before-activation") {
         await dispatchTrustedFixtureInput(session, { selector: '[role="button"]', previousSession: sourceSession });
