@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-neutral-unsent-draft-v286";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-source-chat-write-owner-v287";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -941,6 +941,16 @@
       sendResponse({ ok: true });
       return false;
     }
+    if (message?.type === "CHECK_SOURCE_CHAT_OWNER") {
+      const trace = activeTransferTrace;
+      let owns = false;
+      if (_sender?.id === extensionRuntime.id && instanceActive && trace && trace.id === message.transferId
+          && trace.pendingSourceCopy?.pending && !trace.completed) {
+        try { checkTransferDeadline(trace); owns = true; } catch { /* No longer owned. */ }
+      }
+      sendResponse({ ownsSourceChat: owns });
+      return false;
+    }
     if (message?.type === "CONTEXT_GENERATOR_PING") {
       sendResponse({ ok: true });
       return false;
@@ -1119,7 +1129,8 @@
         })
         .catch((error) => {
           if (released) return;
-          if (error.code === "destination_chat_changed") {
+          if (error.code === "destination_chat_changed"
+              || (error.code === "user_cancelled" && cancelledTransferIds.get(message.transferId) !== true)) {
             stopWaitingForBackup();
             if (activeCopyNotice?.contextGeneratorCopyNoticeOwner?.transferId === message.transferId)
               hideErrorOverlay(activeCopyNotice, { immediate: true });
@@ -1354,6 +1365,7 @@
     transferTrace.destinationId = destinationId;
     startTransferTelemetry(transferTrace);
     let transferStage = "capture";
+    let confirmedPaste = null;
     let summary = "";
     try {
       checkTransferDeadline(transferTrace);
@@ -1457,6 +1469,7 @@
         deadlineAt: transferTrace.deadlineAt,
         deferFinalActivation: !requiresFocusedPaste
       });
+      confirmedPaste = pasteResponse;
       stopPendingSourceCopy(transferTrace);
       if (pasteResponse.userSent === true) dismissPendingSourceCopy(transferTrace);
       mergeTransferDiagnostics(transferTrace, pasteResponse?.diagnostics);
@@ -1494,6 +1507,16 @@
       // Manual takeover owns the pending clipboard/cancellation feedback. Late
       // delivery replies must not dismiss it or finish this attempt twice.
       if (transferTrace.manualCopy) return;
+      if (confirmedPaste && error?.code === "conversation_changed" && transferTrace.sourceChatChanged
+          && activeTransferTrace === transferTrace && !transferTrace.completed && !transferTrace.cancelled && !transferTrace.expired) {
+        // A positive destination acknowledgement belongs to A. Save that result;
+        // never focus its tab or build its copy UI on the newly selected chat.
+        if (!getMarkDetail(transferTrace, "paste done")) markTransferTrace(transferTrace, "paste done", confirmedPaste.timing || {});
+        markTransferTrace(transferTrace, "transfer complete");
+        finishTransferTrace(transferTrace);
+        resetRunningFlag();
+        return;
+      }
       if (error?.code === "user_cancelled") {
         cancelSourceTransfer(transferTrace.id, transferTrace);
         return;
@@ -1825,8 +1848,9 @@
     if (notifyWorker) notifyBackground({ type: "CANCEL_TRANSFER", transferId }).catch(() => {});
     if (!ownsTrace) return;
     recordTransferFailureDiagnostics(trace, createTransferCancelledError());
-    updateTransferDiagnostics(trace, { cancelled: true }, "cancelled");
-    markTransferTrace(trace, "failed: Transfer cancelled.");
+    const sourceChanged = trace.sourceChatChanged === true && Boolean(trace.pendingSourceCopy);
+    updateTransferDiagnostics(trace, { cancelled: true, ...(sourceChanged ? { source_changed: true } : {}) }, "cancelled");
+    markTransferTrace(trace, sourceChanged ? "failed: Transfer cancelled because the source chat changed." : "failed: Transfer cancelled.");
     finishTransferTrace(trace, "user_cancelled");
   }
 
@@ -1924,6 +1948,7 @@
     // Stop pending presentation on navigation without awaiting the summary.
     trace.sourceGuard = createConversationGuard("The conversation changed during capture. Return to the source chat and try again.",
       undefined, () => {
+        trace.sourceChatChanged = true;
         trace.pendingSourceCopy?.revoke();
         stopSourceDestinationProgress(trace);
       });
@@ -3380,7 +3405,8 @@
     return {
       version: 1,
       transferId: trace.id,
-      status: trace.captureHadInvalidText ? "failed" : trace.copyBoxShown ? "copy_ready" : failureMark ? "failed" : "completed",
+      status: trace.captureHadInvalidText ? "failed" : trace.cancelled && trace.sourceChatChanged && trace.pendingSourceCopy ? "cancelled"
+        : trace.copyBoxShown ? "copy_ready" : failureMark ? "failed" : "completed",
       failure: trace.captureHadInvalidText ? "Some ChatGPT text could not be read." : failureMark?.label.replace(/^failed:\s*/, "") || null,
       source: {
         id: trace.sourcePlatformId,

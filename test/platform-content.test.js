@@ -8286,3 +8286,100 @@ clockTest("a source-loss cancellation can keep the backup but not the paste", as
     hooks.teardownContextGeneratorInstance();
   }
 });
+
+clockTest("an in-flight picker paste belongs to its original source chat, not merely the tab ID", async () => {
+  const transcript = "Ordinary synthetic source text. ".repeat(380);
+  const carry = "This is the exact unsent summary from the original chat.";
+  for (const mode of ["steady", "hash only", "before write", "tab snapshot only", "away and back",
+    "after write", "after acknowledgement", "restart unchanged", "restart changed"]) {
+    const original = "https://chatgpt.com/c/source-a";
+    const sourceTab = { id: 8, windowId: 1, url: original };
+    const searched = Promise.withResolvers(), finished = Promise.withResolvers();
+    const calls = [], writes = [], terminals = [];
+    let source, destination, permissionWorker, workerReply, receipt;
+    const sender = tab => ({ id: "cap-context-test", frameId: 0, tab: { ...tab }, url: tab.url });
+    const change = (path, notify = true) => {
+      source.navigate(path);
+      sourceTab.url = source.window.location.href;
+      if (notify) worker.changeTabUrl(sourceTab.id, sourceTab.url);
+    };
+    const sendToContent = (tabId, message) => {
+      const handler = tabId === sourceTab.id ? source : destination;
+      if (["PASTE_CONTEXT", "CHECK_SOURCE_CHAT_OWNER", "CANCEL_TRANSFER", "SHOW_PASTE_RECOVERY"].includes(message.type))
+        return new Promise(resolve => handler.runtimeMessageListeners[0](message, { id: "cap-context-test" }, resolve));
+      return { ok: true };
+    };
+    const makeWorker = () => loadBackgroundForTransferTest({ sourceTab, useRealTimers: true, sendMessageImpl: sendToContent });
+    const worker = permissionWorker = makeWorker();
+    source = loadPlatformContent([], "chatgpt.com", {
+      pathname: "/c/source-a", visibilityState: "hidden",
+      storageSet: async record => { receipt = record["context-generator-last-transfer-stats-v1"] || receipt; },
+      runtimeSendMessage: async message => {
+        calls.push(message.type);
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
+        if (message.type === "TRANSFER_TO_DESTINATION") {
+          workerReply = await worker.request(message, sender(sourceTab));
+          if (mode === "after acknowledgement") change("/c/source-b");
+          return workerReply;
+        }
+        if (["PREPARE_DESTINATION", "ACTIVATE_DESTINATION_TAB", "REVEAL_DESTINATION_PROGRESS",
+          "END_DESTINATION_PROGRESS", "CANCEL_TRANSFER"].includes(message.type)) return worker.request(message, sender(sourceTab));
+        if (message.type === "RECORD_TRANSFER_TELEMETRY" && message.event.status !== "started") {
+          terminals.push(message.event); finished.resolve();
+        }
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(source);
+    source.document.querySelector = () => null;
+    source.window.__capCaptureChatGptJson = async () => ({ text: transcript, messageTurnCount: 2 });
+    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    editor.onValueSet = text => { writes.push(text); if (mode === "after write") change("/c/source-b"); };
+    const send = new FakeElement({ tag: "button", attrs: { "data-testid": "send-button" }, text: "Send" });
+    const elements = [send];
+    destination = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: message => {
+      if (message.type === "RECORD_PASTE_CHECKPOINT" && message.checkpoint === "searching") searched.resolve();
+      return (message.type === "CHECK_TRANSFER_ACTIVE" ? permissionWorker : worker).request(message, sender(worker.operations.created[0].tab));
+    } });
+    installRecoveryDialogDom(destination);
+    source.toggleDestinationSheet();
+    const tile = source.document.getElementById("context-generator-destination-sheet").querySelectorAll(".context-generator-destination-tile")
+      .find(button => button.getAttribute("aria-label") === "Continue in a new ChatGPT chat");
+    assert.ok(tile); tile.click();
+    await searched.promise;
+    if (mode.startsWith("restart")) permissionWorker = makeWorker();
+    if (["before write", "tab snapshot only", "away and back", "restart changed"].includes(mode)) {
+      change("/c/source-b", mode !== "tab snapshot only");
+      if (mode === "away and back") change("/c/source-a");
+    } else if (mode === "hash only") {
+      sourceTab.url += "#turn"; worker.changeTabUrl(sourceTab.id, sourceTab.url);
+    }
+    await destination.delay(1100);
+    assert.equal(writes.length, 0, mode);
+    elements.unshift(editor);
+    await finished.promise;
+    await source.delay(20);  // allow the terminal receipt and any copy UI to settle
+    const blocked = ["before write", "tab snapshot only", "away and back", "restart changed"].includes(mode);
+    const sourceStayed = ["steady", "hash only", "restart unchanged"].includes(mode);
+    assert.deepEqual(writes, blocked ? [] : [carry], mode);
+    assert.equal(workerReply.ok, !blocked, mode);
+    assert.equal(receipt.status, blocked ? "cancelled" : "completed", mode);
+    assert.equal(terminals.length, 1, mode);
+    assert.equal(terminals[0].status, blocked ? "failed" : "succeeded", mode);
+    assert.equal(terminals[0].failureReason, blocked ? "user_cancelled" : null, mode);
+    if (blocked) {
+      assert.equal(terminals[0].diagnostics.source_changed, true, mode);
+      assert.match(receipt.failure, /source chat changed/i, mode);
+    }
+    const byId = id => source.document.getElementById("context-generator-" + id);
+    assert.equal(Boolean(byId("fallback-modal")?.isConnected), sourceStayed, mode);
+    if (sourceStayed) assert.equal(byId("fallback-text").value, carry, mode);
+    assert.ok(!byId("error-copy-again")?.isConnected, mode);
+    assert.equal(worker.operations.created.length, 1, mode);
+    assert.deepEqual(worker.operations.removed, [], mode);
+    assert.equal(worker.operations.sent.filter(({message}) => message.type === "PASTE_CONTEXT").length, 1, mode);
+    assert.equal(calls.filter(type => type === "SUMMARIZE_WITH_BACKEND").length, 1, mode);
+    assert.equal(calls.includes("CONTEXT_TRANSFER_ERROR"), false, mode);
+    assert.equal(send.clicks, 0, mode);
+  }
+});

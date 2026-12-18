@@ -213,9 +213,12 @@ chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
       for (const operation of transferOperations.values()) {
         if (operation.incomingPickerWarmup?.tabId === tabId && changeInfo.url !== DESTINATIONS.chatgpt.url)
           delete operation.incomingPickerWarmup;
-        if (operation.sourceTabId === tabId && operation.preparingSourceUrl
-            && !sameSourceChat(operation.preparingSourceUrl, changeInfo.url)) {
-          cancelTransferOperation(operation, { sourceTabLost: true });
+        if (operation.sourceTabId === tabId && operation.sourceUrl
+            && !sameSourceChat(operation.sourceUrl, changeInfo.url)) {
+          // Latch departure even if A comes back before the next pre-write check.
+          // Do not abort an in-flight acknowledgement: the draft may already exist.
+          operation.sourceChatChanged = true;
+          if (operation.preparingSourceUrl) cancelTransferOperation(operation, { sourceTabLost: true });
         }
       }
     }
@@ -306,6 +309,15 @@ function cancelTransferOperation(operation, { closeDestinations = false, waitFor
   return closing;
 }
 
+function checkSourceChatForWrite(operation, source) {
+  if (!operation?.sourceUrl) return;
+  if (operation.sourceChatChanged || !sameSourceChat(operation.sourceUrl, source?.url)
+      || (source.pendingUrl && !sameSourceChat(operation.sourceUrl, source.pendingUrl))) {
+    operation.sourceChatChanged = true;
+    throw createTransferCancelledError();
+  }
+}
+
 async function checkTransferSource(operation) {
   checkTransferOperation(operation);
   if (!operation) return;
@@ -313,6 +325,7 @@ async function checkTransferSource(operation) {
   try { source = await chrome.tabs.get(operation.sourceTabId); }
   catch { cancelTransferOperation(operation, { sourceTabLost: true }); }
   checkTransferOperation(operation);
+  if (operation.deliveryStarted && !operation.verifiedPaste) checkSourceChatForWrite(operation, source);
   return source;
 }
 
@@ -341,6 +354,14 @@ async function checkDestinationTransfer(transferId, sourceTabId, destinationUrl)
   try { source = await chrome.tabs.get(sourceTabId); }
   catch { throw createTransferCancelledError(); }
   checkTransferOperation(operation);
+  if (operation) checkSourceChatForWrite(operation, source);
+  else {
+    // A restarted worker no longer knows the selected URL. Ask the original
+    // active source trace; a tab ID alone does not establish chat ownership.
+    const owner = await chrome.tabs.sendMessage(sourceTabId,
+      { type: "CHECK_SOURCE_CHAT_OWNER", transferId }, { frameId: 0 }).catch(() => null);
+    if (owner?.ownsSourceChat !== true) throw createTransferCancelledError();
+  }
   // An editor may still be loading when a newer stop arrives. Honor the
   // live worker decision here even if page notifications are waiting on disk.
   return !remoteFeatureDisabled("automaticPaste", operation?.sourcePlatform || getPlatformFromUrl(source?.url),
@@ -2513,7 +2534,10 @@ async function transferToDestinationObserved(
   trace = createBackgroundTrace()
 ) {
   const operation = getTransferOperation(transferId, sourceTab, deadlineAt);
-  if (operation) operation.destinationId = destinationId;
+  if (operation) {
+    operation.destinationId = destinationId;
+    operation.deliveryStarted = true;
+  }
   await checkRemoteControls("automaticPaste", getPlatformFromUrl(sourceTab?.url), destinationId);
   checkTransferOperation(operation);
   if (!text?.trim()) {
@@ -3417,6 +3441,7 @@ async function sendMessageWhenReady(tabId, message, timeoutMs, name, trace = nul
       lastError = new Error(`No response from ${name}.`);
     } catch (error) {
       lastError = error;
+      if (error.code === "user_cancelled") throw error;
       checkTransferOperation(trace?.operation);
       checkTransferDeadline(message.deadlineAt);
       if (message.type === "PASTE_CONTEXT" && trace?.operation && !trace.operation.pasteCheckpoint?.reloadRelease) {
