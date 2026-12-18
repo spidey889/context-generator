@@ -3774,6 +3774,145 @@ clockTest("ChatGPT cannot release a paste for reload once a write has begun", as
   assert.equal(input.value, "one carry");
 });
 
+clockTest("DeepSeek reload before the first editor restores manual copy only in the same blank chat", async () => {
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const carry = "Complete synthetic summary. Nothing is sent automatically.";
+  const transcript = "Synthetic source conversation. ".repeat(350);
+  const landing = "/a/chat";
+  const exactUrl = "https://chat.deepseek.com" + landing;
+
+  for (const [label, { dropReply = false, noProof = false, afterWrite = false, pathname = landing,
+    search = "", navigationType = "reload", nextDraft = "", changeAfterClaim = false, cancelAfterClaim = false,
+    sourceNavigates = false } = {}] of [
+    ["lost reply with separate release", { dropReply: true }], ["explicit release"],
+    ["obsolete message port with no release", { dropReply: true, noProof: true }],
+    ["possible prior write", { dropReply: true, afterWrite: true }],
+    ["different chat", { pathname: "/a/chat/s/another" }], ["different query", { search: "?chat=another" }],
+    ["same URL without a reload", { navigationType: "navigate" }],
+    ["same route with a draft", { nextDraft: "A draft already here" }],
+    ["route changes away and back while claiming", { changeAfterClaim: true }],
+    ["cancelled while claiming", { cancelAfterClaim: true }],
+    ["source navigating away", { sourceNavigates: true }]
+  ]) {
+    const sourceTab = { id: 9, url: "https://chatgpt.com/c/synthetic", windowId: 1 };
+    const sender = (tab, url) => ({ id: "cap-context-test", frameId: 0, tab: { ...tab, url }, url });
+    const oldInput = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+    const newInput = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+    const send = new FakeElement({ tag: "button", text: "Send" });
+    const clipboard = [], claims = [], oldWrites = [], newWrites = [];
+    newInput.value = nextDraft;
+    newInput.onValueSet = value => newWrites.push(value);
+    let activeDocument, destinationTab, workerReply, lostReply, searched, replaced = false;
+    const firstSearch = new Promise(resolve => { searched = resolve; });
+    const worker = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true, sendMessageImpl: (tabId, message) => {
+      if (tabId !== destinationTab?.id || !["PASTE_CONTEXT", "OFFER_DEEPSEEK_RELOAD_COPY"].includes(message.type)) return { ok: true };
+      const receiver = activeDocument;
+      return new Promise((resolve, reject) => {
+        lostReply = () => reject(new Error("The message port closed before a response was received"));
+        receiver.runtimeMessageListeners[0](message, { id: "cap-context-test" }, reply => {
+          if (message.type !== "PASTE_CONTEXT" || !dropReply) resolve(reply);
+        });
+      });
+    } });
+
+    const source = loadPlatformContent([], "chatgpt.com", { initialScript, pathname: "/c/synthetic", visibilityState: "hidden",
+      runtimeSendMessage: async message => {
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
+        if (message.type === "TRANSFER_TO_DESTINATION") return workerReply = await worker.request(message, { tab: sourceTab });
+        return { ok: true };
+      }
+    });
+    source.document.querySelector = () => null;
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} };
+    source.registerElementId("context-generator-overlay", overlay);
+    const sourceCopy = new FakeElement({ tag: "textarea" });
+    source.registerElementId("context-generator-fallback-modal", new FakeElement());
+    source.registerElementId("context-generator-fallback-text", sourceCopy);
+
+    const trace = source.beginTransferAttempt("deepseek", "destination tile");
+    const prepared = await worker.prepare("deepseek", sourceTab, trace.deadlineAt, trace.id);
+    assert.equal(prepared.ok, true, label);
+    destinationTab = worker.operations.created[0].tab;
+    destinationTab.url = exactUrl;
+    const before = loadPlatformContent(afterWrite ? [oldInput] : [], "chat.deepseek.com", { pathname: landing,
+      runtimeSendMessage: message => {
+        if (message.type === "RECORD_PASTE_CHECKPOINT" && message.checkpoint === "searching") searched();
+        if (noProof && message.type === "RELEASE_DEEPSEEK_PASTE_FOR_RELOAD") return Promise.resolve({ ok: false });
+        return worker.request(message, sender(destinationTab, exactUrl));
+      } });
+    const oldNotice = registerPasteBackupNotice(before);
+    before.window.performance.timeOrigin = 1000;
+    const after = loadPlatformContent([newInput, send], "chat.deepseek.com", { pathname, search,
+      clipboardWrite: async text => { clipboard.push(text); },
+      runtimeSendMessage: async message => {
+        if (message.type === "CLAIM_DEEPSEEK_RELOAD_COPY") claims.push(message);
+        const reply = await worker.request(message, sender(destinationTab, after.window.location.href));
+        if (message.type === "CLAIM_DEEPSEEK_RELOAD_COPY" && changeAfterClaim) {
+          after.navigate("/a/chat/s/after-claim");
+          after.navigate(landing);
+        }
+        if (message.type === "CLAIM_DEEPSEEK_RELOAD_COPY" && cancelAfterClaim) {
+          after.runtimeMessageListeners[0]({ type: "CANCEL_TRANSFER", transferId: trace.id },
+            { id: "cap-context-test" }, () => {});
+        }
+        return reply;
+      } });
+    const notice = registerPasteBackupNotice(after);
+    notice["copy-again"].replaceChildren = (...children) => { notice["copy-again"].children = children; };
+    installRecoveryDialogDom(after);
+    after.window.performance.timeOrigin = 2000;
+    after.window.performance.getEntriesByType = () => [{ type: navigationType }];
+    activeDocument = before;
+    const reload = () => {
+      if (replaced) return;
+      replaced = true;
+      before.dispatchReload();
+      activeDocument = after;
+      destinationTab.url = after.window.location.href;
+      if (sourceNavigates) sourceTab.pendingUrl = "https://chatgpt.com/c/another";
+      if (dropReply) lostReply();
+    };
+    oldInput.onValueSet = value => { oldWrites.push(value); reload(); };
+    source.markCaptureDone(trace, transcript);
+    const transfer = source.runContextFlow("deepseek", Promise.resolve(prepared), transcript, trace);
+    if (!afterWrite) {
+      await firstSearch;
+      assert.equal(oldNotice["copy-again"].textContent, "Copy Summary", label);
+      reload();
+    }
+    await transfer;
+
+    const restored = !noProof && !afterWrite && pathname === landing && !search && navigationType === "reload"
+      && !nextDraft && !changeAfterClaim && !cancelAfterClaim && !sourceNavigates;
+    const sends = worker.operations.sent.map(({ message }) => message);
+    assert.equal(sends.filter(message => message.type === "PASTE_CONTEXT").length, 1, label);
+    assert.ok(sends.filter(message => message.type === "OFFER_DEEPSEEK_RELOAD_COPY").every(message => !Object.hasOwn(message, "text")), label);
+    assert.equal(worker.operations.created.length, 1, label);
+    assert.deepEqual(oldWrites, afterWrite ? [carry] : [], label);
+    assert.deepEqual(newWrites, [], label);
+    assert.equal(newInput.value, nextDraft, label);
+    assert.equal(send.clicks, 0, label);
+    assert.equal(workerReply.code, "paste_unconfirmed", label);
+    assert.equal(sourceCopy.value, carry, label);
+    assert.equal(claims.length, restored || changeAfterClaim || cancelAfterClaim ? 1 : 0, label);
+    if (!restored) assert.equal(notice["copy-again"].onclick, null, label);
+    assert.deepEqual(clipboard, [], label);
+    if (restored) {
+      assert.equal(notice["copy-again"].textContent, "Copy Summary", label);
+      await notice["copy-again"].onclick();
+      assert.deepEqual(clipboard, [carry], label);
+      after.popstate("/a/chat/s/next");
+      assert.equal(notice["copy-again"].onclick, null, label);
+    }
+    assert.equal(after.document.getElementById("context-generator-destination-status"), null, label);
+    before.teardownContextGeneratorInstance();
+    after.teardownContextGeneratorInstance();
+    source.teardownContextGeneratorInstance();
+  }
+});
+
 clockTest("destination status follows verified insertion and cleans up without submitting", async () => {
   const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
   const hooks = loadPlatformContent([input]);

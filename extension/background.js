@@ -230,7 +230,8 @@ function getTransferOperation(transferId, sourceTab, deadlineAt) {
   }
   let operation = transferOperations.get(transferId);
   if (!operation) {
-    operation = { transferId, sourceTabId: sourceTab.id, sourcePlatform: getPlatformFromUrl(sourceTab.url), tabIds: new Set([sourceTab.id]), createdTabIds: new Set(),
+    operation = { transferId, sourceTabId: sourceTab.id, sourceUrl: sourceTab.url, sourcePlatform: getPlatformFromUrl(sourceTab.url),
+      tabIds: new Set([sourceTab.id]), createdTabIds: new Set(),
       controller: new AbortController(), deadlineAt, expiresAt: deadlineAt || Date.now() + 360000 };
     transferOperations.set(transferId, operation);
   }
@@ -1440,6 +1441,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     recordTransferTelemetry(message.event, sender?.tab?.id)
       .then(accepted => sendResponse({ ok: accepted === true }))
       .catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (message?.type === "RELEASE_DEEPSEEK_PASTE_FOR_RELOAD") {
+    sendResponse({ ok: recordDeepSeekReloadRelease(message, sender) });
+    return false;
+  }
+
+  if (message?.type === "CLAIM_DEEPSEEK_RELOAD_COPY") {
+    claimDeepSeekReloadCopy(message, sender).then(sendResponse).catch(() => sendResponse({ ok: false }));
     return true;
   }
 
@@ -2973,6 +2984,83 @@ async function activateVerifiedDestinationTab(tabId, destinationId, deadlineAt =
   if (operation?.earlyRevealedTabId !== tabId) await activateDestinationTab(tabId, deadlineAt, operation);
 }
 
+function deepSeekReloadLandingUrl(tab, expectedUrl = tab?.url) {
+  if (!expectedUrl || tab?.url !== expectedUrl || (tab.pendingUrl && tab.pendingUrl !== expectedUrl)) return null;
+  try {
+    const url = new URL(expectedUrl);
+    return url.origin === "https://chat.deepseek.com" && DESTINATION_LANDING_PATHS.deepseek.includes(url.pathname.replace(/\/+$/, "") || "/")
+      ? expectedUrl : null;
+  } catch { return null; }
+}
+
+function recordDeepSeekReloadRelease(message, sender) {
+  const operation = transferOperations.get(message.transferId);
+  const attempt = operation?.pasteCheckpoint;
+  if (!attempt?.reloadUrl || attempt.tabId !== sender?.tab?.id || sender.id !== chrome.runtime.id
+      || sender.frameId !== 0 || sender.url !== attempt.reloadUrl || !operation.tabIds.has(attempt.tabId)
+      || operation.controller.signal.aborted || operation.expiresAt <= Date.now()
+      || !Number.isFinite(message.timeOrigin) || message.timeOrigin <= 0) return false;
+  // The departing document synchronously revoked a writer that never found an
+  // editor. This is in-memory control flow, not an inference from telemetry.
+  attempt.reloadRelease ||= message.timeOrigin;
+  return true;
+}
+
+async function claimDeepSeekReloadCopy(message, sender) {
+  const operation = transferOperations.get(message.transferId);
+  const recovery = operation?.deepSeekReloadCopy;
+  const allowed = () => recovery && transferOperations.get(message.transferId) === operation
+    && operation.deepSeekReloadCopy === recovery && !recovery.claimed
+    && operation.pasteCheckpoint === recovery.attempt && operation.tabIds.has(recovery.attempt.tabId)
+    && Date.now() < recovery.deadlineAt && !operation.controller.signal.aborted;
+  if (!allowed() || sender?.id !== chrome.runtime.id || sender.frameId !== 0
+      || (sender.documentLifecycle && sender.documentLifecycle !== "active")
+      || sender.tab?.id !== recovery.attempt.tabId || sender.url !== recovery.attempt.reloadUrl) return { ok: false };
+  const source = await checkTransferSource(operation);
+  const target = await chrome.tabs.get(recovery.attempt.tabId);
+  if (!allowed() || !sourceStillOwnsDeepSeekReload(operation, source)
+      || !deepSeekReloadLandingUrl(target, recovery.attempt.reloadUrl)) return { ok: false };
+  checkTransferOperation(operation);
+  recovery.claimed = true;
+  // Reply on the requesting document's own channel. A navigation between
+  // checking the tab and replying cannot deliver this payload to its replacement.
+  return { ok: true, text: recovery.text };
+}
+
+function sourceStillOwnsDeepSeekReload(operation, source) {
+  return operation.sourceUrl && source?.url === operation.sourceUrl
+    && (!source.pendingUrl || source.pendingUrl === operation.sourceUrl);
+}
+
+async function offerDeepSeekReloadCopy(attempt, timeOrigin, text, transferId, deadline, trace) {
+  const operation = trace.operation;
+  const deadlineAt = Math.min(deadline, Date.now() + 3000);
+  const recovery = { attempt, deadlineAt, text, claimed: false };
+  operation.deepSeekReloadCopy = recovery;
+  try {
+    while (Date.now() < deadlineAt && operation.pasteCheckpoint === attempt && operation.tabIds.has(attempt.tabId)) {
+      const source = await checkTransferSource(operation);
+      if (!sourceStillOwnsDeepSeekReload(operation, source)
+          || !deepSeekReloadLandingUrl(await chrome.tabs.get(attempt.tabId), attempt.reloadUrl)) return;
+      let reply;
+      try {
+        reply = await sendMessageBeforeDeadline(attempt.tabId, { type: "OFFER_DEEPSEEK_RELOAD_COPY", transferId,
+          url: attempt.reloadUrl, previousTimeOrigin: timeOrigin, deadlineAt }, deadlineAt, "DeepSeek copy recovery", operation);
+      } catch (error) {
+        checkTransferOperation(operation);
+        if (!isRetryableMessageError(error)) return;
+      }
+      if (recovery.claimed || (reply && reply.retry !== true)) return;
+      await waitForTransferWork(delay(MESSAGE_RETRY_INTERVAL_MS), operation);
+    }
+  } catch {
+    checkTransferOperation(operation);
+    // A closed or repurposed tab, deadline or missing receiver leaves source copy.
+  } finally {
+    if (operation.deepSeekReloadCopy === recovery) delete operation.deepSeekReloadCopy;
+  }
+}
+
 async function pasteIntoDestinationTab(
   tabId,
   destinationId,
@@ -2991,9 +3079,12 @@ async function pasteIntoDestinationTab(
     await checkTransferSource(trace?.operation);
     throw await createSignInRecoveryError(tabId, destinationId, text, transferId, trace);
   }
-  if (trace?.operation) trace.operation.pasteCheckpoint = {
-    tabId, destinationId, trace, textChars: text.length, startedAt: Date.now(), seen: new Set(), lastIndex: -1, events: []
-  };
+  const operation = trace?.operation;
+  const reloadUrl = destinationId === "deepseek" && operation?.createdTabIds.has(tabId) ? deepSeekReloadLandingUrl(currentTab) : null;
+  const checkpoint = operation ? (operation.pasteCheckpoint = {
+    tabId, destinationId, trace, textChars: text.length, startedAt: Date.now(), seen: new Set(), lastIndex: -1, events: [],
+    reloadUrl
+  }) : null;
   try {
     const deadline = Math.min(trace?.deadlineAt || Infinity, Date.now() + (destination.messageTimeoutMs || DESTINATION_MESSAGE_TIMEOUT_MS));
     const dispatch = () => sendMessageWhenReady(
@@ -3003,14 +3094,29 @@ async function pasteIntoDestinationTab(
         destination: destinationId,
         text,
         transferId,
-        sourceTabId: trace?.operation?.sourceTabId ?? null,
-        deadlineAt: trace?.deadlineAt
+        sourceTabId: operation?.sourceTabId ?? null,
+        deadlineAt: trace?.deadlineAt,
+        ...(reloadUrl ? { restoreCopyOnReload: true } : {})
       },
       deadline - Date.now(),
       destination.name,
       trace
     );
-    const result = await dispatch();
+    let result;
+    try { result = await dispatch(); }
+    catch (error) {
+      if (checkpoint?.reloadRelease && error.code === "paste_unconfirmed") {
+        await offerDeepSeekReloadCopy(checkpoint, checkpoint.reloadRelease, text, transferId, deadline, trace);
+      }
+      throw error;
+    }
+    if (destinationId === "deepseek" && result?.ok === false && result.code === "deepseek_reload_before_editor") {
+      if (reloadUrl && Number.isFinite(result.timeOrigin) && result.timeOrigin > 0) {
+        await offerDeepSeekReloadCopy(checkpoint, result.timeOrigin, text, transferId, deadline, trace);
+      }
+      // Even with a confirmed pre-editor stop, this path is manual copy only.
+      throw Object.assign(createUnconfirmedPasteError(), { diagnosticCode: "message_transport_failed" });
+    }
     if (destinationId !== "chatgpt" || !transferId || result?.ok !== false || result.code !== "chatgpt_reload_before_editor") return result;
 
     // Only the departing page can confirm it never reached an editor. A
@@ -3180,7 +3286,7 @@ async function sendMessageWhenReady(tabId, message, timeoutMs, name, trace = nul
       lastError = error;
       checkTransferOperation(trace?.operation);
       checkTransferDeadline(message.deadlineAt);
-      if (message.type === "PASTE_CONTEXT" && trace?.operation) {
+      if (message.type === "PASTE_CONTEXT" && trace?.operation && !trace.operation.pasteCheckpoint?.reloadRelease) {
         try { await chrome.tabs.get(tabId); }
         catch (tabError) {
           // A gone tab cannot retain a paste. Let the existing fresh-tab path
@@ -3194,8 +3300,8 @@ async function sendMessageWhenReady(tabId, message, timeoutMs, name, trace = nul
       }
       // For a live tab, only a missing receiver proves the paste never started.
       // A lost reply or timeout may follow insertion, so never duplicate it.
-      if (message.type === "PASTE_CONTEXT" &&
-          !/Receiving end does not exist|Could not establish connection/.test(String(error?.message || ""))) {
+      if (message.type === "PASTE_CONTEXT" && (trace?.operation?.pasteCheckpoint?.reloadRelease
+          || !/Receiving end does not exist|Could not establish connection/.test(String(error?.message || "")))) {
         globalThis.CapTransferDiagnostics?.update(trace?.diagnostics, { message_attempts: attempts, message_ms: Date.now() - startedAt,
           message_reply: error.code === "message_timeout" ? "timeout" : trace?.diagnostics?.message_reply || "transport_failed" });
         throw Object.assign(createUnconfirmedPasteError(), { diagnosticCode: error.diagnosticCode || (error.code === "message_timeout" ? "message_timeout" : "message_transport_failed") });
