@@ -11373,6 +11373,11 @@
 
       const setFocusStyle = (button, active) => {
         button.style.setProperty("outline", active ? "2px solid rgba(255,255,255,0.42)" : "none", "important");
+        if (active && !draftPresent && !modal.contextGeneratorDestinationCopy && !modal.contextGeneratorLargeTranscript) {
+          // Let the browser's :focus-visible rule choose whether to draw the ring.
+          // Keep our contrast and offset, including under host/theme CSS.
+          button.style.setProperty("outline-style", "revert", "important");
+        }
         button.style.outlineOffset = active ? "3px" : "0";
       };
 
