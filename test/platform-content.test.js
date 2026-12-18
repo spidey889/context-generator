@@ -4218,8 +4218,11 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
 
   for (const [label, { dropReply = false, noProof = false, afterWrite = false, pathname = landing,
     search = "", navigationType = "reload", nextDraft = "", changeAfterClaim = false, cancelAfterClaim = false,
-    sourceNavigates = false } = {}] of [
+    sourceNavigates = false, slowResource = false, noticeTiming = null } = {}] of [
     ["lost reply with separate release", { dropReply: true }], ["explicit release"],
+    ["editor ready while a resource is still loading", { slowResource: true }],
+    ["existing destination copy is not replaced", { slowResource: true, noticeTiming: "before" }],
+    ["new notice arriving during the claim is preserved", { slowResource: true, noticeTiming: "during" }],
     ["obsolete message port with no release", { dropReply: true, noProof: true }],
     ["possible prior write", { dropReply: true, afterWrite: true }],
     ["different chat", { pathname: "/a/chat/s/another" }], ["different query", { search: "?chat=another" }],
@@ -4283,6 +4286,9 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
       runtimeSendMessage: async message => {
         if (message.type === "CLAIM_DEEPSEEK_RELOAD_COPY") claims.push(message);
         const reply = await worker.request(message, sender(destinationTab, after.window.location.href));
+        if (message.type === "CLAIM_DEEPSEEK_RELOAD_COPY" && noticeTiming === "during") {
+          after.showErrorOverlay("Another notice", { userNotice: true, noticeId: "newer" });
+        }
         if (message.type === "CLAIM_DEEPSEEK_RELOAD_COPY" && changeAfterClaim) {
           after.navigate("/a/chat/s/after-claim");
           after.navigate(landing);
@@ -4305,6 +4311,15 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
       before.dispatchReload();
       activeDocument = after;
       destinationTab.url = after.window.location.href;
+      if (slowResource) {
+        // The response body already contains the usable editor. Only an unrelated
+        // page resource holds the load event past the worker’s 3-second copy budget.
+        after.document.readyState = "interactive";
+        setTimeout(() => { after.document.readyState = "complete"; }, 4000);
+      }
+      if (noticeTiming === "before") after.showErrorOverlay("Copy manually", {
+        text: "A different transfer", recovery: { transferId: "separate" }, pasteBackup: true, pendingCopy: true
+      });
       if (sourceNavigates) sourceTab.pendingUrl = "https://chatgpt.com/c/another";
       if (dropReply) lostReply();
     };
@@ -4319,7 +4334,7 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
     await transfer;
 
     const restored = !noProof && !afterWrite && pathname === landing && !search && navigationType === "reload"
-      && !nextDraft && !changeAfterClaim && !cancelAfterClaim && !sourceNavigates;
+      && !nextDraft && !changeAfterClaim && !cancelAfterClaim && !sourceNavigates && !noticeTiming;
     const sends = worker.operations.sent.map(({ message }) => message);
     assert.equal(sends.filter(message => message.type === "PASTE_CONTEXT").length, 1, label);
     assert.ok(sends.filter(message => message.type === "OFFER_DEEPSEEK_RELOAD_COPY").every(message => !Object.hasOwn(message, "text")), label);
@@ -4330,10 +4345,24 @@ clockTest("DeepSeek reload before the first editor restores manual copy only in 
     assert.equal(send.clicks, 0, label);
     assert.equal(workerReply.code, "paste_unconfirmed", label);
     assert.equal(sourceCopy.value, carry, label);
-    assert.equal(claims.length, restored || changeAfterClaim || cancelAfterClaim ? 1 : 0, label);
-    if (!restored) assert.equal(notice["copy-again"].onclick, null, label);
+    assert.equal(claims.length, restored || changeAfterClaim || cancelAfterClaim || noticeTiming === "during" ? 1 : 0, label);
+    if (slowResource) assert.equal(after.document.readyState, "interactive", label);
+    if (!restored && noticeTiming !== "before") assert.equal(notice["copy-again"].onclick, null, label);
+    if (noticeTiming === "during") assert.equal(notice.overlay.contextGeneratorUserNoticeId, "newer", label);
     assert.deepEqual(clipboard, [], label);
+    if (noticeTiming === "before") {
+      await notice["copy-again"].onclick();
+      assert.deepEqual(clipboard, ["A different transfer"], label);
+    }
     if (restored) {
+      if (slowResource) {
+        const offer = sends.find(message => message.type === "OFFER_DEEPSEEK_RELOAD_COPY");
+        const oldClick = notice["copy-again"].onclick;
+        const repeat = await new Promise(resolve => after.runtimeMessageListeners[0](offer, { id: "cap-context-test" }, resolve));
+        assert.equal(repeat.ok, false, label);
+        assert.equal(claims.length, 1, label);
+        assert.equal(notice["copy-again"].onclick, oldClick, label);
+      }
       assert.equal(notice["copy-again"].textContent, "Copy Summary", label);
       await notice["copy-again"].onclick();
       assert.deepEqual(clipboard, [carry], label);

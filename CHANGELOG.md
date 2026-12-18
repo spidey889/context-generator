@@ -49,6 +49,9 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   Restore the compact copy notice without focusing the tab, restarting a paste or changing the source backup and transfer outcome.
   The cross-layer regression replaces a synthetic DeepSeek page during editor discovery and checks both the ordinary reply and a lost reply with separate release proof.
   Navigation, pending source changes, an existing draft and possible prior writes keep source-only recovery; the live report's navigation cause remains unknown.
+  Follow-up (#232): a slow page resource could outlast the three-second copy window even with a usable empty editor already on screen.
+  Once the replacement DOM is parsed, the existing guarded copy claim no longer waits for the whole page to finish loading; an existing copy or active notice keeps its place.
+  A synthetic regression holds the load event for four seconds, checks the original source backup and exact destination copy, and rules out a second paste or Send. This does not diagnose the pale flash itself.
 
 - **Report potentially clipped drafts to maintainers only (#162).** The existing paste check tolerates omissions to account for editor formatting; an accepted prefix can miss the ending.
   The first reporting change showed a warning in the destination, toolbar and Latest Run. Keep those surfaces on the existing transfer flow, including when displaying an old local receipt.

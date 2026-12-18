@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-incoming-picker-warmup-v276b";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-18-deepseek-interactive-copy-v277";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1142,15 +1142,21 @@
 
   async function showDeepSeekReloadCopy(message) {
     const { transferId, url, previousTimeOrigin, deadlineAt } = message;
+    const noticeSlotFree = () => {
+      const notice = document.getElementById("context-generator-error-overlay");
+      return !activeCopyNotice && !notice?.contextGeneratorUserNoticeId && notice?.getAttribute("aria-hidden") !== "false"
+        && !document.getElementById("context-generator-fallback-modal")?.contextGeneratorPasteRecovery;
+    };
     const stillOwned = () => instanceActive && Boolean(transferId) && !cancelledTransferIds.has(transferId)
       && Number.isFinite(deadlineAt) && Date.now() < deadlineAt && window.location.href === url
       && document.visibilityState !== "prerender"
-      && !isRunning && !activePasteGuards.size && !activeCopyNotice && !destinationWaitingStatus;
+      && !isRunning && !activePasteGuards.size && !destinationWaitingStatus && noticeSlotFree();
     if (!stillOwned()) return { ok: false, retry: window.location.href === url
       && window.performance?.timeOrigin <= previousTimeOrigin };
     const clock = window.performance;
     if (!Number.isFinite(previousTimeOrigin) || !Number.isFinite(clock?.timeOrigin)) return { ok: false };
-    if (clock.timeOrigin <= previousTimeOrigin || !document.body || document.readyState !== "complete") return { ok: false, retry: true };
+    // An unrelated resource can keep the load event pending after the real editor is ready.
+    if (clock.timeOrigin <= previousTimeOrigin || !document.body || document.readyState === "loading") return { ok: false, retry: true };
     if (clock.getEntriesByType?.("navigation")?.[0]?.type !== "reload"
         || !DESTINATION_LANDING_PATHS.deepseek.includes(window.location.pathname.replace(/\/+$/, "") || "/")
         || getDestinationConversationMessages().length) return { ok: false };
