@@ -3959,6 +3959,11 @@ async function run() {
 
     if (JSON_HANDOFF_SMOKE) {
       try {
+        // The source fixture is still holding the history response. Observe a real
+        // native tab navigation now, not just a PREPARE_DESTINATION message.
+        await waitFor(() => state.destinationRequests > 0, "the destination to start loading before capture is released");
+        assert.equal(state.destinationRequests, 1, "one destination starts loading for this click");
+        assert.equal(state.summaryRequests.length, 0, "no summary exists while capture is held");
         await waitFor(() => sourceSession.evaluate(`(() => {
           const overlay = document.getElementById("context-generator-overlay");
           return overlay?.getAttribute("aria-hidden") === "false"
