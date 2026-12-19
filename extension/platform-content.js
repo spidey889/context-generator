@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-rendered-source-line-breaks-v306";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-source-summary-owner-v307";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1624,7 +1624,10 @@
     } else {
       setHandoffProgress("summary", "active", null, conversationText.length);
       try {
-        if (trace) trace.onSummaryNearEnd = onNearEnd;
+        if (trace) {
+          trace.onSummaryNearEnd = onNearEnd;
+          trace.onlineSummaryOwner = getPasteLandingIdentity(window.location, currentPlatform.id);
+        }
         if (trace && largeConversation) trace.largeSummaryPending = true;
         if (!largeConversation) startHandoffCountdown(getHandoffSummaryLineDuration(conversationText.length), onNearEnd);
         announceHandoffStage("Preparing your summary.");
@@ -1660,7 +1663,7 @@
           trace.manualRecoveryReason = reason === "conversation_too_large" ? "summary_failed" : reason;
         }
       } finally {
-        if (trace) { delete trace.onSummaryNearEnd; delete trace.largeSummaryPending; }
+        if (trace) { delete trace.onSummaryNearEnd; delete trace.largeSummaryPending; delete trace.onlineSummaryOwner; }
       }
     }
     checkTransferDeadline(trace);
@@ -1857,7 +1860,7 @@
     if (notifyWorker) notifyBackground({ type: "CANCEL_TRANSFER", transferId }).catch(() => {});
     if (!ownsTrace) return;
     recordTransferFailureDiagnostics(trace, createTransferCancelledError());
-    const sourceChanged = trace.sourceChatChanged === true && Boolean(trace.pendingSourceCopy);
+    const sourceChanged = trace.sourceChatChanged === true && Boolean(trace.pendingSourceCopy || trace.onlineSummaryOwner);
     updateTransferDiagnostics(trace, { cancelled: true, ...(sourceChanged ? { source_changed: true } : {}) }, "cancelled");
     markTransferTrace(trace, sourceChanged ? "failed: Transfer cancelled because the source chat changed." : "failed: Transfer cancelled.");
     finishTransferTrace(trace, "user_cancelled");
@@ -1921,7 +1924,7 @@
       const location = event?.destination?.url ? new URL(event.destination.url, window.location.href) : window.location;
       if (!changed && identify(location) !== identity) {
         changed = true;
-        onChange?.();
+        onChange?.(location);
       }
     };
     addOwnedEventListener(window.navigation, "navigate", onNavigate);
@@ -1956,10 +1959,17 @@
     // animation, scroll or attachment await. A later return cannot revive it.
     // Stop pending presentation on navigation without awaiting the summary.
     trace.sourceGuard = createConversationGuard("The conversation changed during capture. Return to the source chat and try again.",
-      undefined, () => {
+      undefined, nextLocation => {
         trace.sourceChatChanged = true;
         trace.pendingSourceCopy?.revoke();
         stopSourceDestinationProgress(trace);
+        if (trace === activeTransferTrace && trace.onlineSummaryOwner
+            && trace.onlineSummaryOwner !== getPasteLandingIdentity(nextLocation, currentPlatform.id)) {
+          // No paste has started. Release only the departed chat's summary
+          // waiter. Its obsolete reply cannot keep the new source locked.
+          notifyBackground({ type: "CANCEL_TRANSFER", transferId: trace.id, preserveDestination: true }).catch(() => {});
+          cancelSourceTransfer(trace.id, trace);
+        }
       });
     setTransferDeadline(trace, Date.now() + RUNNING_AUTO_RESET_MS);
   }
@@ -3270,7 +3280,7 @@
     trace.sourceGuard?.dispose();
     trace.completed = true;
     if (telemetryFailureReason && Number.isInteger(trace.earlyProgressTabId)) {
-      stopSourceDestinationProgress(trace, !trace.copyBoxShown);
+      stopSourceDestinationProgress(trace, !trace.copyBoxShown && !(trace.sourceChatChanged && trace.onlineSummaryOwner));
     }
     const totalMs = Math.round(getNow() - trace.startedAt);
     const captureFailed = trace.captureHadInvalidText === true;

@@ -6126,6 +6126,67 @@ clockTest("paste recovery respects trusted Send, clear, Undo and edits", async (
   }
 });
 
+clockTest("changing source chat during an online summary frees the new chat without letting the old reply touch it", async t => {
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const transcript = "Synthetic source conversation. ".repeat(450);
+  for (const lateReply of [{ ok: true, summary: "Old A" }, { ok: false, code: "summary_failed" }]) {
+    const pendingA = Promise.withResolvers(), pendingB = Promise.withResolvers(), revealA = Promise.withResolvers();
+    const requests = [], pastes = [], cancellations = [], reveals = [], ends = [], focus = [];
+    const h = loadPlatformContent([], "claude.ai", { initialScript, pathname: "/chat/A", visibilityState: "hidden",
+      runtimeSendMessage: async message => {
+        if (message.type === "SUMMARIZE_WITH_BACKEND") {
+          requests.push(message.transferId);
+          return requests.length === 1 ? pendingA.promise : pendingB.promise;
+        }
+        if (message.type === "CANCEL_TRANSFER") cancellations.push(message);
+        if (message.type === "REVEAL_DESTINATION_PROGRESS") { reveals.push(message); return revealA.promise; }
+        if (message.type === "END_DESTINATION_PROGRESS") ends.push(message);
+        if (message.type === "ACTIVATE_DESTINATION_TAB") focus.push(message);
+        if (message.type === "TRANSFER_TO_DESTINATION") {
+          pastes.push([message.transferId, message.text]); return { ok: true, userSent: true, timing: { tabId: 42 } };
+        }
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(h);
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} }; h.registerElementId("context-generator-overlay", overlay);
+    h.document.querySelector = () => null;
+    const start = (trace, suffix, tabId) => {
+      // Selecting B opens its handoff overlay just as selecting A did.
+      overlay.style.display = "block"; overlay.setAttribute("aria-hidden", "false");
+      h.markCaptureDone(trace, transcript + suffix);
+      return h.runContextFlow("grok", Promise.resolve({ tabId }), transcript + suffix, trace);
+    };
+    const a = h.beginTransferAttempt("grok", "destination tile");
+    const flowA = start(a, "A", 41);
+    await new Promise(setImmediate);
+    h.navigate("/chat/A"); assert.equal(h.beginTransferAttempt("grok", "destination tile"), null);
+    h.runtimeMessageListeners[0]({ type: "SUMMARY_NEAR_END", transferId: a.id }, { id: "cap-context-test" }, () => {});
+    await new Promise(setImmediate);
+    assert.deepEqual(reveals.map(m => [m.transferId, m.tabId]), [[a.id, 41]]);
+    h.navigate("/chat/B");
+    assert.deepEqual(requests, [a.id], "a route change does not start new remote work");
+    const b = h.beginTransferAttempt("grok", "destination tile");
+    assert.ok(b, "B can start while A's summary request is still blocked");
+    assert.deepEqual(cancellations.map(m => [m.transferId, m.preserveDestination]), [[a.id, true]], "never close another tab");
+    const flowB = start(b, "B", 42);
+    await new Promise(setImmediate);
+    revealA.resolve({ ok: true, revealed: true }); pendingA.resolve(lateReply); await flowA;
+    assert.deepEqual(ends.map(m => [m.transferId, m.tabId, m.failed]), [[a.id, 41, false]], "silent cleanup belongs only to A");
+    assert.equal(a.earlyDestinationTabId, undefined);
+    assert.deepEqual(focus, [], "a late A response cannot bring its old tab forward");
+    assert.equal(h.beginTransferAttempt("grok", "destination tile"), null, "old completion cannot clear B's running lock");
+    assert.equal(b.cancelled, undefined);
+    assert.deepEqual(pastes, []);
+    pendingB.resolve({ ok: true, summary: "Correct B" }); await flowB;
+    assert.deepEqual(requests, [a.id, b.id]);
+    assert.deepEqual(pastes, [[b.id, "Correct B"]]);
+    h.teardownContextGeneratorInstance();
+  }
+});
+
 test("source cancellation releases its lock and prevents late summary or local-carry continuation", async () => {
   const messages = [];
   let finishSummary;

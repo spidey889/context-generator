@@ -42,7 +42,7 @@ foreach ($line in Get-Content -Encoding utf8 LOGIC.md) {
 
 ### Ownership and deadlines
 
-[Source](extension/platform-content.js) owns the UI lock, transcript and absolute deadline. [Worker](extension/background.js) tracks the transfer ID, source tab, created tabs, cancellation and verified paste. A stale callback cannot finish or unlock a newer attempt.
+[Source](extension/platform-content.js) owns the UI lock, transcript and absolute deadline. [Worker](extension/background.js) tracks the transfer ID, source tab, created tabs, cancellation and verified paste. A stale callback cannot finish or unlock a newer attempt. If the user changes source chats while an online summary is pending, release that source lock immediately. Cancel only its summary waiter, without closing or focusing a destination; another chat can start its own transfer without waiting for the old reply.
 
 - Normal allowance is six minutes. DOM scrolling adds at least 20 minutes, growing with the estimate up to two hours. `EXTEND_DOM_CAPTURE_DEADLINE` updates a live owned operation. Preserve six minutes for work after capture.
 - Escape, source closure or a new source document revoke pending work. Destination closure alone preserves the carry. Check ownership after asynchronous waits, particularly before tab creation, insertion or focus changes.
