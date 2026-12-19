@@ -6,8 +6,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
-- **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
-
+- **Keep a waiting paste bound to the selected source chat (#168, #265).** When the source tab changed from chat A to B while the destination editor loaded, A’s summary could be written once even though the source later reported failure.
+  A tab ID outlives its chat. The worker now compares the original source route before writing and remembers a departure even if the user returns to A. A different tab gaining focus or a URL fragment changing is not a different chat.
+  After a worker restart, the destination’s existing pre-write permission check asks the source document whether it still owns that transfer. The test allows the original chat and blocks a changed one without replaying the paste.
+  A positive destination reply still completes the transfer; a missing reply does not prove delivery. No second paste, replacement tab or destination closure is needed for a source chat switch.
+  Follow-up (#269–#272): a fast success could create A’s ordinary copy box before the source changed during handoff; only the ten-second offer was being removed. Retire the matching source box without restoring focus. Leave a replacement box owned by another transfer alone.
+  The worker’s final focus also used to ignore a source switch after delivery. Both direct and deferred activation now check the source before focusing. If the tab switch has already been submitted, skip the remaining window focus rather than trying to undo the native switch.
+  Local simulated picker-to-worker-to-editor checks exercise actual writes, terminal receipts, source copy UI, tab/window focus, source changes and stable controls with harmless text. They do not establish how often a live site hits these timing windows.
 
 - **Keep an inline picker open on resize (#256).** An ordinary window resize was mistaken for a change of composer on recognized ChatGPT, Gemini, Grok and DeepSeek toolbars. The same open picker now adjusts to the pane. A real owner replacement or chat switch still dismisses it; floating and Claude picker behavior is unchanged.
 

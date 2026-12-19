@@ -309,13 +309,15 @@ function cancelTransferOperation(operation, { closeDestinations = false, waitFor
   return closing;
 }
 
+function sourceChatHasChanged(operation, source) {
+  if (!operation?.sourceUrl) return false;
+  if (!sameSourceChat(operation.sourceUrl, source?.url)
+      || (source?.pendingUrl && !sameSourceChat(operation.sourceUrl, source.pendingUrl))) operation.sourceChatChanged = true;
+  return operation.sourceChatChanged === true;
+}
+
 function checkSourceChatForWrite(operation, source) {
-  if (!operation?.sourceUrl) return;
-  if (operation.sourceChatChanged || !sameSourceChat(operation.sourceUrl, source?.url)
-      || (source.pendingUrl && !sameSourceChat(operation.sourceUrl, source.pendingUrl))) {
-    operation.sourceChatChanged = true;
-    throw createTransferCancelledError();
-  }
+  if (sourceChatHasChanged(operation, source)) throw createTransferCancelledError();
 }
 
 async function checkTransferSource(operation) {
@@ -2995,7 +2997,10 @@ async function createDestinationTab(destination, options = {}) {
 }
 
 async function activateDestinationTab(tabId, deadlineAt = null, operation = null, completionOperation = operation, diagnostics = null) {
-  await checkTransferSource(operation);
+  const source = await checkTransferSource(operation);
+  // Delivery is complete. Skip its optional focus, not its success, if the original chat changed.
+  const afterPaste = operation?.verifiedPaste?.tabId === tabId;
+  if (afterPaste && sourceChatHasChanged(operation, source)) return;
   checkTransferDeadline(deadlineAt);
   const activatedAt = nowMs();
   recordDestinationObservation(completionOperation, "destination_activate", {}, { tabId });
@@ -3006,7 +3011,9 @@ async function activateDestinationTab(tabId, deadlineAt = null, operation = null
     });
     // Once native activation is submitted, finish its window-focus pair even
     // if optional polishing stops. Real transfer cancellation still revokes it.
-    await checkTransferSource(completionOperation);
+    const currentSource = await checkTransferSource(completionOperation);
+    // An already submitted tab switch cannot be undone. Do not focus the window as well.
+    if (afterPaste && sourceChatHasChanged(completionOperation, currentSource)) return tab;
     checkTransferDeadline(deadlineAt);
     if (tab?.windowId) {
       await chrome.windows.update(tab.windowId, { focused: true });

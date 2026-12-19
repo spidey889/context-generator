@@ -8382,6 +8382,108 @@ test("paste backup checks chat identity at the clipboard boundary", async () => 
   assert.equal(notice["copy-again"].onclick, null);
 });
 
+for (const mode of ["same chat", "switch during handoff", "switch during activation", "pending navigation",
+  "different box owner", "direct post-paste activation", "after tab activation"]) {
+  clockTest("a verified DeepSeek paste keeps its original source owner: " + mode, async () => {
+    const sourceTab = { id: 8, windowId: 3, url: "https://chatgpt.com/c/a" };
+    const carry = "Exact harmless summary for A.";
+    const writes = [], focusedWindows = [], closedModal = [], results = [];
+    const finished = Promise.withResolvers();
+    let source, destination, receipt, backup, activeRequest;
+    const sender = tab => ({ id: "cap-context-test", frameId: 0, tab: { ...tab }, url: tab.url });
+    function switchChat() {
+      source.navigate("/c/b");
+      sourceTab.url = source.window.location.href;
+      worker.changeTabUrl(sourceTab.id, sourceTab.url);
+    }
+    const worker = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true,
+      tabUpdateImpl: async tabId => {
+        if (mode === "after tab activation") switchChat();
+        return { id: tabId, windowId: 3 };
+      },
+      windowUpdateImpl: id => { focusedWindows.push(id); },
+      sendMessageImpl: async (id, message) => {
+        if (!["CHECK_SOURCE_CHAT_OWNER", "PASTE_CONTEXT", "CANCEL_TRANSFER"].includes(message.type)) return { ok: true };
+        const handler = id === sourceTab.id ? source : destination;
+        const reply = await new Promise(resolve => handler.runtimeMessageListeners[0](message, { id: "cap-context-test" }, resolve));
+        if (message.type === "PASTE_CONTEXT" && mode === "direct post-paste activation") switchChat();
+        return reply;
+      }
+    });
+    source = loadPlatformContent([], "chatgpt.com", { pathname: "/c/a", visibilityState: "hidden",
+      storageSet: async data => { receipt = data["context-generator-last-transfer-stats-v1"] || receipt; },
+      runtimeSendMessage: async message => {
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
+        if (message.type === "TRANSFER_TO_DESTINATION" && mode === "direct post-paste activation")
+          message = { ...message, deferFinalActivation: false };
+        if (message.type === "ACTIVATE_DESTINATION_TAB") {
+          activeRequest = true;
+          if (mode === "switch during activation") switchChat();
+          // Browser snapshot has advanced; a navigation event need not have reached the worker.
+          if (mode === "pending navigation") sourceTab.pendingUrl = "https://chatgpt.com/c/b";
+        }
+        if (["PREPARE_DESTINATION", "ACTIVATE_DESTINATION_TAB", "TRANSFER_TO_DESTINATION",
+          "REVEAL_DESTINATION_PROGRESS", "END_DESTINATION_PROGRESS", "CANCEL_TRANSFER"].includes(message.type))
+          return worker.request(message, sender(sourceTab));
+        if (message.type === "RECORD_TRANSFER_TELEMETRY" && message.event.status !== "started") {
+          results.push(message.event.status); finished.resolve();
+        }
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(source);
+    source.document.querySelector = () => null;
+    source.window.__capCaptureChatGptJson = async () => ({ text: "Synthetic conversation. ".repeat(500), messageTurnCount: 2 });
+    const append = source.document.body.appendChild.bind(source.document.body);
+    source.document.body.appendChild = node => {
+      const result = append(node);
+      if (node.id !== "context-generator-fallback-modal") return result;
+      backup = node;
+      const close = node.contextGeneratorClose;
+      node.contextGeneratorClose = options => { closedModal.push(options?.restoreFocus); close(options); };
+      if (["switch during handoff", "different box owner"].includes(mode)) queueMicrotask(() => {
+        if (mode === "different box owner") source.showContextTransferFailure({ code: "paste_unconfirmed" },
+          { destinationId: "gemini", stage: "paste", summary: "New owner's summary", transferId: "another-transfer" });
+        switchChat();
+      });
+      return result;
+    };
+    const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message DeepSeek" } });
+    editor.onValueSet = text => writes.push(text);
+    const send = new FakeElement({ tag: "button", text: "Send" });
+    destination = loadPlatformContent([editor, send], "chat.deepseek.com", { pathname: "/",
+      runtimeSendMessage: message => worker.request(message, sender(worker.operations.created[0].tab))
+    });
+    installRecoveryDialogDom(destination);
+    source.toggleDestinationSheet();
+    source.document.getElementById("context-generator-destination-sheet").querySelectorAll(".context-generator-destination-tile")
+      .find(button => button.getAttribute("aria-label") === "Continue in DeepSeek").click();
+    await finished.promise;
+    await source.delay(20);
+    assert.deepEqual(writes, [carry]);
+    assert.equal(editor.value, carry);
+    assert.equal(send.clicks, 0);
+    assert.deepEqual(results, ["succeeded"]);
+    assert.equal(receipt.status, "completed");
+    assert.equal(worker.operations.created.length, 1);
+    assert.deepEqual(worker.operations.removed, []);
+    assert.equal(worker.operations.updated.length, ["same chat", "after tab activation"].includes(mode) ? 1 : 0,
+      "Do not pull focus away from the next source chat");
+    assert.deepEqual(focusedWindows, mode === "same chat" ? [3] : []);
+    if (["switch during handoff", "different box owner"].includes(mode)) assert.ok(!activeRequest);
+    if (mode === "switch during activation") assert.ok(activeRequest);
+    if (mode === "switch during handoff" || mode === "switch during activation" || mode === "after tab activation") {
+      assert.ok(backup && !backup.isConnected, "A's regular post-paste copy box must not follow the source into B");
+      assert.deepEqual(closedModal, [false], "Retiring A's box does not restore A's focus");
+    } else if (mode === "same chat" || mode === "different box owner") {
+      assert.ok(backup?.isConnected);
+      assert.equal(source.document.getElementById("context-generator-fallback-text").value,
+        mode === "same chat" ? carry : "New owner's summary");
+      assert.deepEqual(closedModal, []);
+    }
+  });
+}
+
 clockTest("a deferred paste backup stays hidden after its destination identity changes", async () => {
   const hooks = loadPlatformContent([], "chatgpt.com", { visibilityState: "hidden", search: "?chat=first" });
   const notice = registerPasteBackupNotice(hooks);
