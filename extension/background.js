@@ -206,6 +206,13 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
 });
 
 chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
+  if (changeInfo.url && changeInfo.url !== "about:blank") {
+    // A chat switch gives the tab to the user, even if they navigate back.
+    for (const operation of transferOperations.values()) {
+      const opened = operation.closeOnEscape.get(tabId);
+      if (opened && !sameDestinationLanding(opened, changeInfo.url)) operation.closeOnEscape.delete(tabId);
+    }
+  }
   if (changeInfo.status !== "loading") {
     // A same-document chat switch need not start a load. Remember a departure
     // even if the user comes back before the pending browser lookup resolves.
@@ -259,7 +266,7 @@ function getTransferOperation(transferId, sourceTab, deadlineAt) {
   let operation = transferOperations.get(transferId);
   if (!operation) {
     operation = { transferId, sourceTabId: sourceTab.id, sourceUrl: sourceTab.url, sourcePlatform: getPlatformFromUrl(sourceTab.url),
-      tabIds: new Set([sourceTab.id]), createdTabIds: new Set(),
+      tabIds: new Set([sourceTab.id]), createdTabIds: new Set(), closeOnEscape: new Map(),
       controller: new AbortController(), deadlineAt, expiresAt: deadlineAt || Date.now() + 360000 };
     transferOperations.set(transferId, operation);
   }
@@ -274,14 +281,31 @@ function checkTransferOperation(operation) {
   if (operation && remoteFeatureDisabled("transfers", operation.sourcePlatform, operation.destinationId)) throw remoteDisabledError("transfers");
 }
 
+function sameDestinationLanding(opened, observed) {
+  try {
+    const from = new URL(opened), to = new URL(observed);
+    // Claude redirects / to /new. Both represent the same new chat.
+    return from.origin === to.origin && from.search === to.search
+      && isDestinationLandingUrl(observed, getPlatformFromUrl(opened));
+  } catch { return false; }
+}
+
+async function closeCancelledDestination(operation, tabId, opened) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!operation.closeOnEscape.has(tabId)) return;
+    if (tab.pendingUrl && !sameDestinationLanding(opened, tab.pendingUrl)) return;
+    const loading = (!tab.url || tab.url === "about:blank") && tab.pendingUrl;
+    if (loading || sameDestinationLanding(opened, tab.url)) await chrome.tabs.remove(tabId);
+  } catch { /* The tab is gone or its current chat cannot be checked. */ }
+}
+
 function cancelTransferOperation(operation, { closeDestinations = false, waitForDestinations = false, sourceTabLost = false } = {}) {
   const newlyCancelled = !operation.controller.signal.aborted;
   if (newlyCancelled) operation.controller.abort(createTransferCancelledError());
-  // Revoke ownership before touching browser tabs, then submit closure before
-  // notifications/receipts. A removed destination must never start recovery.
-  // Association alone never grants permission to close a pre-existing tab.
+  // Notify immediately, without waiting for the final navigation check.
   const closing = closeDestinations
-    ? Promise.all([...operation.createdTabIds].map(tabId => chrome.tabs.remove(tabId).catch(() => {}))) : undefined;
+    ? Promise.all([...operation.closeOnEscape].map(([id, url]) => closeCancelledDestination(operation, id, url))) : undefined;
   if (waitForDestinations) {
     // Manual takeover keeps tabs open. Acknowledge only after their guards are
     // revoked; aborting the worker alone cannot stop a paste already dispatched.
@@ -2987,6 +3011,7 @@ async function createDestinationTab(destination, options = {}) {
     }
     options.operation?.tabIds.add(destinationTab.id);
     options.operation?.createdTabIds.add(destinationTab.id);
+    options.operation?.closeOnEscape.set(destinationTab.id, destination.url);
     recordDestinationObservation(options.operation, "destination_open", {
       destination_prepared: true, destination_open_ms: Math.round(nowMs() - openedAt), destination_tab_status: destinationTab.status
     }, { destination, tabId: destinationTab.id });
@@ -3238,7 +3263,34 @@ async function pasteIntoDestinationTab(
       await waitForTransferWork(delay(Math.min(MESSAGE_RETRY_INTERVAL_MS, left)), operation);
     }
   }
-  const currentTab = await getDispatchTab();
+  let currentTab = await getDispatchTab();
+  // The owned DeepSeek tab normally receives its draft in the background. A
+  // browser-discarded/frozen document cannot run the receiver until selected.
+  if (destinationId === "deepseek" && operation?.createdTabIds.has(tabId)
+      && (currentTab.discarded === true || currentTab.frozen === true)) {
+    const landing = deepSeekReloadLandingUrl(currentTab);
+    if (!landing) throw destinationChatChangedError();
+    try {
+      await activateDestinationTab(tabId, deadline, operation);
+      // This wake already showed the destination. Do not take focus a second time after paste.
+      operation.earlyRevealedTabId = tabId;
+      const wakeDeadline = Math.min(deadline, Date.now() + DESTINATION_WARMUP_TIMEOUT_MS);
+      for (;;) {
+        await checkTransferSource(operation);
+        currentTab = await getDispatchTab();
+        if (!deepSeekReloadLandingUrl(currentTab, landing)) throw destinationChatChangedError();
+        if (!currentTab.discarded && !currentTab.frozen) break;
+        const remaining = wakeDeadline - Date.now();
+        if (remaining <= 0) throw createUnconfirmedPasteError();
+        await waitForTransferWork(delay(Math.min(MESSAGE_RETRY_INTERVAL_MS, remaining)), operation);
+      }
+    } catch (error) {
+      if (["user_cancelled", "transfer_timeout", "destination_chat_changed"].includes(error?.code) || isSignInRecovery(error?.diagnostics)) throw error;
+      // No write was dispatched; leave manual copy available rather than
+      // creating a new tab if the chosen one could not wake.
+      throw createUnconfirmedPasteError();
+    }
+  }
   const reloadUrl = destinationId === "deepseek" && operation?.createdTabIds.has(tabId) ? deepSeekReloadLandingUrl(currentTab) : null;
   const checkpoint = operation ? (operation.pasteCheckpoint = {
     tabId, destinationId, trace, textChars: text.length, startedAt: Date.now(), seen: new Set(), lastIndex: -1, events: [],
