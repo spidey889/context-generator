@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-claude-silent-native-readback-v290";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-first-use-tip-once-v304";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -659,6 +659,9 @@
   let handoffSummarySwapTimer = null;
   let onboardingTimer = null;
   let onboardingDismissedThisSession = false;
+  let onboardingReadStarted = false, onboardingReadFinished = false;
+  let legacyOnboardingRead = false, legacyOnboardingDismissed = false;
+  let onboardingStorageListener = null;
   let claudeLimitNudgeDismissedUntilLimitClears = false;
   let lastConversationCaptureMetrics = null;
   let sourceScrollTargetsCache = null;
@@ -797,6 +800,7 @@
     cancelPendingPasteRecheck();
     try { extensionRuntime.onMessage.removeListener?.(handleRuntimeMessage); } catch {}
     if (remoteControlsStorageListener) chrome.storage?.onChanged?.removeListener?.(remoteControlsStorageListener);
+    try { if (onboardingStorageListener) chrome.storage?.onChanged?.removeListener?.(onboardingStorageListener); } catch {}
     if (activeCopyNotice) releaseCopyNotice(activeCopyNotice);
     document.getElementById("context-generator-fallback-modal")?.contextGeneratorPasteRecovery?.dismiss();
     if (!preserveSharedUi) disableFloatingButtonMonitoring();
@@ -1333,6 +1337,7 @@
       getSafeTelemetryFailureReason,
       startFloatingButtonMonitoring,
       scheduleFloatingButtonUpdate,
+      maybeShowOnboardingNudge,
       teardownContextGeneratorInstance,
       getOwnedLifecycleResourceCounts,
       delay,
@@ -7752,8 +7757,33 @@
     return nudge;
   }
 
+  // Read one install-local boolean, never chat or account data. Only this optional
+  // tip waits for the result; mounting or activating the orb remains synchronous.
+  async function checkOnboardingPreference() {
+    if (onboardingReadStarted) return;
+    onboardingReadStarted = true;
+    const suppress = () => {
+      onboardingDismissedThisSession = true;
+      hideOnboardingNudge();
+    };
+    try {
+      const storage = globalThis.chrome?.storage;
+      if (storage?.onChanged?.addListener) {
+        onboardingStorageListener = (changes, area) => {
+          if (instanceActive && area === "local" && changes[ONBOARDING_STORAGE_KEY]?.newValue === true) suppress();
+        };
+        storage.onChanged.addListener(onboardingStorageListener);
+      }
+      const record = await storage?.local?.get?.(ONBOARDING_STORAGE_KEY);
+      if (instanceActive && record?.[ONBOARDING_STORAGE_KEY] === true) suppress();
+    } catch { /* A missing or invalidated extension store cannot disable the orb. */ }
+    onboardingReadFinished = true;
+    if (instanceActive) maybeShowOnboardingNudge(document.getElementById(BUBBLE_ID));
+  }
+
   function maybeShowOnboardingNudge(bubble) {
     if (!bubble || isOnboardingDismissed() || isRunning || isDestinationSheetOpen()) return;
+    if (!onboardingReadFinished) { void checkOnboardingPreference(); return; }
     if (bubble.style.display === "none") {
       hideOnboardingNudge();
       return;
@@ -7820,24 +7850,28 @@
   }
 
   function dismissOnboardingNudge() {
+    if (onboardingDismissedThisSession) return;
     onboardingDismissedThisSession = true;
     hideOnboardingNudge();
 
+    const rememberOnThisSite = () => {
+      try { window.localStorage?.setItem(ONBOARDING_STORAGE_KEY, "true"); } catch { /* The session flag still applies. */ }
+    };
     try {
-      window.localStorage?.setItem(ONBOARDING_STORAGE_KEY, "true");
-    } catch (_error) {
-      // Some AI pages lock storage; the session flag still prevents repeat nags.
-    }
+      const local = globalThis.chrome?.storage?.local;
+      if (typeof local?.set !== "function") return rememberOnThisSite();
+      Promise.resolve(local.set({ [ONBOARDING_STORAGE_KEY]: true })).catch(rememberOnThisSite);
+    } catch { rememberOnThisSite(); }
   }
 
   function isOnboardingDismissed() {
     if (onboardingDismissedThisSession) return true;
 
-    try {
-      return window.localStorage?.getItem(ONBOARDING_STORAGE_KEY) === "true";
-    } catch (_error) {
-      return false;
+    if (!legacyOnboardingRead) {
+      legacyOnboardingRead = true;
+      try { legacyOnboardingDismissed = window.localStorage?.getItem(ONBOARDING_STORAGE_KEY) === "true"; } catch {}
     }
+    return legacyOnboardingDismissed;
   }
 
   function updateClaudeLimitNudge() {
