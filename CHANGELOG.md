@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- Preserve code indentation inside expanded, numbered pasted-text card rows in Claude and ChatGPT page capture. Per-row trimming previously flattened indented bodies before the source transcript was assembled. The ordinary panel cleanup, card ownership, native JSON capture and destination paste paths are unchanged.
+
 - **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
 
 

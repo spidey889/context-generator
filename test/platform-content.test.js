@@ -2640,6 +2640,11 @@ clockTest("Claude and ChatGPT attach expanded pasted content to the owning user 
     const virtualRowTexts = Array.from({ length: 6 }, (_, index) => (
       `${testCase.platformName}-PASTE-ROW-${index}-${String(index).repeat(300)}`
     ));
+    // These are literal rendered rows of a pasted code sample, not UI chrome.
+    virtualRowTexts[1] = "if ready:  # " + virtualRowTexts[1];
+    virtualRowTexts[2] = "    keep_indent()  # " + virtualRowTexts[2];
+    virtualRowTexts[3] = "";
+    virtualRowTexts[4] = "next_step()  # " + virtualRowTexts[4];
     const fullPayload = virtualRowTexts.join("\n");
     const cardPreview = testCase.cardPreview;
     const targetText = testCase.cardIsStandalone

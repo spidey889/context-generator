@@ -2940,8 +2940,9 @@
   function getPastedContentRowText(row) {
     return [row, ...Array.from(row.querySelectorAll?.(PASTED_CONTENT_PAYLOAD_SELECTOR) || [])]
       .filter((element) => !element.matches?.("button, [role='button']"))
-      .map((element) => cleanText(getElementText(element)))
-      .filter(Boolean)
+      // Leading whitespace belongs to the code or list row. Join first; do not trim every line.
+      .map((element) => getElementText(element))
+      .filter((text) => text.trim())
       .sort((first, second) => second.length - first.length)[0] || "";
   }
 

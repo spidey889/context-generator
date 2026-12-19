@@ -116,7 +116,7 @@ For a retry decision, inspect `shouldRetrySourceJson`. HTTP 408, 429, 500, 502, 
 1. Reset per-attempt scroll roots and pasted-card state. Find the conversation's actual scroll container. On ChatGPT, inspect ancestors of structural turns before assuming the document scrolls.
 2. Go to the top and let the visible turn set settle. Exclude menus, navigation, suggestions, composer ancestors and extension UI. Only expand recognized content controls. For an active reply, check the source-bound snapshot before waiting for more text.
 3. Join overlapping windows in sequence. A fuller matching turn can replace partial text. Never downgrade to a shorter fragment. Matching ChatGPT IDs collapse duplicate renderings while distinct IDs preserve repeated messages. Other sites use exact role and text, which can collapse genuine repetitions.
-4. Claude and ChatGPT pasted cards can remount. Preserve their owning user turn and read virtualized panel rows in index order. Close the panel after extraction. Never use broad page text to fill a gap.
+4. Claude and ChatGPT pasted cards can remount. Preserve their owning user turn and read virtualized panel rows in index order without stripping indentation from each line. Close the panel after extraction. Never use broad page text to fill a gap.
 
 During eligible DOM recovery, a fresh native measurement runs alongside scrolling. It must not replace the transcript, delay successful DOM capture or continue after cancellation. Skip that extra read after exhausting the temporary JSON retry. A quiet virtual window alone cannot prove that every historical turn was mounted.
 
