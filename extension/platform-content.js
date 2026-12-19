@@ -4984,6 +4984,7 @@
       .map((turn) => {
         const comparable = { role: turn.role, text: cleanText(turn.text) };
         if (turn.sourceId) comparable.sourceId = turn.sourceId;
+        if (turn.authoredSource) comparable.authoredSource = true;
         return comparable;
       });
     return removeExactDuplicateConversationTurns(usefulTurns);
@@ -5014,6 +5015,7 @@
     const normalizedTurns = renderedTurns.map((turn) => {
       const normalized = { role: turn.role, text: cleanText(turn.text) };
       if (turn.sourceId) normalized.sourceId = turn.sourceId;
+      if (turn.authoredSource) normalized.authoredSource = true;
       return normalized;
     });
     if (!normalizedTurns.length) return 0;
@@ -5046,6 +5048,8 @@
       const renderedTurn = normalizedTurns[match.renderedIndex];
       if (renderedTurn.text.length > collectedTurn.text.length) {
         collectedTurn.text = renderedTurn.text;
+        if (renderedTurn.authoredSource) collectedTurn.authoredSource = true;
+        else if (collectedTurn.authoredSource) delete collectedTurn.authoredSource;
       }
 
       previousRenderedIndex = match.renderedIndex;
@@ -5468,6 +5472,10 @@
 
     const selectedTurns = turns.map(({ element, role, text, sourceId }) => {
       const turn = { element, role, text };
+      // A proved author on the source can discuss a welcome label. Do not
+      // relax the separate destination-history check or infer this from prose.
+      if (!destinationHistory && ["claude", "grok", "deepseek"].includes(currentPlatform.id)
+        && isAuthoredTurnBoundary(element)) turn.authoredSource = true;
       if (sourceId) turn.sourceId = sourceId;
       return turn;
     });
@@ -5786,7 +5794,7 @@
   function isUsefulConversationTurn(turn) {
     if (!turn?.text) return false;
     const text = cleanText(turn.text);
-    return Boolean(text) && hasExplicitConversationRole(turn) && !isEmptyConversationText(text);
+    return Boolean(text) && hasExplicitConversationRole(turn) && !isEmptyConversationText(text, turn.authoredSource);
   }
 
   function isDetectedConversationMessage(turn) {
@@ -5794,18 +5802,15 @@
 
     const text = cleanText(turn.text);
     if (text.length < 3) return false;
-    return hasExplicitConversationRole(turn) && !isEmptyConversationText(text);
+    return hasExplicitConversationRole(turn) && !isEmptyConversationText(text, turn.authoredSource);
   }
 
-  function isEmptyConversationText(text) {
+  function isEmptyConversationText(text, authoredSource = false) {
     const cleaned = cleanText(text).toLowerCase().replace(/\u2019/g, "'");
     if (!cleaned) return true;
 
     // Real turns can mention a UI label such as "new chat".
-    if (currentPlatform.id === "gemini") {
-      return EMPTY_START_SCREEN_TEXTS.includes(cleaned.replace(/[.!?…]+$/u, "").trim());
-    }
-    if (currentPlatform.id === "chatgpt") {
+    if (authoredSource || currentPlatform.id === "gemini" || currentPlatform.id === "chatgpt") {
       return EMPTY_START_SCREEN_TEXTS.includes(cleaned.replace(/[.!?…]+$/u, "").trim());
     }
     return EMPTY_START_SCREEN_TEXTS.some((emptyText) => cleaned.includes(emptyText) && cleaned.length < 900);

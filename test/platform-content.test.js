@@ -1472,6 +1472,23 @@ clockTest("Gemini excludes native zero-state banners and disclaimers, but still 
   }
 });
 
+test("authored source instructions that mention a welcome label survive capture and a later sweep", () => {
+  const sentence = "For the new chat, keep issue #418 open until Friday.";
+  for (const hostname of ["claude.ai", "grok.com", "chat.deepseek.com"]) {
+    const genuine = new FakeElement({ tag: "article", text: sentence, attrs: { "data-role": "user" } });
+    const standalone = new FakeElement({ text: "New chat…", attrs: { "data-role": "assistant" } });
+    const inferred = new FakeElement({ tag: "article", text: "Start chatting in a new chat.", attrs: { class: "assistant-message" } });
+    const hooks = loadPlatformContent([genuine, standalone, inferred], hostname);
+    assert.equal(hooks.getDetectedConversationMessageCount(), 1, hostname);
+    const capture = hooks.scrapeConversationText();
+    assert.ok(capture.includes("User: " + sentence), capture);
+    assert.doesNotMatch(capture, /New chat…|Start chatting/);
+    const swept = [];
+    hooks.collectRenderedConversationTurns(swept);
+    assert.deepEqual(swept.map(turn => turn.text), [sentence], hostname);
+  }
+});
+
 test("Gemini counts messages mentioning prompts but ignores standalone labels", () => {
   const count = text => loadPlatformContent([new FakeElement({ tag: "user-query", text })],
     "gemini.google.com", { pathname: "/app" }).getDetectedConversationMessageCount();
