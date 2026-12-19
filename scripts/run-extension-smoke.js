@@ -1918,6 +1918,15 @@ async function verifyGeminiLargePaste({ sourceSession, devToolsPort, origin, sta
   }, "the drained large-paste telemetry outbox");
   assert.equal(await destination.session.evaluate('document.getElementById("gemini-editor").innerText.replace(/\\r\\n?/g, "\\n").replace(/\\n{3,}/g, "\\n\\n").trimEnd()'), SUMMARY_TEXT,
     "The whole carry must remain in the Gemini editor after telemetry and timeout handling.");
+  if (GEMINI_DENSE_PASTE_SMOKE) {
+    // Type in the existing focused editor exactly as the user would. Do not
+    // focus it or move its selection before typing: that would hide this bug.
+    const note = " My follow-up note.";
+    await destination.session.call("Input.insertText", { text: note });
+    assert.equal(await destination.session.evaluate('document.getElementById("gemini-editor").innerText.replace(/\\r\\n?/g, "\\n").replace(/\\n{3,}/g, "\\n\\n").trimEnd()'), SUMMARY_TEXT + note,
+      "Typing after dense delivery must append rather than replace the entire unsent carry.");
+    assert.equal(await destination.session.evaluate("window.__capContextSmokeSendClicks"), 0);
+  }
   process.stdout.write(`✓ Gemini retained all ${GEMINI_CARRY_SIZE} characters; verified paste ${checkpoint.diagnostics.paste_ms} ms; ${GEMINI_LOST_REPLY_SMOKE ? "lost final reply preserved checkpoints without invented success" : "all four checkpoints reached local telemetry"}; one destination, no Send.\n`);
 }
 
