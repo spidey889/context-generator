@@ -2828,6 +2828,22 @@ clockTest("Claude and ChatGPT attach expanded pasted content to the owning user 
       }
       assert.equal(pastedCard.clicks, 3);
       assert.equal(closeDetail.clicks, 3);
+
+      // This is the same synthetic chat. A new active-reply capture must
+      // freeze what is rendered now, not reuse a card from an earlier capture.
+      pageElements.push(new FakeElement({ tag: "button", attrs: { "data-testid": "stop-button" } }));
+      await hooks.prepareSourceForCapture();
+      const streamingSnapshot = await hooks.scrapeConversationTextWhenReady();
+      assert.equal(pastedCard.clicks, 3, "Freezing an active reply never reopens the card.");
+      assert.ok(streamingSnapshot.length < fullPayload.length, "Do not retain a prior transfer's expanded card.");
+
+      const openPanel = pastedCard.onClick;
+      pastedCard.onClick = () => {
+        openPanel();
+        hooks.resetRunningFlag({ immediate: true });
+      };
+      assert.equal(await hooks.expandCollapsedConversationContent(0), 0, "An ended attempt cannot count an unfinished card.");
+      assert.equal(closeDetail.clicks, 3, "An ended attempt does not close the current panel.");
     }
   }
 });

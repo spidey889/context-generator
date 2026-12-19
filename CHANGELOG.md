@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Keep expanded pasted-card text within one page-capture attempt.** A new snapshot taken while a reply was still appearing could retain a card read on a previous transfer.
+  The active-reply path returned before the normal scrolling path cleared the card cache.
+  Reset the cache before either capture path, clear it when a transfer ends, and ignore stale asynchronous card reads.
+  The current transfer still associates a read card with its owning message across scroll and remount; a new streaming snapshot still does not reopen cards.
+  Verified with the existing synthetic source-card reader and a repeat active-reply capture; no real chat or attachment is required.
+
 - **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
 
 

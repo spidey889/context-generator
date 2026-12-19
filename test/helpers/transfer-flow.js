@@ -16,6 +16,8 @@ const code = new vm.Script(
   + source.match(/  const SOURCE_JSON_RETRY_DELAY_MS = .+;/)[0] + "\n"
   + source.match(/  const DOM_CAPTURE_MIN_ALLOWANCE_MS = .+;/)[0] + "\n"
   + source.match(/  const DOM_CAPTURE_MAX_ALLOWANCE_MS = .+;/)[0] + "\n"
+  + "let capturedPastedContent = []; let pastedContentCardAttempts = new WeakMap();\n"
+  + sliceBetween("  function resetPastedConversationCards(", "  async function capturePastedConversationCards(")
   + sliceBetween("  function remoteFeatureDisabled(", "  function removeRemoteDisabledOrb(")
   + sliceBetween("  function updateTransferDiagnostics(", "  function markCaptureDone(")
   + sliceBetween("  function stopSourceDestinationProgress(", "  function prepareDestinationTab(")
