@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Preserve visible line breaks when reading a source chat from the page.** A short handoff could join list items or two lines of code before a summary was ever requested.
+  Reading a detached copy lost browser layout and could also include labels hidden on the page.
+  Read the visible source turn directly if it has no extension UI or welcome block to exclude.
+  Keep the filtered path for turns that require exclusions; native history and destination paste checks are unchanged.
+  Chromium fixtures cover lists, paragraphs, explicit line breaks, preformatted code, hidden labels and inline text.
+
 - **Teach the orb once per browser profile.** Clicking the orb, opening its picker from the toolbar or dismissing the first-use tip keeps the same tip from reappearing on another supported AI site. This stores one boolean on this device, never chat text; it does not delay the orb or transfer. Previously dismissed tips on a site stay dismissed there.
 
 - **Do not replay an unconfirmed draft after the destination changes chats (#178).** A conversation change while verifying a paste could leave the full draft in the original tab and trigger a second write in a fresh tab.
