@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Keep actual source instructions that mention “new chat.”** Claude, Grok and DeepSeek page capture could omit an entire short turn such as “For the new chat, keep issue #418 open until Friday.”
+  The screen-label filter matched text anywhere in the turn; changing only “new” to “next” put the instruction back.
+  Match standalone welcome labels for a source turn with a structural author marker. Keep the broader filter for guessed authors and non-message UI.
+  Scrolling snapshots retain that author evidence without keeping their page elements alive. Destination safety and native-history reads are unchanged.
+  Chromium fixtures reproduce the loss on three providers and distinguish real instructions, unchanged wording without “new chat,” and a standalone label.
+
 - **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
 
 
