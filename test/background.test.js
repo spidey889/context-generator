@@ -1814,6 +1814,48 @@ test("a destination navigating after reuse gets no carry, no replacement tab, an
   }
 });
 
+clockTest("wake a discarded or frozen owned DeepSeek destination before writing, never replay on a failed wake", async () => {
+  for (const state of ["discarded", "frozen", "stays discarded", "changes chat", "normal"]) {
+    const sourceTab = { id: 9, windowId: 1, url: "https://chatgpt.com/c/source" };
+    let tab, woken = false;
+    const writes = [];
+    const worker = loadBackgroundForTransferTest({ sourceTab,
+      createTabImpl: created => {
+        tab = created;
+        if (state !== "normal") tab[state === "frozen" ? "frozen" : "discarded"] = true;
+        return tab;
+      },
+      tabUpdateImpl: id => {
+        if (id === tab.id) {
+          woken = true;
+          if (state !== "stays discarded") { tab.discarded = false; tab.frozen = false; }
+          if (state === "changes chat") tab.url = "https://chat.deepseek.com/a/chat/s/existing";
+        }
+        return tab;
+      },
+      sendMessageImpl: (_id, message) => {
+        if (message.type !== "PASTE_CONTEXT") return { ok: true };
+        if (tab.discarded || tab.frozen) throw new Error("The message port closed before a response was received");
+        assert.ok(state === "normal" || woken);
+        writes.push(message.text);
+        return { ok: true };
+      } });
+    const prepared = await worker.prepare("deepseek", sourceTab, Date.now() + 30000, "transfer-test");
+    assert.equal(prepared.ok, true);
+    const result = await worker.sendTransfer("deepseek", tab.id, true, Date.now() + 30000, sourceTab);
+    const safe = !["stays discarded", "changes chat"].includes(state);
+    assert.equal(result.ok, safe, state);
+    assert.equal(writes.length, safe ? 1 : 0, state);
+    assert.equal(worker.operations.sent.filter(({message}) => message.type === "PASTE_CONTEXT").length, safe ? 1 : 0, state);
+    assert.equal(worker.operations.created.length, 1, state);
+    assert.equal(worker.operations.updated.length, state === "normal" ? 0 : 1, state);
+    if (safe) {
+      assert.equal((await worker.activateDestination("deepseek", tab.id, null, sourceTab)).ok, true, state);
+      assert.equal(worker.operations.updated.length, 1, `${state}: only one browser focus for the full handoff`);
+    }
+  }
+});
+
 test("prepared-tab recovery opens at most one fresh destination", async () => {
   const harness = loadBackgroundForTransferTest({
     preparedTab: { id: 41, url: "https://chatgpt.com/", windowId: 1 },

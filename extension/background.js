@@ -3232,7 +3232,34 @@ async function pasteIntoDestinationTab(
       await waitForTransferWork(delay(Math.min(MESSAGE_RETRY_INTERVAL_MS, left)), operation);
     }
   }
-  const currentTab = await getDispatchTab();
+  let currentTab = await getDispatchTab();
+  // The owned DeepSeek tab normally receives its draft in the background. A
+  // browser-discarded/frozen document cannot run the receiver until selected.
+  if (destinationId === "deepseek" && operation?.createdTabIds.has(tabId)
+      && (currentTab.discarded === true || currentTab.frozen === true)) {
+    const landing = deepSeekReloadLandingUrl(currentTab);
+    if (!landing) throw destinationChatChangedError();
+    try {
+      await activateDestinationTab(tabId, deadline, operation);
+      // This wake already showed the destination. Do not take focus a second time after paste.
+      operation.earlyRevealedTabId = tabId;
+      const wakeDeadline = Math.min(deadline, Date.now() + DESTINATION_WARMUP_TIMEOUT_MS);
+      for (;;) {
+        await checkTransferSource(operation);
+        currentTab = await getDispatchTab();
+        if (!deepSeekReloadLandingUrl(currentTab, landing)) throw destinationChatChangedError();
+        if (!currentTab.discarded && !currentTab.frozen) break;
+        const remaining = wakeDeadline - Date.now();
+        if (remaining <= 0) throw createUnconfirmedPasteError();
+        await waitForTransferWork(delay(Math.min(MESSAGE_RETRY_INTERVAL_MS, remaining)), operation);
+      }
+    } catch (error) {
+      if (["user_cancelled", "transfer_timeout", "destination_chat_changed"].includes(error?.code) || isSignInRecovery(error?.diagnostics)) throw error;
+      // No write was dispatched; leave manual copy available rather than
+      // creating a new tab if the chosen one could not wake.
+      throw createUnconfirmedPasteError();
+    }
+  }
   const reloadUrl = destinationId === "deepseek" && operation?.createdTabIds.has(tabId) ? deepSeekReloadLandingUrl(currentTab) : null;
   const checkpoint = operation ? (operation.pasteCheckpoint = {
     tabId, destinationId, trace, textChars: text.length, startedAt: Date.now(), seen: new Set(), lastIndex: -1, events: [],
