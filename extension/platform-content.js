@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-claude-silent-native-readback-v290";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-cancel-only-empty-owned-tab-v291";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -938,7 +938,16 @@
       cancelLocalTransfer(message.transferId, {
         preservePasteBackup: _sender?.id === extensionRuntime.id && message.preservePasteBackup === true
       });
-      sendResponse({ ok: true });
+      if (typeof message.checkEmptyDestination === "string" && _sender?.id === extensionRuntime.id) {
+        let emptyLanding = false;
+        try {
+          if (instanceActive && document.readyState === "complete" && window.location.href === message.checkEmptyDestination) {
+            const input = findReadyPlatformInput();
+            emptyLanding = Boolean(input && !editorHasExistingDraft(input) && getDestinationConversationMessages().length === 0);
+          }
+        } catch { /* A changing or unrecognized page is not disposable. */ }
+        sendResponse({ ok: true, emptyLanding });
+      } else sendResponse({ ok: true });
       return false;
     }
     if (message?.type === "CHECK_SOURCE_CHAT_OWNER") {
