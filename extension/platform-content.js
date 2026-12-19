@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-claude-silent-native-readback-v290";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-recovery-viewport-v292";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -11459,12 +11459,12 @@
         draftPresent ? "background:#18181c" : "background:linear-gradient(180deg,#171719 0%,#101012 58%,#09090b 100%)",
         "color:#f5f5f5",
         draftPresent ? "box-shadow:0 18px 45px rgba(0,0,0,0.33)" : "box-shadow:0 28px 84px rgba(0,0,0,0.58),0 0 0 1px rgba(0,0,0,0.72),inset 0 1px 0 rgba(255,255,255,0.08)",
-        draftPresent ? "max-height:calc(100dvh - 36px);overflow:auto" : "overflow:hidden"
+        "max-height:calc(100dvh - 36px);overflow:auto"
       ].join(";");
       const accent = document.createElement("div");
       accent.style.cssText = [
         "position:absolute",
-        "inset:-1px",
+        "inset:0",
         "pointer-events:none",
         "background:radial-gradient(circle at 50% -18%,rgba(255,255,255,0.12),transparent 36%),linear-gradient(180deg,rgba(255,255,255,0.045),transparent 48%)"
       ].join(";");

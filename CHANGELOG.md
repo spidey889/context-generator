@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Keep full recovery controls reachable in a short window (#249).** At high zoom, the centered panel could place Close above the page and Copy Context below it.
+  The summary preview had a minimum height, but the surrounding panel could not scroll.
+  Limit the panel to the available viewport height and let its contents scroll when necessary, just as the draft-present variant does.
+  Normal windows retain the same dimensions when the contents fit. The summary, clipboard and transfer actions are unchanged.
+  The installed-browser regression checks actual pointer targets in a 320 × 180 viewport and an unscrolled 1280 × 720 control using synthetic text.
+
 - **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
 
 
