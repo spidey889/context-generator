@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-claude-silent-native-readback-v290";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-handoff-stage-announcements-v291";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -39,6 +39,7 @@
   const INSTANCE_TEARDOWN_KEY = "__contextGeneratorPlatformTeardown";
   const BUBBLE_ID = "context-generator-bubble";
   const OVERLAY_ID = "context-generator-overlay";
+  const HANDOFF_ANNOUNCER_ID = "context-generator-handoff-announcer";
   const HANDOFF_SCRIM_ID = "context-generator-handoff-scrim";
   const DESTINATION_STATUS_ID = "context-generator-destination-status";
   const OVERLAY_PALETTE_STYLE_ID = "context-generator-overlay-palette-styles";
@@ -848,6 +849,7 @@
       CHATGPT_INLINE_STYLE_ID,
       PROVIDER_INLINE_STYLE_ID,
       OVERLAY_ID,
+      HANDOFF_ANNOUNCER_ID,
       DESTINATION_STATUS_ID,
       HANDOFF_SCRIM_ID,
       OVERLAY_PALETTE_STYLE_ID,
@@ -1459,6 +1461,7 @@
         await completeHandoffForDestinationReveal(transferTrace);
         checkTransferDeadline(transferTrace);
       }
+      announceHandoffStage(`Pasting into ${getPlatform(destinationId)?.name || "the destination"}.`);
       const pasteResponse = await notifyBackground({
         type: "TRANSFER_TO_DESTINATION",
         destination: destinationId,
@@ -1619,6 +1622,7 @@
         if (trace) trace.onSummaryNearEnd = onNearEnd;
         if (trace && largeConversation) trace.largeSummaryPending = true;
         if (!largeConversation) startHandoffCountdown(getHandoffSummaryLineDuration(conversationText.length), onNearEnd);
+        announceHandoffStage("Preparing your summary.");
         const response = await notifyBackground({
           type: "SUMMARIZE_WITH_BACKEND",
           conversation: conversationText,
@@ -9783,8 +9787,7 @@
 
       const statusText = document.createElement("div");
       statusText.id = "context-generator-text";
-      statusText.setAttribute("aria-live", "polite");
-      statusText.setAttribute("aria-atomic", "true");
+      // The visible caption rotates on a timer. Only actual pipeline steps are live.
       statusText.style.cssText = [
         "position:relative",
         "top:8px",
@@ -10265,8 +10268,27 @@
       overlay.appendChild(progress);
       const palette = protectOverlayPalette(overlay);
       document.body.appendChild(overlay);
+      // Outside the busy card: assistive technology may defer all changes inside
+      // that group until after it is already hidden. This region never takes focus.
+      if (!document.getElementById(HANDOFF_ANNOUNCER_ID)) {
+        const announcer = document.createElement("div");
+        announcer.id = HANDOFF_ANNOUNCER_ID;
+        announcer.dataset.contextGeneratorOwned = "true";
+        announcer.setAttribute("role", "status");
+        announcer.setAttribute("aria-live", "polite");
+        announcer.setAttribute("aria-atomic", "true");
+        announcer.style.cssText = "position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;pointer-events:none";
+        document.body.appendChild(announcer);
+      }
       protectHandoffUserPalette(`${handoffScrimPalette}\n${document.getElementById("context-generator-styles").textContent}\n${palette}`);
     }
+  }
+
+  function announceHandoffStage(message) {
+    const announcer = document.getElementById(HANDOFF_ANNOUNCER_ID);
+    if (!announcer || announcer.textContent === message) return;
+    if (message && document.getElementById(OVERLAY_ID)?.getAttribute("aria-hidden") !== "false") return;
+    announcer.textContent = message;
   }
 
   function showOverlay(destinationId = null) {
@@ -10288,6 +10310,7 @@
       overlay.dataset.contextGeneratorDestinationName = destinationName;
       overlay.setAttribute("aria-hidden", "false");
       overlay.setAttribute("aria-busy", "true");
+      announceHandoffStage(`Starting transfer to ${destinationName}.`);
       const capturePresentation = { paintedAt: null };
       handoffCapturePresentation = capturePresentation;
       setHandoffProgress("capture", "active", destinationName);
@@ -10365,6 +10388,7 @@
       overlay.classList.remove("context-generator-handoff-entering");
       overlay.setAttribute("aria-hidden", "true");
       overlay.setAttribute("aria-busy", "false");
+      announceHandoffStage("");
       overlay.style.opacity = "0";
       overlay.style.transform = HANDOFF_OVERLAY_CLOSED_TRANSFORM;
       if (shouldAnimate && overlay.style.display === "flex") {
