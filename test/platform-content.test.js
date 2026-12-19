@@ -3920,6 +3920,47 @@ test("large local recovery offers the full transcript before destination waits a
   }
 });
 
+clockTest("a confirmed then closed DeepSeek destination leaves the exact summary on the original chat", async () => {
+  const sourceTab = { id: 9, windowId: 1, url: "https://chatgpt.com/c/source" };
+  const tab = { id: 41, windowId: 1, url: "https://chat.deepseek.com/", active: false };
+  const carry = "Exact synthetic summary.";
+  const writes = [];
+  const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab: tab, useRealTimers: true,
+    sendMessageImpl: (_id, message) => { if (message.type === "PASTE_CONTEXT") writes.push(message.text); return { ok: true }; } });
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,", "      runContextFlow, scrapeConversationText,"));
+  let receipt, activated;
+  const page = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", visibilityState: "hidden", initialScript,
+    storageSet: async record => { receipt = record["context-generator-last-transfer-stats-v1"] || receipt; },
+    runtimeSendMessage: async message => {
+      if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
+      if (message.type === "TRANSFER_TO_DESTINATION") return worker.request(message, { tab: sourceTab });
+      if (message.type === "ACTIVATE_DESTINATION_TAB") {
+        await worker.closeTab(tab.id);
+        return activated = await worker.request(message, { tab: sourceTab });
+      }
+      return { ok: true };
+    } });
+  page.document.querySelector = () => null;
+  const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+  overlay.classList = { remove() {} };
+  page.registerElementId("context-generator-overlay", overlay);
+  page.registerElementId("context-generator-fallback-modal", new FakeElement());
+  const title = new FakeElement(), copy = new FakeElement({ tag: "textarea" });
+  page.registerElementId("context-generator-fallback-title", title);
+  page.registerElementId("context-generator-fallback-text", copy);
+  const trace = page.beginTransferAttempt("deepseek", "destination tile");
+  const transcript = "Only synthetic text. ".repeat(750);
+  page.markCaptureDone(trace, transcript);
+  await page.runContextFlow("deepseek", Promise.resolve({ tabId: tab.id }), transcript, trace);
+  assert.deepEqual(writes, [carry]);
+  assert.equal(activated.diagnostics.error_code, "destination_tab_closed");
+  assert.equal(receipt.status, "failed");
+  assert.equal(title.textContent, "Destination tab closed");
+  assert.equal(copy.value, carry);
+  assert.equal(worker.operations.created.length, 0);
+  page.teardownContextGeneratorInstance();
+});
+
 clockTest("the source reports a completed transfer only after an explicit successful worker reply", async () => {
   const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
     "      runContextFlow, scrapeConversationText,"));

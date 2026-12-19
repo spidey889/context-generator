@@ -1870,6 +1870,22 @@ clockTest("Gemini activates before recovering a receiver that waits for visibili
   assert.equal(harness.operations.updated.filter(update => update.tabId === 41).length, 1);
 });
 
+clockTest("the original inactive DeepSeek tab must still exist when revealing a verified paste", async () => {
+  const sourceTab = { id: 9, windowId: 1, url: "https://chatgpt.com/c/source" };
+  const tab = { id: 41, windowId: 1, url: "https://chat.deepseek.com/", active: false };
+  const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab: tab });
+  const pasted = await worker.sendTransfer("deepseek", tab.id, true, null, sourceTab);
+  assert.equal(pasted.ok, true);
+  assert.equal(worker.operations.updated.length, 0, "not revealed yet");
+  await worker.closeTab(tab.id);
+  const reveal = await worker.activateDestination("deepseek", tab.id, null, sourceTab);
+  assert.equal(reveal.ok, false);
+  assert.equal(reveal.diagnostics.error_code, "destination_tab_closed");
+  assert.equal(worker.operations.updated.length, 0);
+  assert.equal(worker.operations.created.length, 0);
+  assert.equal(worker.operations.sent.filter(({message}) => message.type === "PASTE_CONTEXT").length, 1);
+});
+
 test("DeepSeek Send after verified paste cannot fail its deferred activation", async () => {
   const sourceTab = { id: 9, url: "https://grok.com/c/source", windowId: 1 };
   const preparedTab = { id: 41, url: "https://chat.deepseek.com/", windowId: 1 };
