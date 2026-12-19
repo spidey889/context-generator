@@ -637,7 +637,7 @@
   let pastedContentCardAttempts = new WeakMap();
   // Detail panels are portaled outside the message DOM. Keep their payload tied
   // to the inner user node, then rejoin it to whichever containing turn wins.
-  const capturedPastedContent = [];
+  let capturedPastedContent = [];
   let retainedPlatformInput = null;
   let editorVerificationCache = null;
   let pendingPasteRecheck = null;
@@ -791,6 +791,7 @@
     instanceActive = false;
     clearPickerJsonCapture();
     sourceReplySnapshot = null;
+    resetPastedConversationCards();
     if (activeTransferTrace) activeTransferTrace.expired = true;
     activeTransferTrace?.sourceGuard?.dispose();
     activePasteGuards.forEach(guard => guard.cancel());
@@ -2150,6 +2151,7 @@
     // Repeated picker/toolbar clicks belong to the running attempt. Allocating
     // another receipt here fabricated failures and replaced Latest Run.
     if (isRunning) return null;
+    resetPastedConversationCards();
     if (activeCopyNotice?.contextGeneratorPasteBackup) hideErrorOverlay(activeCopyNotice, { immediate: true });
     const trace = createTransferTrace(destinationId, source);
     isRunning = true;
@@ -2352,6 +2354,8 @@
     updateTransferDiagnostics(transferTrace, { last_operation: "capture_prepare" }, "capture_prepare");
     checkTransferDeadline(transferTrace);
     sourceReplySnapshot = null;
+    // Reset before the streaming snapshot as well as the ordinary scroll path.
+    resetPastedConversationCards();
     if (isSourceReplyInProgress()) {
       // Freeze before any await or scroll. The reply may finish or grow before
       // the caller resumes; neither should change this explicit snapshot.
@@ -2363,10 +2367,6 @@
     startDomCaptureSizeCheck(transferTrace);
     sourceScrollTargetsCache = null;
     chatGptConversationScrollRootCache = null;
-    // Captured panel text belongs only to one transfer. Reset both collections so
-    // repeated transfers or SPA chat changes cannot reuse stale card associations.
-    capturedPastedContent.length = 0;
-    pastedContentCardAttempts = new WeakMap();
     scrollSourceConversationToTop();
     await waitForConversationCaptureToSettle();
     checkTransferDeadline(transferTrace);
@@ -2646,7 +2646,14 @@
     return expandedCount;
   }
 
+  function resetPastedConversationCards() {
+    capturedPastedContent = [];
+    pastedContentCardAttempts = new WeakMap();
+  }
+
   async function capturePastedConversationCards() {
+    const ownCards = capturedPastedContent;
+    const ownAttempts = pastedContentCardAttempts;
     const transferTrace = activeTransferTrace;
     checkTransferDeadline(transferTrace);
     if (currentPlatform.id !== "claude" && currentPlatform.id !== "chatgpt") return 0;
@@ -2654,9 +2661,10 @@
     let capturedCount = 0;
     for (const { turn, card } of getPastedConversationCards()) {
       checkTransferDeadline(transferTrace);
-      const attempts = pastedContentCardAttempts.get(card) || 0;
-      if (attempts >= 2 || capturedPastedContent.some((entry) => entry.card === card)) continue;
-      pastedContentCardAttempts.set(card, attempts + 1);
+      if (capturedPastedContent !== ownCards) return capturedCount;
+      const attempts = ownAttempts.get(card) || 0;
+      if (attempts >= 2 || ownCards.some((entry) => entry.card === card)) continue;
+      ownAttempts.set(card, attempts + 1);
 
       let panel = findVisiblePastedContentPanel(turn);
       try {
@@ -2665,14 +2673,16 @@
           panel = await waitForPastedContentPanel(turn);
         }
         checkTransferDeadline(transferTrace);
+        if (capturedPastedContent !== ownCards) return capturedCount;
         if (!panel) continue;
 
         const fullText = await getPastedContentPanelText(panel);
         checkTransferDeadline(transferTrace);
+        if (capturedPastedContent !== ownCards) return capturedCount;
         if (fullText.length < 2) continue;
 
         const cardAriaLabel = cleanText(card.getAttribute?.("aria-label") || "");
-        capturedPastedContent.push({
+        ownCards.push({
           turn,
           card,
           cardAriaLabel,
@@ -2685,7 +2695,7 @@
         if (["conversation_changed", "transfer_timeout"].includes(error?.code)) throw error;
         console.debug("[Context Generator] Could not capture pasted content:", error?.message || error);
       } finally {
-        if (panel && isVisible(panel)) {
+        if (capturedPastedContent === ownCards && panel && isVisible(panel)) {
           checkTransferDeadline(transferTrace);
           try {
             await closePastedContentPanel(panel);
@@ -12825,6 +12835,7 @@
     stopDomCaptureSizeCheck(activeTransferTrace);
     stopPendingSourceCopy(activeTransferTrace);
     sourceReplySnapshot = null;
+    resetPastedConversationCards();
     isRunning = false;
     activeTransferTrace = null;
     clearRunningResetTimer();
