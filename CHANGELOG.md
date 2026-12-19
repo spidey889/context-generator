@@ -16,6 +16,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
 
 
+- **Wake an unloaded DeepSeek destination before paste (#180).** An inactive tab could have the right URL while the browser had discarded or frozen its page.
+  Ordinary background delivery expects a running script, so it could exhaust its wait without writing.
+  When the transfer owns that tab and its summary is ready, select it once and verify its source and exact destination again before dispatch.
+  A failed wake or route change leaves the copy fallback; it does not open a replacement or replay. A healthy background tab follows its old path with no added poll.
+  Deterministic worker checks cover discarded, frozen, never-wakes, wrong-chat and healthy states, asserting the number of tabs and writes.
+
 - **Keep an inline picker open on resize (#256).** An ordinary window resize was mistaken for a change of composer on recognized ChatGPT, Gemini, Grok and DeepSeek toolbars. The same open picker now adjusts to the pane. A real owner replacement or chat switch still dismisses it; floating and Claude picker behavior is unchanged.
 
 - **Stop rewriting a draft ChatGPT repeatedly clears (#169).** The destination could flash the same carry over and over before copy recovery.
