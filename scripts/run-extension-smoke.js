@@ -331,7 +331,7 @@ async function createSmokeExtension(tempRoot, origin) {
     retryMarks: activeTransferTrace.marks.filter(mark => mark.label === "retrying JSON capture").length,
     detail: activeTransferTrace.diagnostics.capture_detail, fallback: activeTransferTrace.diagnostics.json_fallback_code
   });
-  window.__capSmokeShowRecovery = (text = "Synthetic recovery context. Preserve the dialog palette.", draft = false, destinationCopy = false) => showFallbackModal(text, "Claude", !draft, false, draft, { destinationCopy });
+  window.__capSmokeShowRecovery = (text = "Synthetic recovery context. Preserve the dialog palette.", draft = false, destinationCopy = false, pasteFailed = false) => showFallbackModal(text, "Claude", !draft, false, draft, { destinationCopy, pasteFailed });
   window.__capSmokeShowError = message => showErrorOverlay(message);
   window.__capSmokeHandoffStage = (stage, phase = "active") => { if (!isHandoffOverlayVisible()) showOverlay("claude"); setHandoffProgress(stage, phase, "Claude", 20000); };
   window.__capSmokeSummaryWord = word => changeHandoffSummaryLabel(word, () => {});
@@ -1977,12 +1977,44 @@ async function verifyDraftTransfer({ sourceSession, devToolsPort, origin, state,
   await destination.evaluate("window.__capSmokeShowDraftRecovery(true)", destination.getExtensionContextId());
   await verifyCompactDraftPayload(destination, destination.getExtensionContextId());
   await verifyDestinationCopyNotice(destination, destination.getExtensionContextId(), { nativeCopy: true });
-  await destination.evaluate("window.__capSmokeShowRecovery('Generic destination carry.', false, true)", destination.getExtensionContextId());
+  await destination.evaluate("window.__capSmokeShowRecovery('Generic destination carry.', false, true, true)", destination.getExtensionContextId());
+  await verifyRecoveryDialogViewport(destination);
   await verifyDestinationCopyNotice(destination, destination.getExtensionContextId());
   assert.equal(await destination.evaluate("document.querySelector('form textarea').value"), "My existing draft");
   assert.equal(await destination.evaluate("window.__capContextSmokeSendClicks"), 0);
   await verifyCopyNoticeTeardown(destination, destination.getExtensionContextId());
   process.stdout.write("✓ Draft detected on first check: one destination, intact draft, both copy boxes hold the exact carry, no Send.\n");
+}
+
+async function verifyRecoveryDialogViewport(session) {
+  // Exercise the real, populated destination dialog. Scroll the panel itself,
+  // not the summary text inside it or the page behind the modal.
+  try {
+    for (const [width, height] of [[1280, 720], [320, 180]]) {
+      await session.call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+      const state = await session.evaluate(`(() => {
+        const panel = document.getElementById("context-generator-fallback-modal").firstElementChild;
+        const hit = id => {
+          const button = document.getElementById("context-generator-fallback-" + id);
+          const rect = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+        };
+        panel.scrollTop = 0;
+        const close = hit("dismiss"), fits = panel.scrollHeight <= panel.clientHeight + 1;
+        const canScroll = ["auto", "scroll"].includes(getComputedStyle(panel).overflowY);
+        if (!fits && canScroll) panel.scrollTop = panel.scrollHeight;
+        return { close, copy: hit("copy"), fits,
+          title: document.getElementById("context-generator-fallback-title").textContent,
+          value: document.getElementById("context-generator-fallback-text").value };
+      })()`);
+      assert.equal(state.title, "Pasting failed");
+      assert.equal(state.value, "Generic destination carry.");
+      assert.ok(state.close && state.copy, `Close and Copy must be reachable at ${width} × ${height}.`);
+      if (width === 1280) assert.ok(state.fits, "The normal window must not need a new scrollbar.");
+    }
+  } finally {
+    await session.call("Emulation.clearDeviceMetricsOverride");
+  }
 }
 
 async function verifyCompactDraftPayload(session, contextId) {
