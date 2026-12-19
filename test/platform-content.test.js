@@ -1438,6 +1438,40 @@ clockTest("Gemini's native welcome screen stays empty and accepts a destination 
   }
 });
 
+
+clockTest("Gemini dense paste leaves the next typed character after the handoff, without taking a changed selection", async () => {
+  const carry = Array.from({ length: 4097 }, (_, i) => "Generated line " + i).join("\n");
+  for (const mode of ["own", "foreign range", "partial existing range", "focus changed"]) {
+    const editor = new FakeElement({ attrs: { class: "ql-editor", contenteditable: "true", role: "textbox",
+      "aria-label": "Enter a prompt for Gemini" } });
+    editor.isContentEditable = true;
+    editor.childNodes = [{}];
+    const other = new FakeElement({ tag: "textarea" });
+    const hooks = loadPlatformContent([editor], "gemini.google.com", { pathname: "/app" });
+    editor.focus = () => { hooks.document.activeElement = editor; };
+    let range, collapsed = 0, nativeWrites = 0, draft = "";
+    const selection = { rangeCount: 1, isCollapsed: false, removeAllRanges() { range = null; },
+      addRange(next) { range = next; }, getRangeAt() { return range; },
+      collapseToEnd() { this.isCollapsed = true; collapsed++; } };
+    hooks.window.getSelection = () => selection;
+    hooks.document.createRange = () => ({ selectNodeContents(node) {
+      this.startContainer = this.endContainer = node; this.startOffset = 0; this.endOffset = node.childNodes.length;
+    } });
+    hooks.document.execCommand = () => { nativeWrites++; return false; };
+    Object.defineProperty(editor, "textContent", { configurable: true, get: () => draft, set(value) {
+      draft = value; editor.innerText = value;
+      if (mode === "foreign range") range = { ...range };
+      if (mode === "partial existing range") range.startOffset = 1;
+      if (mode === "focus changed") hooks.document.activeElement = other;
+    } });
+    await hooks.pasteIntoPlatform(carry, "gemini");
+    assert.equal(draft, carry, mode);
+    assert.equal(nativeWrites, 0, mode);
+    assert.equal(collapsed, mode === "own" ? 1 : 0, mode + ": only the extension's full, focused range can move");
+    // Existing completion UI may refocus later. This regression checks that the dense-write cleanup itself does not take the range.
+  }
+});
+
 clockTest("Gemini excludes native zero-state banners and disclaimers, but still protects real turns and unsent drafts", async () => {
   const text = "Complete synthetic handoff";
   const draft = "This unsent draft belongs to the user.";
