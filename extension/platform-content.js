@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-claude-silent-native-readback-v290";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-passive-source-copy-panel-v295";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -11408,7 +11408,7 @@
     // older notice must not reopen its text over this dialog after rejection.
     const copyNotice = document.getElementById("context-generator-error-overlay");
     if (destinationCopy && copyNotice?.contextGeneratorCopyNoticeOwner) hideErrorOverlay(copyNotice, { immediate: true });
-    const variant = draftPresent ? "draft" : "default";
+    const variant = pendingSourceCopy ? "pending-source" : draftPresent ? "draft" : "default";
     const copyLabel = draftPresent ? "Copy conversation" : "Copy Context";
     const copyBackground = draftPresent ? "#e2daef" : "linear-gradient(180deg,#f5f5f5,#d8d8d8)";
     const copyColor = draftPresent ? "#24202d" : "#111114";
@@ -11425,8 +11425,8 @@
       modal.id = "context-generator-fallback-modal";
       modal.dataset.contextGeneratorOwned = "true";
       modal.dataset.variant = variant;
-      modal.setAttribute("role", "dialog");
-      modal.setAttribute("aria-modal", "true");
+      modal.setAttribute("role", pendingSourceCopy ? "region" : "dialog");
+      if (!pendingSourceCopy) modal.setAttribute("aria-modal", "true");
       modal.setAttribute("aria-labelledby", "context-generator-fallback-title");
       modal.setAttribute("aria-describedby", "context-generator-fallback-desc");
       modal.tabIndex = -1;
@@ -11444,6 +11444,12 @@
         draftPresent ? "backdrop-filter:blur(5px)" : "backdrop-filter:blur(12px)",
         "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif"
       ].join(";");
+
+      if (pendingSourceCopy) {
+        // The timer must not put a backdrop over the user's current focus.
+        // The panel itself stays in normal keyboard order and owns only its area.
+        modal.style.cssText = "position:fixed;z-index:2147483647;top:12px;right:12px;width:min(340px,calc(100% - 24px));display:flex;box-sizing:border-box;background:transparent;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif";
+      }
 
       const content = document.createElement("div");
       content.style.cssText = [
@@ -11469,6 +11475,12 @@
         "background:radial-gradient(circle at 50% -18%,rgba(255,255,255,0.12),transparent 36%),linear-gradient(180deg,rgba(255,255,255,0.045),transparent 48%)"
       ].join(";");
       if (draftPresent) accent.style.display = "none";
+      if (pendingSourceCopy) {
+        content.style.padding = "14px";
+        content.style.gap = "8px";
+        content.style.maxHeight = "calc(50dvh - 12px)";
+        content.style.overflowY = "auto";
+      }
 
       const header = document.createElement("div");
       header.style.cssText = `position:relative;z-index:1;display:flex;align-items:${draftPresent ? "center" : "flex-start"};justify-content:space-between;gap:16px`;
@@ -11553,6 +11565,11 @@
         draftPresent ? "line-height:1.65" : "line-height:1.5",
         "outline:none"
       ].join(";");
+
+      if (pendingSourceCopy) {
+        textarea.style.height = "64px";
+        textarea.style.minHeight = "40px";
+      }
 
       const buttonContainer = document.createElement("div");
       buttonContainer.style.cssText = "position:relative;z-index:1;display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap";
@@ -11719,19 +11736,27 @@
       });
 
       const closeModal = ({ restoreFocus = true } = {}) => {
+        modal.contextGeneratorStopPlacement?.();
         clearTimeout(modal.contextGeneratorCopyCloseTimer);
         removeOwnedEventListener(document, "keydown", modal.contextGeneratorKeydownHandler);
         const previousFocus = modal.contextGeneratorPreviousFocus;
+        const shouldRestore = restoreFocus && (!pendingSourceCopy || modal.contains(document.activeElement));
         if (modal.contextGeneratorPasteRecovery) {
           modal.contextGeneratorPasteRecovery.dispose();
           modal.contextGeneratorCopyOwner = null;
           modal.contextGeneratorCopyText = modal.contextGeneratorPreviewText = textarea.value = "";
         }
         modal.remove();
-        if (restoreFocus) setTimeout(() => previousFocus?.focus?.({ preventScroll: true }), 0);
+        if (shouldRestore) setTimeout(() => previousFocus?.focus?.({ preventScroll: true }), 0);
       };
 
+      if (pendingSourceCopy) addOwnedEventListener(modal, "focusin", event => {
+        if (event.relatedTarget && !modal.contains(event.relatedTarget)) modal.contextGeneratorPreviousFocus = event.relatedTarget;
+      });
       modal.contextGeneratorKeydownHandler = (event) => {
+        // Leave the underlying page's keys alone. Escape inside this panel
+        // can still dismiss a settled backup; Tab is always normal navigation.
+        if (pendingSourceCopy && (event.key !== "Escape" || !modal.contains(document.activeElement))) return;
         if (event.key === "Escape") {
           event.preventDefault();
           closeModal();
@@ -11775,13 +11800,74 @@
       header.appendChild(dismissBtn);
 
       content.appendChild(accent);
-      content.appendChild(header);
-      if (draftPresent) content.appendChild(desc);
-      if (previewLabel) content.appendChild(previewLabel);
-      content.appendChild(textarea);
+      // In a short corner the preview can scroll, but its primary Copy action
+      // must stay visible without covering the preview or taking page focus.
+      const previewArea = pendingSourceCopy ? document.createElement("div") : content;
+      if (pendingSourceCopy) {
+        previewArea.style.cssText = "position:relative;min-height:0;display:flex;flex-direction:column;gap:8px;overflow:auto";
+        textarea.style.flexShrink = "0";
+        buttonContainer.style.flex = "0 0 auto";
+        content.appendChild(previewArea);
+      }
+      previewArea.appendChild(header);
+      if (draftPresent) previewArea.appendChild(desc);
+      if (previewLabel) previewArea.appendChild(previewLabel);
+      previewArea.appendChild(textarea);
       content.appendChild(buttonContainer);
       buttonContainer.appendChild(copyBtn);
       modal.appendChild(content);
+      if (pendingSourceCopy) {
+        const announcement = document.createElement("span");
+        announcement.id = "context-generator-pending-copy-status";
+        announcement.setAttribute("role", "status");
+        announcement.setAttribute("aria-live", "polite");
+        announcement.setAttribute("aria-atomic", "true");
+        announcement.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)";
+        modal.appendChild(announcement);
+        // Preserve the handoff and the source composer when a corner has room
+        // for a usable scrolling panel. On very short viewports keep the actual
+        // controls accessible first rather than collapsing the offer to a sliver.
+        const sourceComposer = findPlatformInput();
+        const place = () => {
+          const gap = 12, vw = window.innerWidth, vh = window.innerHeight;
+          const width = Math.min(340, vw - 2 * gap), max = Math.max(1, vh / 2 - gap);
+          // Count preview content even when the previous placement clipped it.
+          const clipped = Math.max(0, previewArea.scrollHeight - previewArea.clientHeight);
+          const needed = Math.min(max, content.scrollHeight + clipped + 2);
+          const rects = nodes => nodes.filter(node => node && node !== document.body && node !== document.documentElement
+              && node.isConnected !== false && !modal.contains(node))
+            .map(node => node.getBoundingClientRect()).filter(r => r.width && r.height);
+          const controls = rects([document.getElementById("context-generator-handoff-copy"), modal.contextGeneratorPreviousFocus]);
+          const surroundings = rects([document.getElementById(OVERLAY_ID), sourceComposer]);
+          const choose = avoid => {
+            let best;
+            for (const bottom of [false, true]) for (const left of [false, true]) {
+              const x = left ? gap : vw - gap - width;
+              let room = max;
+              for (const r of avoid) {
+                if (r.right <= x || r.left >= x + width || r.bottom <= gap || r.top >= vh - gap) continue;
+                room = Math.min(room, Math.max(0, (bottom ? vh - r.bottom : r.top) - gap - 4));
+              }
+              const score = Math.min(needed, room);
+              if (!best || score > best.score) best = { bottom, left, room, score };
+            }
+            return best;
+          };
+          let best = choose([...controls, ...surroundings]);
+          if (best.score < Math.min(needed, 112)) best = choose(controls);
+          modal.style.left = best.left ? gap + "px" : "auto";
+          modal.style.right = best.left ? "auto" : gap + "px";
+          modal.style.top = best.bottom ? "auto" : gap + "px";
+          modal.style.bottom = best.bottom ? gap + "px" : "auto";
+          content.style.maxHeight = Math.max(1, best.room) + "px";
+        };
+        modal.contextGeneratorPlace = place;
+        addOwnedEventListener(window, "resize", place);
+        const button = document.getElementById("context-generator-handoff-copy");
+        const observer = typeof ResizeObserver === "function" && button ? new ResizeObserver(place) : null;
+        if (observer) observer.observe(button);
+        modal.contextGeneratorStopPlacement = () => { removeOwnedEventListener(window, "resize", place); observer?.disconnect(); };
+      }
       protectOverlayPalette(modal);
       document.body.appendChild(modal);
       addOwnedEventListener(document, "keydown", modal.contextGeneratorKeydownHandler);
@@ -11856,10 +11942,19 @@
       watchPasteRecovery(modal, recovery.transferId, pendingSourceCopy);
     }
 
-    // Announce the dialog without automatically highlighting its Copy button.
+    // Announce the passive offer without focus; focus only full dialogs.
     // Tab still enters its controls, and a replaced/closed box cannot take focus.
     const focusOwner = modal.contextGeneratorCopyOwner;
-    if (!pendingSourceCopy) setTimeout(() => {
+    if (pendingSourceCopy) {
+      modal.contextGeneratorPlace?.();
+      // Change an already mounted live region without focusing it or exposing
+      // the summary itself to an automatic announcement.
+      setTimeout(() => {
+        if (!modal.isConnected || modal.contextGeneratorCopyOwner !== focusOwner) return;
+        const status = document.getElementById("context-generator-pending-copy-status");
+        if (status) status.textContent = "Your context is ready to copy. Automatic paste may still finish.";
+      }, 60);
+    } else setTimeout(() => {
       if (modal.isConnected && modal.contextGeneratorCopyOwner === focusOwner) modal.focus?.({ preventScroll: true });
     }, 0);
     // A normal successful transfer always keeps a backup box. Record opening
@@ -12736,7 +12831,7 @@
       node.id === DESTINATION_SHEET_BACKDROP_ID ||
       node.id === "context-generator-styles" ||
       node.dataset.contextGeneratorOwned === "true" ||
-      Boolean(node.closest?.(`#${BUBBLE_ID}, #${OVERLAY_ID}, #${HANDOFF_SCRIM_ID}, #${ONBOARDING_ID}, #${CLAUDE_LIMIT_NUDGE_ID}, #context-generator-styles, #${DESTINATION_SHEET_ID}, #${DESTINATION_SHEET_BACKDROP_ID}`))
+      Boolean(node.closest?.(`#${BUBBLE_ID}, #${OVERLAY_ID}, #${HANDOFF_SCRIM_ID}, #${ONBOARDING_ID}, #${CLAUDE_LIMIT_NUDGE_ID}, #context-generator-fallback-modal, #context-generator-styles, #${DESTINATION_SHEET_ID}, #${DESTINATION_SHEET_BACKDROP_ID}`))
     );
   }
 

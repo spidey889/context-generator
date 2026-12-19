@@ -1041,6 +1041,28 @@ test("native modal editors cannot replace the verified chat composer", () => {
   }
 });
 
+test("source copy preview is never the platform editor while a native composer remounts", () => {
+  const panel = new FakeElement({ attrs: { id: "context-generator-fallback-modal", role: "region" } });
+  panel.dataset.contextGeneratorOwned = "true";
+  const card = new FakeElement();
+  const preview = new FakeElement({ tag: "textarea", attrs: { id: "context-generator-fallback-text" } });
+  preview.readOnly = true;
+  preview.value = "Exact prepared summary";
+  panel.appendChild(card); card.appendChild(preview);
+  const native = new FakeElement({ tag: "textarea", attrs: { "aria-label": "Message Claude" } });
+  const nodes = [native, panel, card, preview];
+  const hooks = loadPlatformContent(nodes, "claude.ai");
+  assert.equal(hooks.findPlatformInput(), native);
+  native.isConnected = false; nodes.shift();
+  assert.equal(hooks.findPlatformInput(), null, "orb discovery must wait for the real composer");
+  assert.equal(hooks.findReadyPlatformInput(), null, "the copy preview must not be a paste target");
+  const replacement = new FakeElement({ tag: "textarea", attrs: { "aria-label": "Message Claude" } });
+  nodes.push(replacement);
+  assert.equal(hooks.findPlatformInput(), replacement);
+  assert.equal(hooks.findReadyPlatformInput(), replacement);
+  assert.equal(preview.value, "Exact prepared summary");
+});
+
 // Exercise the actual document-start bridge and worker before document-end UI.
 test("only the first, owned ChatGPT paste document can defer its next picker", async () => {
   const bridge = fs.readFileSync(path.join(__dirname, "../extension/chatgpt-json-capture.js"), "utf8");
@@ -5989,7 +6011,7 @@ test("slow paste offers one passive source copy for the original ready handoff o
     "      runContextFlow, scrapeConversationText,"));
   const transcript = "Synthetic source conversation. ".repeat(450);
   const carry = "An exact summary.\n\nSecond line with  two spaces.";
-  for (const scenario of ["fast", "slow", "copy", "denied", "close", "fail", "early-fail", "cancel", "switch", "late-switch", "sent", "timeout", "existing", "settled-copy", "newer-attempt"]) {
+  for (const scenario of ["fast", "slow", "copy", "denied", "close", "fail", "early-fail", "cancel", "switch", "late-switch", "sent", "timeout", "existing", "settled-copy", "settled-escape", "newer-attempt"]) {
     const summary = Promise.withResolvers(), paste = Promise.withResolvers();
     const messages = [], writes = [];
     const hooks = loadPlatformContent([], "claude.ai", { initialScript, visibilityState: "hidden", pathname: "/chat/source",
@@ -6055,8 +6077,17 @@ test("slow paste offers one passive source copy for the original ready handoff o
       assert.equal(byId("text").value, carry);
       assert.match(byId("desc").textContent, /check Grok before pasting/i);
       assert.equal(trace.completed, false, "paste is still running");
+      assert.equal(modal.getAttribute("role"), "region");
+      assert.equal(modal.getAttribute("aria-modal"), null);
+      const noTrap = { key: "Tab", preventDefault: () => assert.fail("a passive offer must not trap Tab") };
+      modal.contextGeneratorKeydownHandler(noTrap);
       modal.focus = () => assert.fail("passive offer must not move focus");
-      t.mock.timers.tick(1);
+      const live = hooks.document.getElementById("context-generator-pending-copy-status");
+      assert.equal(live.getAttribute("role"), "status");
+      assert.equal(live.textContent, "", "Register a quiet region before announcing.");
+      t.mock.timers.tick(61);
+      assert.match(live.textContent, /ready to copy/i);
+      assert.ok(!live.textContent.includes(carry), "Do not announce the summary itself.");
       assert.equal(messages.length, before, "offer does not call worker, switch tabs, or change the attempt");
       assert.equal(writes.length, 0, "showing the offer does not touch the clipboard");
       if (scenario === "copy" || scenario === "denied") {
@@ -6081,6 +6112,16 @@ test("slow paste offers one passive source copy for the original ready handoff o
       if (["close", "copy", "late-switch", "sent"].includes(scenario)) assert.equal(byId("modal"), null, scenario);
       else assert.equal(byId("modal")?.contextGeneratorCopyOwner, owner, "late outcome does not replace the box or clipboard owner");
       assert.equal(messages.filter(m => m.type === "TRANSFER_TO_DESTINATION").length, 1);
+      if (scenario === "settled-escape") {
+        hooks.document.activeElement = hooks.document.body;
+        modal.contextGeneratorKeydownHandler({ key: "Escape", preventDefault: () => assert.fail("Do not handle keys outside the panel.") });
+        assert.equal(byId("modal"), modal);
+        hooks.document.activeElement = byId("copy");
+        let handled = false;
+        modal.contextGeneratorKeydownHandler({ key: "Escape", preventDefault: () => { handled = true; } });
+        assert.equal(handled, true);
+        assert.equal(byId("modal"), null, "Focused Escape dismisses the settled backup without affecting paste.");
+      }
       if (["settled-copy", "newer-attempt"].includes(scenario)) {
         const newer = scenario === "newer-attempt" && hooks.beginTransferAttempt("gemini", "new transfer");
         byId("copy").click(); await drain();

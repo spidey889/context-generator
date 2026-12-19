@@ -6,6 +6,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Keep Copy visible when the source backup panel is short.** Scroll the preview if you want to read more. The Copy action stays in view without covering the preview or moving focus.
+
+- **Keep the source copy preview out of composer discovery (#310).** If the chat temporarily removes its message box, CapContext waits for the real box to return instead of using the read-only summary preview to place its controls.
+
 - **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
 
 
@@ -34,6 +38,11 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 ## 2026-12-18
 
 - **Offer a source copy during a slow paste (#234).** After 10 seconds in paste handoff, the original chat offers the ready summary without stopping delivery or moving focus.
+  The timed offer is a small nonmodal panel. Previously a full-page backdrop could hide the very source control that still had keyboard focus.
+  The panel takes only its own space and does not trap Tab; full failure dialogs keep their original modal behavior.
+  A short status announces the offer without reading the conversation or moving focus. Escape dismisses a settled box from inside it.
+  The panel chooses a free corner so the handoff Copy instead and the already-focused source control stay reachable. Its own transparent background overrides a previous modal palette.
+  Source-flow tests cover keyboard handling, background hit testing, and both copy buttons on desktop and narrow layouts.
   Closing leaves paste running. Clicking the box’s Copy button takes over that pending attempt without closing the destination or erasing a draft that already landed. Clipboard failure retains the full summary for another copy, not another automatic paste. Fast transfers keep their normal backup.
 
 - **Don’t open a destination for the previous source chat (#228).** Switching chats while the worker looked up the source tab could open an unwanted tab.
