@@ -1096,13 +1096,35 @@ for (const result of ["missing", "unknown", "rejected", "timeout"]) test(`manual
   assert.deepEqual(harness.operations.removed, []);
 });
 
+test("Escape cancels Claude delivery but keeps a tab that switched chats", async () => {
+  const landing = "https://claude.ai/new", other = "https://claude.ai/chat/other";
+  for (const [name, url, pendingUrl, close] of [
+    ["redirect", landing, null, true],
+    ["fragment", landing + "/#editor", null, true],
+    ["loading", "about:blank", landing, true],
+    ["saved chat", other, null, false],
+    ["switch in progress", landing, other, false],
+    ["switched and returned", landing, null, false]
+  ]) {
+    const sourceTab = { id: 9, windowId: 1, index: 0 };
+    const h = loadBackgroundForTransferTest({ sourceTab });
+    const { tabId } = await h.prepare("claude", sourceTab);
+    if (name === "switched and returned") h.changeTabUrl(tabId, other);
+    Object.assign(h.operations.created[0].tab, { url, pendingUrl });
+    if (url === landing) h.changeTabUrl(tabId, url);
+    assert.equal((await h.cancel(sourceTab.id)).ok, true, name);
+    assert.deepEqual(h.operations.removed, close ? [tabId] : [], name);
+    assert.equal((await h.sendTransfer("claude", tabId, false, null, sourceTab)).code, "user_cancelled", name);
+  }
+});
+
 for (const from of ["source", "destination"]) test(`Escape from the ${from} closes its created destination and revokes delivery`, async () => {
   const sourceTab = { id: 9, windowId: 1, index: 0 };
   const harness = loadBackgroundForTransferTest({ sourceTab });
   const prepared = await harness.prepare("gemini", sourceTab);
   assert.equal((await harness.cancel(from === "source" ? sourceTab.id : prepared.tabId)).ok, true);
   assert.deepEqual(harness.operations.removed, [prepared.tabId]);
-  assert.equal(harness.operations.cancellationOrder[0], "remove", "Native closure is issued before cancellation notifications.");
+  assert.equal(harness.operations.cancellationOrder[0], "notify", "Stop the paste while checking the tab URL.");
   assert.equal((await harness.sendTransfer("gemini", prepared.tabId, false, null, sourceTab)).code, "user_cancelled");
   assert.equal(harness.operations.created.length, 1);
   assert.equal(harness.operations.updated.length, 0);

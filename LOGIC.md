@@ -54,7 +54,7 @@ foreach ($line in Get-Content -Encoding utf8 LOGIC.md) {
 | --- | --- | --- |
 | Picker closes before selection | No transfer owns the prefetch | Abort the discarded read on all five platforms and wait for the native reader to release its slot before starting another. Do not cancel a read already claimed by selection. |
 | Same source starts another request | The active attempt owns the lock | A repeat click cannot create another attempt, failure or receipt. A late result must match the owner even if the URL matches again. |
-| Escape or source tab closes | Reporting can finish independently | Revoke the operation before waiting on storage or network. A tab created after cancellation must be cleaned up. Only remove tabs created by that operation. |
+| Escape or source tab closes | Reporting can finish independently | Revoke work immediately. Escape closes transfer-created tabs still on the original new-chat route, including Claude’s redirect to `/new`. Check current and pending URLs. A different origin, non-landing path or changed query protects the tab even after returning. Fragments and typing in the same chat do not. Source closure alone leaves destination tabs open. |
 | Source tab starts a new document | The tab ID may stay the same | Treat the old document as interrupted. Never paste its delayed result into the new flow. |
 | Destination disappears | Verified capture and summary | Remove the dead tab association. Follow [fresh-tab recovery](#destination-and-paste) once the carry is ready. |
 | Extension reloads | Old page listeners may still exist | Release the old world's observers, timers and reservations. Never tear down the replacement UI or issue a second write. |

@@ -6,6 +6,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Keep a different chat open when Escape cancels a transfer (#171, #289).** A tab ID survives a chat switch, so cancelling could close a saved conversation the user had opened.
+  A regression on master reproduced the closure after a switch to another Claude chat.
+  The worker now stops delivery immediately and checks current and pending navigation before closing a transfer-created tab.
+  A switch observed during the transfer still protects the tab if the user returns to the landing page.
+  Claude’s normal redirect to `/new` remains eligible for closure. Typing in the same chat does not prevent closure.
+  Worker tests cover those route changes and cancellation without a second paste. They simulate browser events and do not verify live Claude.
+
 - **Avoid freezing the original chat to align an unchanged capture window.** Scrolling through long replies can leave exactly the same messages mounted. Page capture was still aligning every turn against every other turn.
   An equal-length window now checks roles, source IDs and full text in order before taking the existing alignment path. It never assumes that equal counts or matching previews mean identical content.
   When an identified ChatGPT window grows or moves, unique role/ID matches that are already in the same order give the exact existing alignment without a full table. Ambiguous matches still use that table. Empty gaps no longer build a set of every collected message.
