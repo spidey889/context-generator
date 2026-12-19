@@ -5022,6 +5022,13 @@
       return normalizedTurns.length;
     }
 
+    // A long reply can take several scrolls while exactly the same turns stay
+    // mounted. Identical ordered fields need neither alignment nor deduplication.
+    if (collectedTurns.length === normalizedTurns.length && normalizedTurns.every((turn, index) => {
+      const prior = collectedTurns[index];
+      return prior.role === turn.role && prior.sourceId === turn.sourceId && prior.text === turn.text;
+    })) return 0;
+
     const matches = getConversationSequenceMatches(collectedTurns, normalizedTurns);
     if (!matches.length) {
       const newTurns = getNovelConversationTurns(collectedTurns, normalizedTurns);
@@ -5116,6 +5123,7 @@
   }
 
   function getNovelConversationTurns(collectedTurns, renderedTurns) {
+    if (!renderedTurns.length) return [];
     const existingSignatures = new Set(
       collectedTurns.map(getConversationTurnIdentitySignature)
     );

@@ -1981,6 +1981,29 @@ test("ChatGPT capture collapses duplicate DOM copies of the same conversation tu
   assert.equal((transcript.match(/ChatGPT: One real response\./g) || []).length, 1);
 });
 
+test("an unchanged rendered capture window compares each turn only once", () => {
+  const hooks = loadPlatformContent([], "claude.ai");
+  const rows = Array.from({ length: 160 }, (_, n) => ({
+    role: n % 2 ? "Claude" : "User", sourceId: "m" + n, text: n % 3 ? "Same reply." : "Repeat this request."
+  }));
+  let reads = 0;
+  const collected = rows.map(({ role, text, sourceId }) => ({ role, sourceId, get text() { reads++; return text; } }));
+  assert.equal(hooks.collectRenderedConversationTurns(collected, rows), 0);
+  assert.ok(reads <= rows.length * 2, "the fixed window must not rescan the whole conversation for every match");
+  assert.deepEqual(JSON.parse(JSON.stringify(collected)), rows);
+});
+
+test("capture still combines overlapping windows and growing messages of the same length in turns", () => {
+  const hooks = loadPlatformContent([], "claude.ai");
+  const prior = [{ role: "User", sourceId: "a", text: "Start" }, { role: "Claude", sourceId: "b", text: "One" }];
+  const later = [{ role: "Claude", sourceId: "b", text: "One new detail." }, { role: "User", sourceId: "c", text: "Start" }];
+  assert.equal(hooks.collectRenderedConversationTurns(prior, later), 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(prior)), [{ role: "User", sourceId: "a", text: "Start" }, ...later]);
+  const sameTextDifferentTurn = [{ role: "User", sourceId: "d", text: "Start" }];
+  assert.equal(hooks.collectRenderedConversationTurns(prior, sameTextDifferentTurn), 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(prior.at(-1))), sameTextDifferentTurn[0]);
+});
+
 test("virtual sweep reduces 18 overlapping snapshots and 315 entries to the canonical 38-turn sequence", () => {
   const hooks = loadPlatformContent([], "claude.ai");
   const canonicalTurns = Array.from({ length: 38 }, (_, index) => ({
