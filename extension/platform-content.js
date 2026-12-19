@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-passive-source-copy-panel-v291";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-passive-source-copy-panel-v292";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -11448,7 +11448,7 @@
       if (pendingSourceCopy) {
         // The timer must not put a backdrop over the user's current focus.
         // The panel itself stays in normal keyboard order and owns only its area.
-        modal.style.cssText = "position:fixed;z-index:2147483647;top:12px;right:12px;width:min(340px,calc(100% - 24px));display:flex;box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif";
+        modal.style.cssText = "position:fixed;z-index:2147483647;top:12px;right:12px;width:min(340px,calc(100% - 24px));display:flex;box-sizing:border-box;background:transparent;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif";
       }
 
       const content = document.createElement("div");
@@ -11736,6 +11736,7 @@
       });
 
       const closeModal = ({ restoreFocus = true } = {}) => {
+        modal.contextGeneratorStopPlacement?.();
         clearTimeout(modal.contextGeneratorCopyCloseTimer);
         removeOwnedEventListener(document, "keydown", modal.contextGeneratorKeydownHandler);
         const previousFocus = modal.contextGeneratorPreviousFocus;
@@ -11753,7 +11754,9 @@
         if (event.relatedTarget && !modal.contains(event.relatedTarget)) modal.contextGeneratorPreviousFocus = event.relatedTarget;
       });
       modal.contextGeneratorKeydownHandler = (event) => {
-        if (pendingSourceCopy) return; // Never trap Tab or handle keys from the page.
+        // Leave the underlying page's keys alone. Escape inside this panel
+        // can still dismiss a settled backup; Tab is always normal navigation.
+        if (pendingSourceCopy && (event.key !== "Escape" || !modal.contains(document.activeElement))) return;
         if (event.key === "Escape") {
           event.preventDefault();
           closeModal();
@@ -11804,6 +11807,47 @@
       content.appendChild(buttonContainer);
       buttonContainer.appendChild(copyBtn);
       modal.appendChild(content);
+      if (pendingSourceCopy) {
+        const announcement = document.createElement("span");
+        announcement.id = "context-generator-pending-copy-status";
+        announcement.setAttribute("role", "status");
+        announcement.setAttribute("aria-live", "polite");
+        announcement.setAttribute("aria-atomic", "true");
+        announcement.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)";
+        modal.appendChild(announcement);
+        // Choose a corner which leaves both the original focus and the handoff
+        // Copy instead button usable. If short on space, scroll only this panel.
+        const place = () => {
+          const gap = 12, vw = window.innerWidth, vh = window.innerHeight;
+          const width = Math.min(340, vw - 2 * gap), max = Math.max(1, vh / 2 - gap);
+          const needed = Math.min(max, content.scrollHeight + 2);
+          const avoid = [document.getElementById("context-generator-handoff-copy"), modal.contextGeneratorPreviousFocus]
+            .filter(node => node && node !== document.body && node !== document.documentElement && !modal.contains(node))
+            .map(node => node.getBoundingClientRect()).filter(r => r.width && r.height);
+          let best;
+          for (const bottom of [false, true]) for (const left of [false, true]) {
+            const x = left ? gap : vw - gap - width;
+            let room = max;
+            for (const r of avoid) {
+              if (r.right <= x || r.left >= x + width || r.bottom <= gap || r.top >= vh - gap) continue;
+              room = Math.min(room, Math.max(0, (bottom ? vh - r.bottom : r.top) - gap - 4));
+            }
+            const score = Math.min(needed, room);
+            if (!best || score > best.score) best = { bottom, left, room, score };
+          }
+          modal.style.left = best.left ? gap + "px" : "auto";
+          modal.style.right = best.left ? "auto" : gap + "px";
+          modal.style.top = best.bottom ? "auto" : gap + "px";
+          modal.style.bottom = best.bottom ? gap + "px" : "auto";
+          content.style.maxHeight = Math.max(1, best.room) + "px";
+        };
+        modal.contextGeneratorPlace = place;
+        addOwnedEventListener(window, "resize", place);
+        const button = document.getElementById("context-generator-handoff-copy");
+        const observer = typeof ResizeObserver === "function" && button ? new ResizeObserver(place) : null;
+        if (observer) observer.observe(button);
+        modal.contextGeneratorStopPlacement = () => { removeOwnedEventListener(window, "resize", place); observer?.disconnect(); };
+      }
       protectOverlayPalette(modal);
       document.body.appendChild(modal);
       addOwnedEventListener(document, "keydown", modal.contextGeneratorKeydownHandler);
@@ -11878,10 +11922,19 @@
       watchPasteRecovery(modal, recovery.transferId, pendingSourceCopy);
     }
 
-    // Announce the dialog without automatically highlighting its Copy button.
+    // Announce the passive offer without focus; focus only full dialogs.
     // Tab still enters its controls, and a replaced/closed box cannot take focus.
     const focusOwner = modal.contextGeneratorCopyOwner;
-    if (!pendingSourceCopy) setTimeout(() => {
+    if (pendingSourceCopy) {
+      modal.contextGeneratorPlace?.();
+      // Change an already mounted live region without focusing it or exposing
+      // the summary itself to an automatic announcement.
+      setTimeout(() => {
+        if (!modal.isConnected || modal.contextGeneratorCopyOwner !== focusOwner) return;
+        const status = document.getElementById("context-generator-pending-copy-status");
+        if (status) status.textContent = "Your context is ready to copy. Automatic paste may still finish.";
+      }, 60);
+    } else setTimeout(() => {
       if (modal.isConnected && modal.contextGeneratorCopyOwner === focusOwner) modal.focus?.({ preventScroll: true });
     }, 0);
     // A normal successful transfer always keeps a backup box. Record opening

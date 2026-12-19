@@ -205,14 +205,25 @@ async function run() {
         assert.equal(await source.evaluate("document.getElementById('context-generator-fallback-text').value"), expected);
         assert.match(await source.evaluate("document.getElementById('context-generator-fallback-modal').textContent"), /check.*destination/i);
       } else if (scenario.startsWith("slow-paste")) {
+        const handoffCopyHittable = () => source.evaluate(`(() => {
+          const b = document.getElementById("context-generator-handoff-copy"), r = b.getBoundingClientRect();
+          return r.width > 0 && b.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        })()`);
+        try {
+          for (const [width, height] of [[1024, 720], [375, 667]]) {
+            await source.call("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor: 1, mobile: false});
+            await waitFor(handoffCopyHittable, `handoff Copy instead stays reachable beside the separate offer at ${width} × ${height}`, 3000);
+          }
+        } finally { await source.call("Emulation.clearDeviceMetricsOverride"); }
         const interactive = await source.evaluate(`(() => {
           const offer = document.getElementById("context-generator-fallback-modal");
           const composer = document.getElementById("prompt-textarea"), rect = composer.getBoundingClientRect();
           const hit = document.elementFromPoint(rect.left + 2, rect.top + 2);
           return {role: offer.getAttribute("role"), modal: offer.hasAttribute("aria-modal"),
+            transparent: getComputedStyle(offer).backgroundColor === "rgba(0, 0, 0, 0)",
             inputHittable: hit === composer || composer.contains(hit)};
         })()`);
-        assert.deepEqual(interactive, {role: "region", modal: false, inputHittable: true},
+        assert.deepEqual(interactive, {role: "region", modal: false, transparent: true, inputHittable: true},
           "The passive offer must leave the source composer visible and usable.");
         await source.evaluate("document.getElementById('context-generator-fallback-copy').click()");
         await waitFor(() => source.evaluate("!document.getElementById('context-generator-fallback-modal')"), "manual copy closes while cancellation propagates");
