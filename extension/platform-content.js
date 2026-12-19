@@ -2322,6 +2322,7 @@
   }
 
   function markCaptureDone(trace, conversationText) {
+    trace?.finishReadingPosition?.(true);
     // A slow capture may use its headroom too. Preserve the normal summary/paste
     // allowance from actual completion rather than spending it while scrolling.
     if (trace?.domCaptureStartedAt !== undefined) extendDomCaptureDeadline(trace, trace.domSizeCheck?.estimateMs || 0);
@@ -2367,6 +2368,7 @@
     // repeated transfers or SPA chat changes cannot reuse stale card associations.
     capturedPastedContent.length = 0;
     pastedContentCardAttempts = new WeakMap();
+    rememberSourceReadingPosition(transferTrace);
     scrollSourceConversationToTop();
     await waitForConversationCaptureToSettle();
     checkTransferDeadline(transferTrace);
@@ -2452,6 +2454,45 @@
 
   function getDestinationConversationMessages() {
     return getConversationTurns({ destinationHistory: true }).filter(isUsefulConversationTurn);
+  }
+
+  function getSingleCaptureScrollRoot() {
+    const chatRoot = getChatGptConversationScrollRoot();
+    if (chatRoot && getElementMaxScrollTop(chatRoot) > 1) return chatRoot;
+    const scrollable = getSourceScrollTargets().filter(element =>
+      element.clientHeight > 0 && getElementMaxScrollTop(element) > 1 &&
+      (element === document.scrollingElement || !isDocumentScrollRoot(element)));
+    return scrollable.length === 1 ? scrollable[0] : null;
+  }
+
+  function rememberSourceReadingPosition(trace) {
+    if (!trace || trace !== activeTransferTrace) return;
+    trace.finishReadingPosition?.(false);
+    const root = getSingleCaptureScrollRoot();
+    if (!root) return;
+    const top = root.scrollTop, height = root.scrollHeight;
+    const viewHeight = root.clientHeight, viewWidth = root.clientWidth;
+    if (top < 0 || getElementMaxScrollTop(root) - top <= 1) return;
+    // The source sweep owns the temporary movement, not any later reading
+    // choice. No text, anchor ID, persistent state, focus or tab activation.
+    const events = ["wheel", "touchstart", "pointerdown", "keydown", "pagehide"];
+    const options = { capture: true, passive: true };
+    const relinquish = event => { if (event.isTrusted) finish(false); };
+    const finish = restore => {
+      delete trace.finishReadingPosition;
+      for (const type of events) removeOwnedEventListener(window, type, relinquish, options);
+      if (!restore || !instanceActive || trace !== activeTransferTrace || trace.completed ||
+        trace.cancelled || trace.expired || trace.sourceChatChanged || !root.isConnected) return;
+      try {
+        trace.sourceGuard?.check();
+        if (root !== getSingleCaptureScrollRoot() || root.scrollHeight !== height || root.clientHeight !== viewHeight ||
+          root.clientWidth !== viewWidth ||
+          Math.abs(getElementMaxScrollTop(root) - root.scrollTop) > 1) return;
+        root.scrollTo({ top, left: root.scrollLeft, behavior: "instant" });
+      } catch {} // Optional reading-place restoration must never block the handoff.
+    };
+    trace.finishReadingPosition = finish;
+    for (const type of events) addOwnedEventListener(window, type, relinquish, options);
   }
 
   function scrollSourceConversationToTop() {
@@ -3257,6 +3298,7 @@
     // Cancellation can finish during handoff, before capture consumption owns
     // cleanup. Release only this attempt's snapshot, never a newer picker's.
     if (pickerJsonCapture?.trace === trace) clearPickerJsonCapture();
+    trace.finishReadingPosition?.(false);
     stopPendingSourceCopy(trace);
     trace.sourceGuard?.dispose();
     trace.completed = true;

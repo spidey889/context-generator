@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- Keep the reader’s place after a stable page capture. The history sweep could move a source chat from the middle to the bottom even when every message transferred successfully. When the same scroll pane, chat and dimensions still match, the extension restores the original vertical position. User input, navigation and ambiguous layouts opt out; Cap Context never refocuses the source.
+
 - **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
 
 
