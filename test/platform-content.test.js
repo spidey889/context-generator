@@ -5195,12 +5195,21 @@ clockTest("accepted draft clipping is private, with identical paste and Copy Sum
 clockTest("quick user actions preserve only the pre-action clipping clue in successful paste diagnostics", async () => {
   const words = Array.from({ length: 100 }, (_, index) => `sample${index + 1}`);
   const carry = words.join(" "), clipped = words.slice(0, 96).join(" ");
+  // Count full readback normalizations inside the event listener, not during ordinary verification.
+  const instrumented = compilePlatformContent(PLATFORM_CONTENT_SOURCE + `
+    const nativeNormalize = String.prototype.normalize;
+    String.prototype.normalize = function (...args) {
+      if (window.inUserAction && this.length >= 500) window.longActionReads++;
+      return nativeNormalize.apply(this, args);
+    };
+  `);
   for (const [label, beforeAction, phase, event, marker] of [
     ["send while polling", clipped, "poll", "click", true],
     ["send during stability", clipped, "stability", "click", true],
     ["send on final focus", clipped, "focus", "enter", true],
     ["send after one recovery write", clipped, "recovery", "enter", true],
     ["edit a clipped draft", clipped, "stability", "edit", true],
+    ["send a formatted complete draft", words.join("\n"), "stability", "enter", false],
     ["send a complete draft", carry, "stability", "enter", false],
     ["user shortens a complete draft", carry, "stability", "edit", false]
   ]) {
@@ -5208,7 +5217,7 @@ clockTest("quick user actions preserve only the pre-action clipping clue in succ
     const send = new FakeElement({ tag: "button", attrs: { "data-testid": "send-button" } });
     const checkpoints = [], writes = [];
     let acted = false;
-    const hooks = loadPlatformContent([editor, send], "chatgpt.com", { runtimeSendMessage: message => {
+    const hooks = loadPlatformContent([editor, send], "chatgpt.com", { initialScript: instrumented, runtimeSendMessage: message => {
       if (message.type === "RECORD_PASTE_CHECKPOINT" && message.checkpoint === "verified") checkpoints.push(message.diagnostics);
       return { ok: true };
     } });
@@ -5216,9 +5225,13 @@ clockTest("quick user actions preserve only the pre-action clipping clue in succ
       assert.equal(acted, false, label);
       assert.equal(editor.value, beforeAction, label);
       acted = true;
+      hooks.window.inUserAction = true;
+      hooks.window.longActionReads = 0;
       if (event === "click") hooks.dispatchDocumentEvent("click", { target: send, isTrusted: true });
       if (event === "enter") hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
       if (event === "edit") hooks.dispatchDocumentEvent("beforeinput", { target: editor, inputType: "deleteContentBackward", isTrusted: true });
+      hooks.window.inUserAction = false;
+      if (phase === "stability") assert.equal(hooks.window.longActionReads, 0, label + ": reuse the verified reading");
       // Simulate the provider clearing the sent draft, or the user editing it.
       editor._value = event === "edit" ? words.slice(0, 95).join(" ") : "";
     };
