@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-recovery-viewport-v291";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-recovery-viewport-v292";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -11464,7 +11464,7 @@
       const accent = document.createElement("div");
       accent.style.cssText = [
         "position:absolute",
-        "inset:-1px",
+        "inset:0",
         "pointer-events:none",
         "background:radial-gradient(circle at 50% -18%,rgba(255,255,255,0.12),transparent 36%),linear-gradient(180deg,rgba(255,255,255,0.045),transparent 48%)"
       ].join(";");

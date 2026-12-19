@@ -2000,7 +2000,7 @@ async function verifyRecoveryDialogViewport(session) {
           return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
         };
         panel.scrollTop = 0;
-        const close = hit("dismiss"), fits = panel.scrollHeight <= panel.clientHeight + 1;
+        const close = hit("dismiss"), fits = panel.scrollHeight === panel.clientHeight && panel.scrollWidth === panel.clientWidth;
         const canScroll = ["auto", "scroll"].includes(getComputedStyle(panel).overflowY);
         if (!fits && canScroll) panel.scrollTop = panel.scrollHeight;
         return { close, copy: hit("copy"), fits,
