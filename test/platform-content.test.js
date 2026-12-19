@@ -1765,6 +1765,51 @@ test("local capture and carry preparation leave presentation stages for the sequ
   assert.ok(!trace.marks.some(mark => mark.label === "local handoff done"));
 });
 
+clockTest("handoff announcements follow real requests, not an elapsed estimate or local presentation", async t => {
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  for (const online of [true, false]) {
+    const pendingSummary = Promise.withResolvers(), pendingPaste = Promise.withResolvers();
+    const messages = [], spoken = [];
+    const hooks = loadPlatformContent([], "claude.ai", { initialScript, visibilityState: "hidden",
+      runtimeSendMessage: async message => {
+        messages.push(message.type);
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return pendingSummary.promise;
+        if (message.type === "TRANSFER_TO_DESTINATION") return pendingPaste.promise;
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false", "aria-busy": "true" } });
+    overlay.classList = { remove() {} }; overlay.style.display = "block";
+    hooks.registerElementId("context-generator-overlay", overlay); hooks.document.querySelector = () => null;
+    const announcer = new FakeElement();
+    Object.defineProperty(announcer, "textContent", { get: () => spoken.at(-1) || "", set: text => spoken.push(text) });
+    hooks.registerElementId("context-generator-handoff-announcer", announcer);
+    const text = "Claude conversation:\n\nUser: Synthetic test.".repeat(online ? 400 : 1);
+    const transfer = hooks.beginTransferAttempt("grok", "destination tile");
+    hooks.markCaptureDone(transfer, text);
+    const flow = hooks.runContextFlow("grok", Promise.resolve({ tabId: 42 }), text, transfer);
+    await new Promise(setImmediate);
+    if (online) {
+      assert.deepEqual(spoken, ["Preparing your summary."]);
+      t.mock.timers.tick(6000);
+      assert.deepEqual(spoken, ["Preparing your summary."], "cosmetic ticks never announce new work");
+      pendingSummary.resolve({ ok: true, summary: "Synthetic result." });
+    }
+    for (let i = 0; i < 100 && !messages.includes("TRANSFER_TO_DESTINATION"); i++) {
+      t.mock.timers.tick(10); await new Promise(setImmediate);
+    }
+    const expected = [...(online ? ["Preparing your summary."] : []), "Pasting into Grok."];
+    assert.deepEqual(spoken, expected, "short local carries never claim to call an online summarizer");
+    assert.equal(messages.filter(m => m === "SUMMARIZE_WITH_BACKEND").length, online ? 1 : 0);
+    assert.equal(messages.filter(m => m === "TRANSFER_TO_DESTINATION").length, 1);
+    pendingPaste.resolve({ ok: true, userSent: true, timing: { tabId: 42 } }); await flow;
+    assert.deepEqual(spoken.filter(Boolean), expected);
+    hooks.teardownContextGeneratorInstance();
+  }
+});
+
 clockTest("AI summary labels advance once from Thinking to a neutral pending label", (t) => {
   const { hooks, stage } = createHandoffCompletionFixture();
   const label = hooks.document.getElementById("context-generator-text-label");
@@ -1968,6 +2013,29 @@ test("DOM capture keeps short verified messages in short and long conversations"
       assert.doesNotMatch(transcript, /User: (?:go|OK)(?:\n|$)/, hostname);
     }
   }
+});
+
+test("page capture reads source line breaks and does not import hidden labels into the handoff", async () => {
+  // Browsers render <br> and block boundaries on the live turn. A detached
+  // clone has no layout: its innerText is textContent, including hidden nodes.
+  const question = new FakeElement({ text: "Pass the last reply to my next chat.", attrs: { "data-message-author-role": "user" } });
+  const answer = new FakeElement({ text: "if ready:    ship()OLD_LABEL", attrs: { "data-message-author-role": "assistant" } });
+  answer.innerText = "if ready:\n    ship()";
+  const stop = new FakeElement({ tag: "button", attrs: { "data-testid": "stop-button" } });
+  const hooks = loadPlatformContent([question, answer, stop], "chatgpt.com");
+  await hooks.prepareSourceForCapture();
+  const capture = await hooks.scrapeConversationTextWhenReady();
+  assert.ok(capture.includes("ChatGPT: if ready:\n    ship()"), capture);
+  assert.doesNotMatch(capture, /OLD_LABEL/);
+});
+
+test("an empty rendered source turn does not recover the hidden raw text", () => {
+  const question = new FakeElement({ text: "Pass this actual message.", attrs: { "data-message-author-role": "user" } });
+  const hidden = new FakeElement({ text: "STALE_RENDERING", attrs: { "data-message-author-role": "assistant" } });
+  hidden.innerText = "";
+  const capture = loadPlatformContent([question, hidden], "chatgpt.com").scrapeConversationText();
+  assert.ok(capture.includes("Pass this actual message."));
+  assert.doesNotMatch(capture, /STALE_RENDERING/);
 });
 
 test("active-reply page snapshot retains short messages without waiting for generation", async () => {
@@ -2188,6 +2256,33 @@ test("Claude keeps a 38-turn chat at 38 turns when its DOM exposes 299 message c
   assert.equal((transcript.match(/(?:User|Claude):/g) || []).length, 38);
   assert.match(transcript, /User: Real user turn 37/);
   assert.match(transcript, /Rendered assistant fragment 261/);
+});
+
+test("long rendered chats keep exact ordered turns without comparing every earlier sibling", () => {
+  // Count structural candidate lookups, not noisy wall time, in the isolated JS realm.
+  const initialScript = compilePlatformContent(`{
+    const original = Set.prototype.has;
+    window.candidateLookups = 0;
+    Set.prototype.has = function(value) {
+      if (value?.element && typeof value.role === "string" && typeof value.text === "string") window.candidateLookups++;
+      return original.call(this, value);
+    };
+  }\n${PLATFORM_CONTENT_SOURCE}`);
+  const elements = [], expected = [];
+  for (let i = 0; i < 320; i++) {
+    const role = i % 2 ? "assistant" : "user";
+    const text = i % 11 ? "A repeated conversation turn." : `Exact numbered turn #${i}.`;
+    const wrapper = new FakeElement({ tag: "article", text,
+      attrs: { "data-testid": `conversation-turn-${i}` } });
+    const authored = new FakeElement({ text, attrs: { "data-message-author-role": role } });
+    wrapper.appendChild(authored);
+    elements.push(wrapper, authored);
+    expected.push([role === "user" ? "User" : "ChatGPT", text, `testid:conversation-turn-${i}`]);
+  }
+  const h = loadPlatformContent(elements, "chatgpt.com", { initialScript });
+  assert.deepEqual(Array.from(h.getConversationTurns(), turn => [turn.role, turn.text, turn.sourceId]), expected);
+  assert.ok(h.window.candidateLookups > 0, "nested wrapper exercises real containment checks");
+  assert.ok(h.window.candidateLookups < elements.length * 8, `sibling scans grew to ${h.window.candidateLookups} lookups`);
 });
 
 function createVirtualizedChatElements({
@@ -6038,6 +6133,67 @@ clockTest("paste recovery respects trusted Send, clear, Undo and edits", async (
   }
 });
 
+clockTest("changing source chat during an online summary frees the new chat without letting the old reply touch it", async t => {
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const transcript = "Synthetic source conversation. ".repeat(450);
+  for (const lateReply of [{ ok: true, summary: "Old A" }, { ok: false, code: "summary_failed" }]) {
+    const pendingA = Promise.withResolvers(), pendingB = Promise.withResolvers(), revealA = Promise.withResolvers();
+    const requests = [], pastes = [], cancellations = [], reveals = [], ends = [], focus = [];
+    const h = loadPlatformContent([], "claude.ai", { initialScript, pathname: "/chat/A", visibilityState: "hidden",
+      runtimeSendMessage: async message => {
+        if (message.type === "SUMMARIZE_WITH_BACKEND") {
+          requests.push(message.transferId);
+          return requests.length === 1 ? pendingA.promise : pendingB.promise;
+        }
+        if (message.type === "CANCEL_TRANSFER") cancellations.push(message);
+        if (message.type === "REVEAL_DESTINATION_PROGRESS") { reveals.push(message); return revealA.promise; }
+        if (message.type === "END_DESTINATION_PROGRESS") ends.push(message);
+        if (message.type === "ACTIVATE_DESTINATION_TAB") focus.push(message);
+        if (message.type === "TRANSFER_TO_DESTINATION") {
+          pastes.push([message.transferId, message.text]); return { ok: true, userSent: true, timing: { tabId: 42 } };
+        }
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(h);
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} }; h.registerElementId("context-generator-overlay", overlay);
+    h.document.querySelector = () => null;
+    const start = (trace, suffix, tabId) => {
+      // Selecting B opens its handoff overlay just as selecting A did.
+      overlay.style.display = "block"; overlay.setAttribute("aria-hidden", "false");
+      h.markCaptureDone(trace, transcript + suffix);
+      return h.runContextFlow("grok", Promise.resolve({ tabId }), transcript + suffix, trace);
+    };
+    const a = h.beginTransferAttempt("grok", "destination tile");
+    const flowA = start(a, "A", 41);
+    await new Promise(setImmediate);
+    h.navigate("/chat/A"); assert.equal(h.beginTransferAttempt("grok", "destination tile"), null);
+    h.runtimeMessageListeners[0]({ type: "SUMMARY_NEAR_END", transferId: a.id }, { id: "cap-context-test" }, () => {});
+    await new Promise(setImmediate);
+    assert.deepEqual(reveals.map(m => [m.transferId, m.tabId]), [[a.id, 41]]);
+    h.navigate("/chat/B");
+    assert.deepEqual(requests, [a.id], "a route change does not start new remote work");
+    const b = h.beginTransferAttempt("grok", "destination tile");
+    assert.ok(b, "B can start while A's summary request is still blocked");
+    assert.deepEqual(cancellations.map(m => [m.transferId, m.preserveDestination]), [[a.id, true]], "never close another tab");
+    const flowB = start(b, "B", 42);
+    await new Promise(setImmediate);
+    revealA.resolve({ ok: true, revealed: true }); pendingA.resolve(lateReply); await flowA;
+    assert.deepEqual(ends.map(m => [m.transferId, m.tabId, m.failed]), [[a.id, 41, false]], "silent cleanup belongs only to A");
+    assert.equal(a.earlyDestinationTabId, undefined);
+    assert.deepEqual(focus, [], "a late A response cannot bring its old tab forward");
+    assert.equal(h.beginTransferAttempt("grok", "destination tile"), null, "old completion cannot clear B's running lock");
+    assert.equal(b.cancelled, undefined);
+    assert.deepEqual(pastes, []);
+    pendingB.resolve({ ok: true, summary: "Correct B" }); await flowB;
+    assert.deepEqual(requests, [a.id, b.id]);
+    assert.deepEqual(pastes, [[b.id, "Correct B"]]);
+    h.teardownContextGeneratorInstance();
+  }
+});
+
 test("source cancellation releases its lock and prevents late summary or local-carry continuation", async () => {
   const messages = [];
   let finishSummary;
@@ -6355,6 +6511,98 @@ clockTest("a still-pending handoff clipboard call is logged as unconfirmed, neve
   assert.equal(recovery[1].stopConfirmed, true);
   assert.equal(recovery.some(message => message.checkpoint === "copy_failed"), false);
   assert.doesNotMatch(JSON.stringify(recovery), /PRIVATE/);
+});
+
+clockTest("dismissing the first-use tip once hides it across supported AI sites, not across browser profiles", async () => {
+  const key = "context-generator-onboarding-dismissed-v2";
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  function profile() {
+    const values = {}, listeners = new Set(), writes = [];
+    return { writes, get: async k => ({ [k]: values[k] }), changed: listener => listeners.add(listener),
+      set: async record => {
+        writes.push(record);
+        Object.assign(values, record);
+        for (const listener of listeners) listener(Object.fromEntries(Object.entries(record).map(([k,v]) => [k,{newValue:v}])), "local");
+      } };
+  }
+  function page(host, store) {
+    const hooks = loadPlatformContent([], host, { storageGet: store.get, storageSet: store.set, onStorageListener: store.changed });
+    const siteValues = new Map();
+    hooks.window.localStorage = { getItem: k => siteValues.get(k) ?? null, setItem: (k,v) => siteValues.set(k,v) };
+    installRecoveryDialogDom(hooks);
+    const orb = hooks.document.createElement("button");
+    orb.id = "context-generator-bubble";
+    hooks.document.body.appendChild(orb);
+    const getTip = () => hooks.document.getElementById("context-generator-onboarding");
+    return { hooks, show: () => hooks.maybeShowOnboardingNudge(orb),
+      visible: () => getTip()?.style.display === "flex", dismiss: () => getTip().children.at(-1).click(), siteValues };
+  }
+  const shared = profile(), src = page("claude.ai", shared), openDestination = page("chatgpt.com", shared);
+  src.show(); openDestination.show();
+  await sleep(750);
+  assert.equal(src.visible(), true, "New users can discover the orb.");
+  assert.equal(openDestination.visible(), true);
+  src.dismiss();
+  src.dismiss();
+  await sleep(40);
+  assert.equal(src.visible(), false);
+  assert.equal(openDestination.visible(), false, "A destination that was already open should not keep coaching.");
+  for (const host of ["gemini.google.com", "grok.com", "chat.deepseek.com"]) {
+    const dest = page(host, shared); dest.show();
+    await sleep(750);
+    assert.equal(dest.visible(), false, "Do not repeat the same tip on " + host);
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(shared.writes)), [{ [key]: true }], "One local boolean, not chat content or an account ID.");
+  const fresh = page("chatgpt.com", profile()); fresh.show(); await sleep(750);
+  assert.equal(fresh.visible(), true, "A new profile still sees the tip.");
+});
+
+clockTest("first-use preference never blocks the orb or resurrects a retired page", async () => {
+  let release, readCount = 0;
+  const hooks = loadPlatformContent([], "claude.ai", { storageGet: () => {
+    readCount++; return new Promise(resolve => { release = resolve; });
+  } });
+  installRecoveryDialogDom(hooks);
+  const orb = hooks.document.createElement("button"); orb.id = "context-generator-bubble";
+  hooks.document.body.appendChild(orb);
+  for (let i = 0; i < 8; i++) hooks.maybeShowOnboardingNudge(orb);
+  assert.equal(readCount, 1);
+  assert.equal(orb.disabled, undefined);
+  await new Promise(resolve => setTimeout(resolve, 800));
+  assert.equal(hooks.document.getElementById("context-generator-onboarding"), null, "Never flash a dismissed tip while the preference is unknown.");
+  hooks.teardownContextGeneratorInstance();
+  release({});
+  await new Promise(resolve => setTimeout(resolve, 800));
+  assert.equal(hooks.document.getElementById("context-generator-onboarding"), null);
+});
+
+clockTest("first-use tip respects a legacy site dismissal and recovers if extension storage fails", async () => {
+  const key = "context-generator-onboarding-dismissed-v2", values = new Map([[key, "true"]]);
+  let readCount = 0, writes = 0;
+  const setup = () => {
+    const h = loadPlatformContent([], "claude.ai", { storageGet: async () => { throw Error("Unavailable"); },
+      storageSet: async () => { writes++; throw Error("Unavailable"); } });
+    installRecoveryDialogDom(h);
+    h.window.localStorage = { getItem: k => { readCount++; return values.get(k); }, setItem: (k,v) => values.set(k,v) };
+    const orb = h.document.createElement("button"); orb.id = "context-generator-bubble";
+    h.document.body.appendChild(orb); return { h, orb };
+  };
+  const old = setup();
+  for (let i = 0; i < 6; i++) old.h.maybeShowOnboardingNudge(old.orb);
+  await new Promise(resolve => setTimeout(resolve, 800));
+  assert.equal(old.h.document.getElementById("context-generator-onboarding"), null);
+  assert.equal(readCount, 1, "Don't synchronously read website storage every time the composer moves.");
+  assert.equal(writes, 0, "An origin's pre-existing flag is never promoted to a profile preference.");
+  values.clear();
+  const fresh = setup();
+  fresh.h.maybeShowOnboardingNudge(fresh.orb);
+  await new Promise(resolve => setTimeout(resolve, 800));
+  const tip = fresh.h.document.getElementById("context-generator-onboarding");
+  assert.equal(tip.style.display, "flex");
+  tip.children.at(-1).click();
+  await new Promise(setImmediate);
+  assert.equal(tip.style.display, "none");
+  assert.equal(values.get(key), "true");
 });
 
 function installRecoveryDialogDom(hooks) {

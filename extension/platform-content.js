@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-direct-picker-handoff-v292";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-direct-picker-handoff-v308";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -39,6 +39,7 @@
   const INSTANCE_TEARDOWN_KEY = "__contextGeneratorPlatformTeardown";
   const BUBBLE_ID = "context-generator-bubble";
   const OVERLAY_ID = "context-generator-overlay";
+  const HANDOFF_ANNOUNCER_ID = "context-generator-handoff-announcer";
   const HANDOFF_SCRIM_ID = "context-generator-handoff-scrim";
   const DESTINATION_STATUS_ID = "context-generator-destination-status";
   const OVERLAY_PALETTE_STYLE_ID = "context-generator-overlay-palette-styles";
@@ -659,6 +660,9 @@
   let handoffSummarySwapTimer = null;
   let onboardingTimer = null;
   let onboardingDismissedThisSession = false;
+  let onboardingReadStarted = false, onboardingReadFinished = false;
+  let legacyOnboardingRead = false, legacyOnboardingDismissed = false;
+  let onboardingStorageListener = null;
   let claudeLimitNudgeDismissedUntilLimitClears = false;
   let lastConversationCaptureMetrics = null;
   let sourceScrollTargetsCache = null;
@@ -797,6 +801,7 @@
     cancelPendingPasteRecheck();
     try { extensionRuntime.onMessage.removeListener?.(handleRuntimeMessage); } catch {}
     if (remoteControlsStorageListener) chrome.storage?.onChanged?.removeListener?.(remoteControlsStorageListener);
+    try { if (onboardingStorageListener) chrome.storage?.onChanged?.removeListener?.(onboardingStorageListener); } catch {}
     if (activeCopyNotice) releaseCopyNotice(activeCopyNotice);
     document.getElementById("context-generator-fallback-modal")?.contextGeneratorPasteRecovery?.dismiss();
     if (!preserveSharedUi) disableFloatingButtonMonitoring();
@@ -848,6 +853,7 @@
       CHATGPT_INLINE_STYLE_ID,
       PROVIDER_INLINE_STYLE_ID,
       OVERLAY_ID,
+      HANDOFF_ANNOUNCER_ID,
       DESTINATION_STATUS_ID,
       HANDOFF_SCRIM_ID,
       OVERLAY_PALETTE_STYLE_ID,
@@ -1333,6 +1339,7 @@
       getSafeTelemetryFailureReason,
       startFloatingButtonMonitoring,
       scheduleFloatingButtonUpdate,
+      maybeShowOnboardingNudge,
       teardownContextGeneratorInstance,
       getOwnedLifecycleResourceCounts,
       delay,
@@ -1459,6 +1466,7 @@
         await completeHandoffForDestinationReveal(transferTrace);
         checkTransferDeadline(transferTrace);
       }
+      announceHandoffStage(`Pasting into ${getPlatform(destinationId)?.name || "the destination"}.`);
       const pasteResponse = await notifyBackground({
         type: "TRANSFER_TO_DESTINATION",
         destination: destinationId,
@@ -1616,9 +1624,13 @@
     } else {
       setHandoffProgress("summary", "active", null, conversationText.length);
       try {
-        if (trace) trace.onSummaryNearEnd = onNearEnd;
+        if (trace) {
+          trace.onSummaryNearEnd = onNearEnd;
+          trace.onlineSummaryOwner = getPasteLandingIdentity(window.location, currentPlatform.id);
+        }
         if (trace && largeConversation) trace.largeSummaryPending = true;
         if (!largeConversation) startHandoffCountdown(getHandoffSummaryLineDuration(conversationText.length), onNearEnd);
+        announceHandoffStage("Preparing your summary.");
         const response = await notifyBackground({
           type: "SUMMARIZE_WITH_BACKEND",
           conversation: conversationText,
@@ -1651,7 +1663,7 @@
           trace.manualRecoveryReason = reason === "conversation_too_large" ? "summary_failed" : reason;
         }
       } finally {
-        if (trace) { delete trace.onSummaryNearEnd; delete trace.largeSummaryPending; }
+        if (trace) { delete trace.onSummaryNearEnd; delete trace.largeSummaryPending; delete trace.onlineSummaryOwner; }
       }
     }
     checkTransferDeadline(trace);
@@ -1848,7 +1860,7 @@
     if (notifyWorker) notifyBackground({ type: "CANCEL_TRANSFER", transferId }).catch(() => {});
     if (!ownsTrace) return;
     recordTransferFailureDiagnostics(trace, createTransferCancelledError());
-    const sourceChanged = trace.sourceChatChanged === true && Boolean(trace.pendingSourceCopy);
+    const sourceChanged = trace.sourceChatChanged === true && Boolean(trace.pendingSourceCopy || trace.onlineSummaryOwner);
     updateTransferDiagnostics(trace, { cancelled: true, ...(sourceChanged ? { source_changed: true } : {}) }, "cancelled");
     markTransferTrace(trace, sourceChanged ? "failed: Transfer cancelled because the source chat changed." : "failed: Transfer cancelled.");
     finishTransferTrace(trace, "user_cancelled");
@@ -1912,7 +1924,7 @@
       const location = event?.destination?.url ? new URL(event.destination.url, window.location.href) : window.location;
       if (!changed && identify(location) !== identity) {
         changed = true;
-        onChange?.();
+        onChange?.(location);
       }
     };
     addOwnedEventListener(window.navigation, "navigate", onNavigate);
@@ -1947,10 +1959,17 @@
     // animation, scroll or attachment await. A later return cannot revive it.
     // Stop pending presentation on navigation without awaiting the summary.
     trace.sourceGuard = createConversationGuard("The conversation changed during capture. Return to the source chat and try again.",
-      undefined, () => {
+      undefined, nextLocation => {
         trace.sourceChatChanged = true;
         trace.pendingSourceCopy?.revoke();
         stopSourceDestinationProgress(trace);
+        if (trace === activeTransferTrace && trace.onlineSummaryOwner
+            && trace.onlineSummaryOwner !== getPasteLandingIdentity(nextLocation, currentPlatform.id)) {
+          // No paste has started. Release only the departed chat's summary
+          // waiter. Its obsolete reply cannot keep the new source locked.
+          notifyBackground({ type: "CANCEL_TRANSFER", transferId: trace.id, preserveDestination: true }).catch(() => {});
+          cancelSourceTransfer(trace.id, trace);
+        }
       });
     setTransferDeadline(trace, Date.now() + RUNNING_AUTO_RESET_MS);
   }
@@ -2422,7 +2441,7 @@
   }
 
   function getConversationReadinessSnapshot({ includeShort = false } = {}) {
-    const messageTurns = getConversationTurns({ includeShort })
+    const messageTurns = getConversationTurns({ includeShort, renderedSource: true })
       .filter(includeShort ? isUsefulConversationTurn : isDetectedConversationMessage);
     const scrollState = getSourceScrollState();
     return {
@@ -3261,7 +3280,7 @@
     trace.sourceGuard?.dispose();
     trace.completed = true;
     if (telemetryFailureReason && Number.isInteger(trace.earlyProgressTabId)) {
-      stopSourceDestinationProgress(trace, !trace.copyBoxShown);
+      stopSourceDestinationProgress(trace, !trace.copyBoxShown && !(trace.sourceChatChanged && trace.onlineSummaryOwner));
     }
     const totalMs = Math.round(getNow() - trace.startedAt);
     const captureFailed = trace.captureHadInvalidText === true;
@@ -4747,12 +4766,11 @@
       .replace(/[^\p{L}\p{N}]+/gu, " ").trim().toLowerCase();
   }
 
-  function getCleanVisibleText(element, extraExclusion = null) {
+  function getCleanVisibleText(element, extraExclusion = null, renderedSource = false) {
     if (!element) return "";
-    const clone = element.cloneNode(true);
     // Gemini’s history scroller can match the generic markdown selector. Strip
     // welcome text from its copy while retaining any real messages beside it.
-    clone.querySelectorAll?.([
+    const exclude = [
       ...(currentPlatform.id === "gemini" ? [GEMINI_WELCOME_SELECTOR] : []),
       ...(extraExclusion ? [extraExclusion] : []),
       `#${BUBBLE_ID}`,
@@ -4766,13 +4784,21 @@
       "#context-generator-error-overlay",
       "#context-generator-fallback-modal",
       "[data-context-generator-owned='true']"
-    ].join(",")).forEach((node) => node.remove());
-
+    ].join(",");
+    // Only a connected, rendered element has layout-aware innerText. A
+    // detached clone folds adjacent blocks together and includes hidden text.
+    // Keep the exclusion path when a turn contains our UI or a welcome card.
+    if (renderedSource && element.isConnected && !element.querySelector(exclude)) {
+      const rendered = element.innerText;
+      if (typeof rendered === "string") return cleanText(rendered);
+    }
+    const clone = element.cloneNode(true);
+    clone.querySelectorAll?.(exclude).forEach((node) => node.remove());
     return cleanText(clone.innerText || clone.textContent || "");
   }
 
   function scrapeConversationText() {
-    const messageTurns = getConversationTurns({ includeShort: true });
+    const messageTurns = getConversationTurns({ includeShort: true, renderedSource: true });
     return createConversationCaptureFromMessageTurns(messageTurns);
   }
 
@@ -4791,7 +4817,7 @@
   }
 
   async function scrapeConversationTextForTransfer() {
-    const initialMessageTurns = getConversationTurns({ includeShort: true });
+    const initialMessageTurns = getConversationTurns({ includeShort: true, renderedSource: true });
     const initialCapture = createConversationCaptureFromMessageTurns(initialMessageTurns);
     if (isSourceReplyInProgress()) return initialCapture;
     // Every chat enters the same capture loop. The loop itself decides when it is done from
@@ -5302,7 +5328,7 @@
   }
 
   function getRenderedConversationSnapshot() {
-    const turns = getConversationTurns({ includeShort: true })
+    const turns = getConversationTurns({ includeShort: true, renderedSource: true })
       .filter(isUsefulConversationTurn)
       .map((turn) => ({ ...turn, text: cleanText(turn.text) }));
 
@@ -5458,7 +5484,7 @@
     ].join(",");
   }
 
-  function getConversationTurns({ includeShort = false, destinationHistory = false } = {}) {
+  function getConversationTurns({ includeShort = false, destinationHistory = false, renderedSource = false } = {}) {
     const selectors = [...currentPlatform.conversationSelectors, ...GENERIC_CONVERSATION_SELECTORS];
     const candidates = [];
     const platformInput = findPlatformInput();
@@ -5467,7 +5493,7 @@
       if (!isConversationCandidateElement(element, platformInput)) return;
 
       const role = getConversationRole(element);
-      let text = attachCapturedPastedContent(element, role, getCleanVisibleText(element));
+      let text = attachCapturedPastedContent(element, role, getCleanVisibleText(element, null, renderedSource));
       if (!text || (!includeShort && !destinationHistory && text.length < 2)) return;
       if (text.length < 3 && (includeShort || destinationHistory)) {
         // A button label can inherit the surrounding message role; it is not a turn.
@@ -5503,26 +5529,28 @@
       return a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_PRECEDING ? 1 : -1;
     });
 
-    let turns = [];
+    // Selected turns form a non-overlapping frontier. Only a candidate's
+    // indexed relatives could replace or suppress it, not its earlier siblings.
+    const turns = new Set();
     messageCandidates.forEach((candidate) => {
-      const containingTurn = turns.find((turn) => containmentMap.contains(turn, candidate));
+      const containingTurn = containmentMap.selectedAncestor(candidate, turns);
       if (containingTurn) {
         if (!isConversationCandidatePreferred(candidate, containingTurn, containmentMap)) {
           return;
         }
-        turns = turns.filter((turn) => turn !== containingTurn);
+        turns.delete(containingTurn);
       }
 
-      const containedTurns = turns.filter((turn) => containmentMap.contains(candidate, turn));
+      const containedTurns = containmentMap.getDescendants(candidate).filter(turn => turns.has(turn));
       if (containedTurns.length && shouldKeepContainedConversationTurns(candidate, containedTurns, containmentMap)) {
         return;
       }
 
-      turns = turns.filter((turn) => !containmentMap.contains(candidate, turn));
-      turns.push(candidate);
+      for (const turn of containedTurns) turns.delete(turn);
+      turns.add(candidate);
     });
 
-    const selectedTurns = turns.map(({ element, role, text, sourceId }) => {
+    const selectedTurns = Array.from(turns, ({ element, role, text, sourceId }) => {
       const turn = { element, role, text };
       if (sourceId) turn.sourceId = sourceId;
       return turn;
@@ -5674,6 +5702,12 @@
     return {
       contains(parent, child) {
         return parent !== child && Boolean(ancestorsByCandidate.get(child)?.has(parent));
+      },
+      selectedAncestor(candidate, selected) {
+        for (const ancestor of ancestorsByCandidate.get(candidate)) {
+          if (selected.has(ancestor)) return ancestor;
+        }
+        return null;
       },
       getDescendants(candidate) {
         return descendantsByCandidate.get(candidate) || [];
@@ -7808,8 +7842,33 @@
     return nudge;
   }
 
+  // Read one install-local boolean, never chat or account data. Only this optional
+  // tip waits for the result; mounting or activating the orb remains synchronous.
+  async function checkOnboardingPreference() {
+    if (onboardingReadStarted) return;
+    onboardingReadStarted = true;
+    const suppress = () => {
+      onboardingDismissedThisSession = true;
+      hideOnboardingNudge();
+    };
+    try {
+      const storage = globalThis.chrome?.storage;
+      if (storage?.onChanged?.addListener) {
+        onboardingStorageListener = (changes, area) => {
+          if (instanceActive && area === "local" && changes[ONBOARDING_STORAGE_KEY]?.newValue === true) suppress();
+        };
+        storage.onChanged.addListener(onboardingStorageListener);
+      }
+      const record = await storage?.local?.get?.(ONBOARDING_STORAGE_KEY);
+      if (instanceActive && record?.[ONBOARDING_STORAGE_KEY] === true) suppress();
+    } catch { /* A missing or invalidated extension store cannot disable the orb. */ }
+    onboardingReadFinished = true;
+    if (instanceActive) maybeShowOnboardingNudge(document.getElementById(BUBBLE_ID));
+  }
+
   function maybeShowOnboardingNudge(bubble) {
     if (!bubble || isOnboardingDismissed() || isRunning || isDestinationSheetOpen()) return;
+    if (!onboardingReadFinished) { void checkOnboardingPreference(); return; }
     if (bubble.style.display === "none") {
       hideOnboardingNudge();
       return;
@@ -7876,24 +7935,28 @@
   }
 
   function dismissOnboardingNudge() {
+    if (onboardingDismissedThisSession) return;
     onboardingDismissedThisSession = true;
     hideOnboardingNudge();
 
+    const rememberOnThisSite = () => {
+      try { window.localStorage?.setItem(ONBOARDING_STORAGE_KEY, "true"); } catch { /* The session flag still applies. */ }
+    };
     try {
-      window.localStorage?.setItem(ONBOARDING_STORAGE_KEY, "true");
-    } catch (_error) {
-      // Some AI pages lock storage; the session flag still prevents repeat nags.
-    }
+      const local = globalThis.chrome?.storage?.local;
+      if (typeof local?.set !== "function") return rememberOnThisSite();
+      Promise.resolve(local.set({ [ONBOARDING_STORAGE_KEY]: true })).catch(rememberOnThisSite);
+    } catch { rememberOnThisSite(); }
   }
 
   function isOnboardingDismissed() {
     if (onboardingDismissedThisSession) return true;
 
-    try {
-      return window.localStorage?.getItem(ONBOARDING_STORAGE_KEY) === "true";
-    } catch (_error) {
-      return false;
+    if (!legacyOnboardingRead) {
+      legacyOnboardingRead = true;
+      try { legacyOnboardingDismissed = window.localStorage?.getItem(ONBOARDING_STORAGE_KEY) === "true"; } catch {}
     }
+    return legacyOnboardingDismissed;
   }
 
   function updateClaudeLimitNudge() {
@@ -9823,8 +9886,7 @@
 
       const statusText = document.createElement("div");
       statusText.id = "context-generator-text";
-      statusText.setAttribute("aria-live", "polite");
-      statusText.setAttribute("aria-atomic", "true");
+      // The visible caption rotates on a timer. Only actual pipeline steps are live.
       statusText.style.cssText = [
         "position:relative",
         "top:8px",
@@ -10305,8 +10367,27 @@
       overlay.appendChild(progress);
       const palette = protectOverlayPalette(overlay);
       document.body.appendChild(overlay);
+      // Outside the busy card: assistive technology may defer all changes inside
+      // that group until after it is already hidden. This region never takes focus.
+      if (!document.getElementById(HANDOFF_ANNOUNCER_ID)) {
+        const announcer = document.createElement("div");
+        announcer.id = HANDOFF_ANNOUNCER_ID;
+        announcer.dataset.contextGeneratorOwned = "true";
+        announcer.setAttribute("role", "status");
+        announcer.setAttribute("aria-live", "polite");
+        announcer.setAttribute("aria-atomic", "true");
+        announcer.style.cssText = "position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;pointer-events:none";
+        document.body.appendChild(announcer);
+      }
       protectHandoffUserPalette(`${handoffScrimPalette}\n${document.getElementById("context-generator-styles").textContent}\n${palette}`);
     }
+  }
+
+  function announceHandoffStage(message) {
+    const announcer = document.getElementById(HANDOFF_ANNOUNCER_ID);
+    if (!announcer || announcer.textContent === message) return;
+    if (message && document.getElementById(OVERLAY_ID)?.getAttribute("aria-hidden") !== "false") return;
+    announcer.textContent = message;
   }
 
   function showOverlay(destinationId = null, { replacePicker = false } = {}) {
@@ -10329,6 +10410,7 @@
       overlay.dataset.contextGeneratorDestinationName = destinationName;
       overlay.setAttribute("aria-hidden", "false");
       overlay.setAttribute("aria-busy", "true");
+      announceHandoffStage(`Starting transfer to ${destinationName}.`);
       const capturePresentation = { paintedAt: null };
       handoffCapturePresentation = capturePresentation;
       setHandoffProgress("capture", "active", destinationName);
@@ -10413,6 +10495,7 @@
       overlay.classList.remove("context-generator-handoff-entering");
       overlay.setAttribute("aria-hidden", "true");
       overlay.setAttribute("aria-busy", "false");
+      announceHandoffStage("");
       overlay.style.opacity = "0";
       overlay.style.transform = HANDOFF_OVERLAY_CLOSED_TRANSFORM;
       if (shouldAnimate && overlay.style.display === "flex") {
