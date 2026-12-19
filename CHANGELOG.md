@@ -18,6 +18,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   A synthetic transfer regression checks actual writes, the full manual copy, destination count and zero sends. The installed-browser fixture counts trusted native writes for one-time and persistent clears.
   The fixture does not establish how often the live ChatGPT editor clears a draft.
 
+- **Report a destination that closed before its first reveal (#176).** DeepSeek can receive an unsent draft in the background before CapContext shows the tab.
+  A failed tab lookup previously looked like the harmless route change that happens after a user sends; both paths could report a completed handoff.
+  The reveal step now distinguishes a real, navigated tab from one the browser explicitly says is gone. Other lookup errors do not pretend the tab closed.
+  Keep the prior insertion evidence and the source copy. Do not paste again, create a replacement or refocus a chat the user already handled.
+  Focused fixtures exercise a lost tab and the still-open post-Send control. They do not identify who closed a tab in any real incident.
+
 - **Stop when a destination leaves the new chat before paste (#177).** A prepared blank tab could start loading an existing chat during activation. Cap Context could confirm a write to the departing page even though the visible editor ended up empty.
   The first reuse check inspected the pending address, but the last tab read before delivery checked for sign-in only.
   The worker now checks for a known change of destination before dispatch and before retrying a missing receiver. It does not open a replacement tab or write to the old page.

@@ -1545,7 +1545,8 @@
       finishTransferTrace(transferTrace, getSafeTelemetryFailureReason(error, transferStage));
       resetRunningFlag();
       if (!manualCopyRecovery) showSourcePasteFallback(transferTrace, () => showContextTransferFailure(error, {
-        destinationId, stage: transferStage, summary, transferId: transferTrace.id
+        destinationId, stage: transferStage, summary, transferId: transferTrace.id,
+        closedAfterPaste: Boolean(confirmedPaste && error?.diagnostics?.error_code === "destination_tab_closed")
       }));
       if (!transferTrace.copyBoxShown) await notifyBackground({ type: "CONTEXT_TRANSFER_ERROR", error: error.message }).catch(() => {});
     }
@@ -1589,7 +1590,7 @@
       // Source recovery keeps its original copy dialog. The destination owns
       // the draft-specific explanation where the existing input is visible.
       return showFallbackModal(summary, destinationName, false, error?.code === "paste_unconfirmed", false,
-        { destinationCopy: isSignInRecovery(error), signInRequired: isSignInRecovery(error),
+        { destinationCopy: isSignInRecovery(error), signInRequired: isSignInRecovery(error), closedAfterPaste: details.closedAfterPaste === true,
           recovery: { transferId: details.transferId, destination: details.destinationId } });
     }
 
@@ -11403,7 +11404,7 @@
   }
 
   function showFallbackModal(text, destinationName, isBackup = false, pasteUnconfirmed = false, draftPresent = false,
-    { destinationCopy = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false } = {}) {
+    { destinationCopy = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false, closedAfterPaste = false } = {}) {
     // A new destination recovery owns the carry. A pending Copy again from an
     // older notice must not reopen its text over this dialog after rejection.
     const copyNotice = document.getElementById("context-generator-error-overlay");
@@ -11812,11 +11813,13 @@
     modal.contextGeneratorPreviousFocus = document.activeElement;
 
     const title = document.getElementById("context-generator-fallback-title");
-    if (title) title.textContent = signInRequired ? `Sign in to ${destinationName}` : draftPresent ? "Your draft is safe" : pasteUnconfirmed ? "Check your destination tab" : pasteFailed ? "Pasting failed" : pendingSourceCopy ? "Your context is ready to copy" : isBackup ? "In case the paste didn't work" : "Context is ready to copy";
+    if (title) title.textContent = closedAfterPaste ? "Destination tab closed" : signInRequired ? `Sign in to ${destinationName}` : draftPresent ? "Your draft is safe" : pasteUnconfirmed ? "Check your destination tab" : pasteFailed ? "Pasting failed" : pendingSourceCopy ? "Your context is ready to copy" : isBackup ? "In case the paste didn't work" : "Context is ready to copy";
 
     const desc = document.getElementById("context-generator-fallback-desc");
     if (desc) {
-      desc.textContent = signInRequired
+      desc.textContent = closedAfterPaste
+        ? "Your summary was pasted, but the destination tab closed before it could be shown. You can copy the summary here."
+        : signInRequired
         ? `You're not signed in to ${destinationName}, so we couldn't paste here. Your summary is ready to copy. Sign in, then paste it into a new chat.`
         : pastePaused
         ? `Automatic paste is temporarily paused. Copy your context and paste it into ${destinationName}'s message box.`

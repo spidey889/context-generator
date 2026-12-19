@@ -2734,7 +2734,7 @@ function destinationChatChangedError() {
   });
 }
 
-async function isPreparedDestinationTabUsable(tabId, destinationId, operation = null, diagnostics = null, forDelivery = false) {
+async function isPreparedDestinationTabUsable(tabId, destinationId, operation = null, diagnostics = null, forDelivery = false, verifyPresentation = false) {
   try {
     const tab = await chrome.tabs.get(tabId);
     globalThis.CapTransferDiagnostics?.update(diagnostics, { destination_tab_status: tab?.status });
@@ -2759,6 +2759,12 @@ async function isPreparedDestinationTabUsable(tabId, destinationId, operation = 
     return platformMatches && routeAllowed;
   } catch (error) {
     if (error?.code === "destination_chat_changed") throw error;
+    if (verifyPresentation) {
+      checkTransferOperation(operation);
+      const closed = /^No tab with id\b/i.test(String(error?.message || ""));
+      throw Object.assign(new Error(closed ? "The destination tab closed before it could be shown." : "Could not check the destination tab."),
+        { code: "destination_open_failed", diagnosticCode: closed ? "destination_tab_closed" : "destination_tab_unavailable" });
+    }
     // Missing destinations are recoverable even if the removal event was lost.
     checkTransferOperation(operation);
     return false;
@@ -3108,7 +3114,7 @@ async function activateVerifiedDestinationTab(tabId, destinationId, deadlineAt =
   if (!Number.isInteger(tabId) || !DESTINATIONS[destinationId]) {
     throw Object.assign(new Error("Destination tab was not available."), { diagnosticCode: "destination_tab_unavailable" });
   }
-  const usable = await isPreparedDestinationTabUsable(tabId, destinationId, operation);
+  const usable = await isPreparedDestinationTabUsable(tabId, destinationId, operation, null, false, true);
   checkTransferOperation(operation);
   checkTransferDeadline(deadlineAt);
   if (!usable) {
