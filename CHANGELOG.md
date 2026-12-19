@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Do not replay an unconfirmed draft after the destination changes chats (#178).** A conversation change while verifying a paste could leave the full draft in the original tab and trigger a second write in a fresh tab.
+  The worker treated a change before editor discovery like a change after a possible write. It now requires an explicit pre-editor stop before retaining the existing fresh-tab recovery.
+  If the first editor might hold the carry, keep the existing unconfirmed result and manual copy. Do not open, focus or write to another destination.
+  Older or incomplete replies cannot grant a replay. Other destination errors and ordinary pastes are unchanged.
+  A synthetic worker/content-script regression covers navigation during verification, navigation before the first editor and an old receiver without proof. No live-site frequency is inferred.
+
 - **Keep a different chat open when Escape cancels a transfer (#171, #289).** A tab ID survives a chat switch, so cancelling could close a saved conversation the user had opened.
   A regression on master reproduced the closure after a switch to another Claude chat.
   The worker now stops delivery immediately and checks current and pending navigation before closing a transfer-created tab.

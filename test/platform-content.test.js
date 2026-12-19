@@ -4470,6 +4470,45 @@ clockTest("ChatGPT cannot release a paste for reload once a write has begun", as
   assert.equal(input.value, "one carry");
 });
 
+clockTest("same-tab navigation cannot replay a draft the original destination may already hold", async () => {
+  const sourceTab = { id: 9, windowId: 1, url: "https://claude.ai/chat/source" };
+  for (const scenario of ["after write", "before editor", "legacy reply"]) {
+    const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    const send = new FakeElement({ tag: "button", text: "Send" });
+    const initial = [send];
+    if (scenario === "after write") initial.unshift(input);
+    let page, firstReply;
+    const writes = [], routes = [];
+    const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab: { id: 41, url: "https://chatgpt.com/", windowId: 1 },
+      useRealTimers: true, sendMessageImpl: async (tabId, message) => {
+        if (message.type !== "PASTE_CONTEXT") return { ok: true };
+        routes.push(tabId);
+        if (tabId !== 41) { writes.push(message.text); return { ok: true }; }
+        if (scenario === "legacy reply") return { ok: false, code: "conversation_changed" };
+        const pending = new Promise(resolve => page.runtimeMessageListeners[0](message, { id: "cap-context-test" }, resolve));
+        firstReply = await pending;
+        return firstReply;
+      } });
+    const change = () => page.popstate("/c/another");
+    page = loadPlatformContent(initial, "chatgpt.com", { pathname: "/", runtimeSendMessage: async message => {
+      if (message.type === "RECORD_PASTE_CHECKPOINT" && message.checkpoint === "searching" && scenario === "before editor") setTimeout(change, 5);
+      return { ok: true };
+    } });
+    installRecoveryDialogDom(page);
+    input.onValueSet = text => { writes.push(text); setTimeout(change, 5); };
+    const result = await worker.sendTransfer("chatgpt", 41, false, Date.now() + 30000, sourceTab);
+    if (scenario !== "legacy reply") assert.equal(firstReply.code, "conversation_changed", scenario);
+    const canRecover = scenario === "before editor";
+    assert.equal(result.ok, canRecover, scenario);
+    if (!canRecover) assert.equal(result.code, "paste_unconfirmed", scenario);
+    assert.equal(worker.operations.created.length, canRecover ? 1 : 0, scenario);
+    assert.equal(routes.length, canRecover ? 2 : 1, scenario);
+    assert.equal(writes.length, scenario === "legacy reply" ? 0 : 1, scenario);
+    assert.equal(send.clicks, 0, scenario);
+    page.teardownContextGeneratorInstance();
+  }
+});
+
 clockTest("DeepSeek must not re-offer destination Copy after Dismiss or a Send hidden by reload", async () => {
   const sourceTab = { id: 9, windowId: 1, url: "https://chatgpt.com/c/synthetic" };
   for (const action of ["dismiss", "send", "send during replacement startup"]) {
