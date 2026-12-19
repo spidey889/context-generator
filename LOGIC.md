@@ -271,6 +271,8 @@ These timers are nested. A pending paste belongs to the source chat selected in 
 
 ### Composer and controls
 
+The source card announces a transfer starting, a real online summary request, and a paste attempt to screen readers. Cosmetic captions and countdown ticks do not announce new work. Short local carries skip the online-summary announcement.
+
 A visible inline image in the selected rich composer counts as an unsent draft even if there are no words. Check again after focus and before retrying an insertion; use the existing Copy Summary recovery. Hidden placeholders and control icons are not draft content.
 
 A native insertion that emits a trusted input event in its composer and passes readback does not get a second synthetic `beforeinput` with the full carry. Some editors apply that event as a new insertion. Claude also skips that second edit request when native `insertText` emits no trusted input but the visible rich composer already contains the exact carry. Keep the existing `input` and `change` notifications. Textarea setters, direct DOM writes and native writes without either kind of evidence keep their existing notifications.

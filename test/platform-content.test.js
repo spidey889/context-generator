@@ -1724,6 +1724,51 @@ test("local capture and carry preparation leave presentation stages for the sequ
   assert.ok(!trace.marks.some(mark => mark.label === "local handoff done"));
 });
 
+clockTest("handoff announcements follow real requests, not an elapsed estimate or local presentation", async t => {
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  for (const online of [true, false]) {
+    const pendingSummary = Promise.withResolvers(), pendingPaste = Promise.withResolvers();
+    const messages = [], spoken = [];
+    const hooks = loadPlatformContent([], "claude.ai", { initialScript, visibilityState: "hidden",
+      runtimeSendMessage: async message => {
+        messages.push(message.type);
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return pendingSummary.promise;
+        if (message.type === "TRANSFER_TO_DESTINATION") return pendingPaste.promise;
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false", "aria-busy": "true" } });
+    overlay.classList = { remove() {} }; overlay.style.display = "block";
+    hooks.registerElementId("context-generator-overlay", overlay); hooks.document.querySelector = () => null;
+    const announcer = new FakeElement();
+    Object.defineProperty(announcer, "textContent", { get: () => spoken.at(-1) || "", set: text => spoken.push(text) });
+    hooks.registerElementId("context-generator-handoff-announcer", announcer);
+    const text = "Claude conversation:\n\nUser: Synthetic test.".repeat(online ? 400 : 1);
+    const transfer = hooks.beginTransferAttempt("grok", "destination tile");
+    hooks.markCaptureDone(transfer, text);
+    const flow = hooks.runContextFlow("grok", Promise.resolve({ tabId: 42 }), text, transfer);
+    await new Promise(setImmediate);
+    if (online) {
+      assert.deepEqual(spoken, ["Preparing your summary."]);
+      t.mock.timers.tick(6000);
+      assert.deepEqual(spoken, ["Preparing your summary."], "cosmetic ticks never announce new work");
+      pendingSummary.resolve({ ok: true, summary: "Synthetic result." });
+    }
+    for (let i = 0; i < 100 && !messages.includes("TRANSFER_TO_DESTINATION"); i++) {
+      t.mock.timers.tick(10); await new Promise(setImmediate);
+    }
+    const expected = [...(online ? ["Preparing your summary."] : []), "Pasting into Grok."];
+    assert.deepEqual(spoken, expected, "short local carries never claim to call an online summarizer");
+    assert.equal(messages.filter(m => m === "SUMMARIZE_WITH_BACKEND").length, online ? 1 : 0);
+    assert.equal(messages.filter(m => m === "TRANSFER_TO_DESTINATION").length, 1);
+    pendingPaste.resolve({ ok: true, userSent: true, timing: { tabId: 42 } }); await flow;
+    assert.deepEqual(spoken.filter(Boolean), expected);
+    hooks.teardownContextGeneratorInstance();
+  }
+});
+
 clockTest("AI summary labels advance once from Thinking to a neutral pending label", (t) => {
   const { hooks, stage } = createHandoffCompletionFixture();
   const label = hooks.document.getElementById("context-generator-text-label");
