@@ -218,11 +218,23 @@ async function run() {
             && composer.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
             && b.width > 0 && copy.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2));
         })()`);
+        const offerIsActionable = () => source.evaluate(`(() => {
+          const panel = document.getElementById("context-generator-fallback-modal").getBoundingClientRect();
+          const preview = document.getElementById("context-generator-fallback-text").parentElement.getBoundingClientRect();
+          const action = document.getElementById("context-generator-fallback-copy"), a = action.getBoundingClientRect();
+          const close = document.getElementById("context-generator-fallback-dismiss"), c = close.getBoundingClientRect();
+          return a.top >= panel.top && a.bottom <= panel.bottom + 1 && preview.bottom <= a.top + 1
+            && action.contains(document.elementFromPoint(a.x + a.width / 2, a.y + a.height / 2))
+            && close.contains(document.elementFromPoint(c.x + c.width / 2, c.y + c.height / 2));
+        })()`);
         try {
           for (const [width, height] of [[1024, 720], [375, 667], [1440, 900]]) {
             await source.call("Emulation.setDeviceMetricsOverride", {width, height, deviceScaleFactor: 1, mobile: false});
             await waitFor(sourceRemainsUsable, `handoff card, source composer and Copy stay clear of the offer at ${width} × ${height}`, 3000);
+            await waitFor(offerIsActionable, "source Copy and Close are clickable before scrolling", 3000);
           }
+          await source.call("Emulation.setDeviceMetricsOverride", {width: 500, height: 340, deviceScaleFactor: 1, mobile: false});
+          await waitFor(offerIsActionable, "short source panel keeps the full Copy action outside the scrolling preview", 3000);
         } finally { await source.call("Emulation.clearDeviceMetricsOverride"); }
         await source.evaluate("document.getElementById('context-generator-fallback-copy').click()");
         await waitFor(() => source.evaluate("!document.getElementById('context-generator-fallback-modal')"), "manual copy closes while cancellation propagates");

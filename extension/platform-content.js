@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-passive-source-copy-panel-v294";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-passive-source-copy-panel-v295";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -11800,10 +11800,19 @@
       header.appendChild(dismissBtn);
 
       content.appendChild(accent);
-      content.appendChild(header);
-      if (draftPresent) content.appendChild(desc);
-      if (previewLabel) content.appendChild(previewLabel);
-      content.appendChild(textarea);
+      // In a short corner the preview can scroll, but its primary Copy action
+      // must stay visible without covering the preview or taking page focus.
+      const previewArea = pendingSourceCopy ? document.createElement("div") : content;
+      if (pendingSourceCopy) {
+        previewArea.style.cssText = "position:relative;min-height:0;display:flex;flex-direction:column;gap:8px;overflow:auto";
+        textarea.style.flexShrink = "0";
+        buttonContainer.style.flex = "0 0 auto";
+        content.appendChild(previewArea);
+      }
+      previewArea.appendChild(header);
+      if (draftPresent) previewArea.appendChild(desc);
+      if (previewLabel) previewArea.appendChild(previewLabel);
+      previewArea.appendChild(textarea);
       content.appendChild(buttonContainer);
       buttonContainer.appendChild(copyBtn);
       modal.appendChild(content);
@@ -11822,7 +11831,9 @@
         const place = () => {
           const gap = 12, vw = window.innerWidth, vh = window.innerHeight;
           const width = Math.min(340, vw - 2 * gap), max = Math.max(1, vh / 2 - gap);
-          const needed = Math.min(max, content.scrollHeight + 2);
+          // Count preview content even when the previous placement clipped it.
+          const clipped = Math.max(0, previewArea.scrollHeight - previewArea.clientHeight);
+          const needed = Math.min(max, content.scrollHeight + clipped + 2);
           const rects = nodes => nodes.filter(node => node && node !== document.body && node !== document.documentElement
               && node.isConnected !== false && !modal.contains(node))
             .map(node => node.getBoundingClientRect()).filter(r => r.width && r.height);
