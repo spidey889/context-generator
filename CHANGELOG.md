@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Preserve visible line breaks when reading a source chat from the page.** A short handoff could join list items or two lines of code before a summary was ever requested.
+  Reading a detached copy lost browser layout and could also include labels hidden on the page.
+  Read the visible source turn directly if it has no extension UI or welcome block to exclude.
+  Keep the filtered path for turns that require exclusions; native history and destination paste checks are unchanged.
+  Chromium fixtures cover lists, paragraphs, explicit line breaks, preformatted code, hidden labels and inline text.
+
 - **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
 
 
