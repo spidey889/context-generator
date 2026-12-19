@@ -7042,6 +7042,43 @@ clockTest(`${destination} retention diagnosis distinguishes ${scenario} without 
   hooks.teardownContextGeneratorInstance();
 });
 
+clockTest("failed source replies during retention keep one valid private checkpoint and the copy fallback", async () => {
+  const carry = "Private synthetic carry for delayed recovery.";
+  for (const [label, reply] of [["missing", undefined], ["invalid", {}], ["transport", new Error("Private transport detail")]]) {
+    const editor = new FakeElement({ tag: "textarea" });
+    const send = new FakeElement({ tag: "button", attrs: { "aria-label": "Send" } });
+    const reports = [], writes = [];
+    let checks = 0;
+    const hooks = loadPlatformContent([editor, send], "claude.ai", { visibilityState: "hidden", runtimeSendMessage: async message => {
+      if (message.type === "CHECK_TRANSFER_ACTIVE" && ++checks > 1) {
+        if (reply instanceof Error) throw reply;
+        return reply;
+      }
+      if (message.type === "RECORD_RECOVERY_CHECKPOINT" && message.surface === "retention") reports.push(message);
+      return { ok: true };
+    } });
+    const modal = new FakeElement(), copy = new FakeElement({ tag: "textarea" });
+    hooks.registerElementId("context-generator-fallback-modal", modal);
+    hooks.registerElementId("context-generator-fallback-text", copy);
+    editor.onValueSet = value => writes.push(value);
+    await hooks.pasteIntoPlatform(carry, "claude", "8584ba8c-c3de-40ec-8551-c15272241ed4", Date.now() + 60_000, 9);
+    editor._value = ""; // The site clears the initially verified draft before reveal.
+    hooks.setVisibility("visible");
+    await hooks.delay(1500);
+    assert.equal(checks, 2, label);
+    assert.deepEqual(writes, [carry], label);
+    assert.equal(send.clicks, 0, label);
+    assert.equal(copy.value, carry, label);
+    assert.equal(reports.length, 1, label);
+    const { checkpoint: event, surface, reason, cause } = reports[0];
+    const observation = { event, surface, side: "destination", at_ms: 1500, reason, cause };
+    assert.deepEqual(require("../extension/transfer-diagnostics").validateRecoveryEvent(observation), observation, label);
+    assert.deepEqual([event, reason, cause], ["retention_unknown", "unknown_error", "unknown"], label);
+    assert.doesNotMatch(JSON.stringify(reports), /Private/i, label);
+    hooks.teardownContextGeneratorInstance();
+  }
+});
+
 clockTest("delayed paste recovery bounds a permanent editor gap and retains the complete carry", async () => {
   const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
   const hooks = loadPlatformContent([editor], "gemini.google.com", { visibilityState: "hidden" });

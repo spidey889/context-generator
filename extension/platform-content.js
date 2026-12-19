@@ -4295,6 +4295,9 @@
       }
     } catch (error) {
       reason = globalThis.CapTransferDiagnostics?.errorCode(error, "unknown_error") || "unknown_error";
+      // Reply failures are useful transfer codes, but not retention reasons.
+      // A lost or malformed reply does not prove a timeout or a failed write.
+      if (["message_reply_missing", "message_reply_invalid", "message_transport_failed"].includes(reason)) reason = "unknown_error";
       if (["transfer_timeout", "conversation_changed", "user_cancelled"].includes(reason)) {
         needsCopy = false;
         pending.guard?.reportRetention("retention_unknown", reason, "unknown");
