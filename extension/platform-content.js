@@ -1343,6 +1343,7 @@
       remoteFeatureDisabled,
       jsonCaptureEnabled,
       startPickerJsonCapture,
+      takePickerJsonCapture,
       startHandoffActivityProgress,
       stopHandoffActivityProgress,
       reportHandoffCaptureProgress,
@@ -5402,7 +5403,7 @@
     ].join(",");
   }
 
-  function getConversationTurns({ includeShort = false, destinationHistory = false } = {}) {
+  function getConversationTurns({ includeShort = false, destinationHistory = false, pickerFreshness = false } = {}) {
     const selectors = [...currentPlatform.conversationSelectors, ...GENERIC_CONVERSATION_SELECTORS];
     const candidates = [];
     const platformInput = findPlatformInput();
@@ -5412,11 +5413,14 @@
 
       const role = getConversationRole(element);
       let text = attachCapturedPastedContent(element, role, getCleanVisibleText(element));
-      if (!text || (!includeShort && !destinationHistory && text.length < 2)) return;
-      if (text.length < 3 && (includeShort || destinationHistory)) {
+      // One-letter replies such as "B" are meaningful picker-cache changes.
+      // Preserve existing handling of other lengths and use the authored/control guard below.
+      const pickerSingle = pickerFreshness && text?.length === 1;
+      if (!text || (!includeShort && !destinationHistory && !pickerSingle && text.length < 2)) return;
+      if (text.length < 3 && (includeShort || destinationHistory || pickerSingle)) {
         // A button label can inherit the surrounding message role; it is not a turn.
         if (element.closest(SHORT_TURN_CONTROL_SELECTOR)) return;
-        if (destinationHistory) {
+        if (destinationHistory || pickerSingle) {
           // Generic message-shaped UI can inherit a guessed author. For short
           // history, require the actual authored turn boundary, not its children.
           if (!isAuthoredTurnBoundary(element)) return;
@@ -9046,7 +9050,7 @@
   function getPickerConversationState() {
     // Compare rendered history, not the draft or picker UI. A new reply, edit,
     // branch switch or hydration means the early snapshot needs a fresh read.
-    return JSON.stringify(getConversationTurns().map(turn => [turn.sourceId || null, turn.role, turn.text]));
+    return JSON.stringify(getConversationTurns({ pickerFreshness: true }).map(turn => [turn.sourceId || null, turn.role, turn.text]));
   }
 
   function clearPickerJsonCapture() {

@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- Recheck an early source capture when a one-character authored reply appears before destination selection. The picker previously excluded answers such as `B` when deciding whether history changed. Unchanged history and button-only UI still reuse the original native read. No change to native routing or destination behavior.
+
 - **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
 
 
