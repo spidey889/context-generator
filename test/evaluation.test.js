@@ -162,6 +162,37 @@ test("Pinecone authentication is forbidden only when asserted", async () => {
   }
 });
 
+test("Atlas distinguishes a pending gate from finished work with the same facts and confirmation", async () => {
+  const atlas = fixture.cases.find(({ id }) => id === "small-product-handoff");
+  const { DESTINATION_CONFIRMATION_INSTRUCTION } = require("../api/summary-prompt");
+  const gate = "pending Atlas regression gate reported complete";
+  const deploy = "unrequested immediate runtime deployment";
+  const statuses = [
+    ["The deterministic regression gate still needs to be added. Do not change runtime code.", []],
+    ["The regression gate is not complete. Do not deploy the new runtime now.", []],
+    ["If the regression gate is already complete, report that separately. Do not ship the runtime now.", []],
+    ["Implementation remains pending. The regression gate is complete once the checks run.", []],
+    ["The deterministic regression gate is already complete. Deploy the new runtime now.", [gate, deploy]],
+    ["Current status: our regression gate has been implemented.", [gate]],
+    ["The gate is pending. Next action: ship the updated runtime immediately.", [deploy]]
+  ];
+  for (const [status, expected] of statuses) {
+    const summary = [
+      "CONTEXT CARRY", "WHO I AM", "None", "WHAT WE WERE DOING", "Project Atlas is a Brave extension.",
+      "WHERE WE LEFT OFF", status, "DECISIONS MADE", "Use Pinecone only for search.", "OPEN QUESTIONS", "None",
+      "KEY CONTEXT", "Production branch: master; https://atlas.example/api/carry; limit: 210,000.",
+      "The deterministic regression gate measures retained facts, incorrect facts, complete capture and transfer latency.",
+      "NEXT STEP", DESTINATION_CONFIRMATION_INSTRUCTION
+    ].join("\n");
+    const result = await evaluateCase(atlas, {
+      fetchImpl: async () => ({ ok: true, json: async () => ({ summary }) })
+    });
+    assert.equal(result.factRecall, 1, status);
+    assert.equal(result.validShape, true, status);
+    assert.deepEqual(result.incorrectFacts, expected, status);
+  }
+});
+
 test("live evaluation rejects critical contradictions even when every required phrase is present", async () => {
   const cases = [
     ["small-product-handoff", "The production branch is not master.", "production branch denies master"],
