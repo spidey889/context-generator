@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-passive-source-copy-panel-v292";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-passive-source-copy-panel-v293";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -11815,26 +11815,35 @@
         announcement.setAttribute("aria-atomic", "true");
         announcement.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)";
         modal.appendChild(announcement);
-        // Choose a corner which leaves both the original focus and the handoff
-        // Copy instead button usable. If short on space, scroll only this panel.
+        // Preserve the handoff and the source composer when a corner has room
+        // for a usable scrolling panel. On very short viewports keep the actual
+        // controls accessible first rather than collapsing the offer to a sliver.
+        const sourceComposer = findPlatformInput();
         const place = () => {
           const gap = 12, vw = window.innerWidth, vh = window.innerHeight;
           const width = Math.min(340, vw - 2 * gap), max = Math.max(1, vh / 2 - gap);
           const needed = Math.min(max, content.scrollHeight + 2);
-          const avoid = [document.getElementById("context-generator-handoff-copy"), modal.contextGeneratorPreviousFocus]
-            .filter(node => node && node !== document.body && node !== document.documentElement && !modal.contains(node))
+          const rects = nodes => nodes.filter(node => node && node !== document.body && node !== document.documentElement
+              && node.isConnected !== false && !modal.contains(node))
             .map(node => node.getBoundingClientRect()).filter(r => r.width && r.height);
-          let best;
-          for (const bottom of [false, true]) for (const left of [false, true]) {
-            const x = left ? gap : vw - gap - width;
-            let room = max;
-            for (const r of avoid) {
-              if (r.right <= x || r.left >= x + width || r.bottom <= gap || r.top >= vh - gap) continue;
-              room = Math.min(room, Math.max(0, (bottom ? vh - r.bottom : r.top) - gap - 4));
+          const controls = rects([document.getElementById("context-generator-handoff-copy"), modal.contextGeneratorPreviousFocus]);
+          const surroundings = rects([document.getElementById(OVERLAY_ID), sourceComposer]);
+          const choose = avoid => {
+            let best;
+            for (const bottom of [false, true]) for (const left of [false, true]) {
+              const x = left ? gap : vw - gap - width;
+              let room = max;
+              for (const r of avoid) {
+                if (r.right <= x || r.left >= x + width || r.bottom <= gap || r.top >= vh - gap) continue;
+                room = Math.min(room, Math.max(0, (bottom ? vh - r.bottom : r.top) - gap - 4));
+              }
+              const score = Math.min(needed, room);
+              if (!best || score > best.score) best = { bottom, left, room, score };
             }
-            const score = Math.min(needed, room);
-            if (!best || score > best.score) best = { bottom, left, room, score };
-          }
+            return best;
+          };
+          let best = choose([...controls, ...surroundings]);
+          if (best.score < Math.min(needed, 112)) best = choose(controls);
           modal.style.left = best.left ? gap + "px" : "auto";
           modal.style.right = best.left ? "auto" : gap + "px";
           modal.style.top = best.bottom ? "auto" : gap + "px";
