@@ -5074,6 +5074,13 @@
     // turn. LCS supplies ordered anchors across the whole accumulated sequence.
     const collectedLength = collectedTurns.length;
     const renderedLength = renderedTurns.length;
+    if (collectedLength * renderedLength >= 4096) {
+      // If every turn has a stable ID and the shared IDs already have the same
+      // order, every shared turn belongs to the unique longest alignment.
+      // Ambiguous orders, IDs or unsupported sites keep the existing matcher.
+      const identified = getOrderedIdentifiedMatches(collectedTurns, renderedTurns);
+      if (identified) return identified;
+    }
     const lengths = Array.from(
       { length: collectedLength + 1 },
       () => new Uint32Array(renderedLength + 1)
@@ -5120,6 +5127,33 @@
     }
 
     return matches.reverse();
+  }
+
+  function getOrderedIdentifiedMatches(collectedTurns, renderedTurns) {
+    const byRole = new Map();
+    for (let index = 0; index < collectedTurns.length; index++) {
+      const turn = collectedTurns[index];
+      const id = cleanText(turn?.sourceId || "");
+      if (!id) return null;
+      const role = turn?.role || "Message";
+      let indices = byRole.get(role);
+      if (!indices) { indices = new Map(); byRole.set(role, indices); }
+      if (indices.has(id)) return null;
+      indices.set(id, index);
+    }
+    const matches = [];
+    let lastIndex = -1;
+    for (let index = 0; index < renderedTurns.length; index++) {
+      const turn = renderedTurns[index];
+      const id = cleanText(turn?.sourceId || "");
+      if (!id) return null;
+      const collectedIndex = byRole.get(turn?.role || "Message")?.get(id);
+      if (collectedIndex === undefined) continue;
+      if (collectedIndex <= lastIndex) return null;
+      matches.push({ collectedIndex, renderedIndex: index });
+      lastIndex = collectedIndex;
+    }
+    return matches;
   }
 
   function getNovelConversationTurns(collectedTurns, renderedTurns) {
