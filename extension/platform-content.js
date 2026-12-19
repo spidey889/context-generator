@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-claude-silent-native-readback-v290";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-passive-source-copy-panel-v291";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -11408,7 +11408,7 @@
     // older notice must not reopen its text over this dialog after rejection.
     const copyNotice = document.getElementById("context-generator-error-overlay");
     if (destinationCopy && copyNotice?.contextGeneratorCopyNoticeOwner) hideErrorOverlay(copyNotice, { immediate: true });
-    const variant = draftPresent ? "draft" : "default";
+    const variant = pendingSourceCopy ? "pending-source" : draftPresent ? "draft" : "default";
     const copyLabel = draftPresent ? "Copy conversation" : "Copy Context";
     const copyBackground = draftPresent ? "#e2daef" : "linear-gradient(180deg,#f5f5f5,#d8d8d8)";
     const copyColor = draftPresent ? "#24202d" : "#111114";
@@ -11425,8 +11425,8 @@
       modal.id = "context-generator-fallback-modal";
       modal.dataset.contextGeneratorOwned = "true";
       modal.dataset.variant = variant;
-      modal.setAttribute("role", "dialog");
-      modal.setAttribute("aria-modal", "true");
+      modal.setAttribute("role", pendingSourceCopy ? "region" : "dialog");
+      if (!pendingSourceCopy) modal.setAttribute("aria-modal", "true");
       modal.setAttribute("aria-labelledby", "context-generator-fallback-title");
       modal.setAttribute("aria-describedby", "context-generator-fallback-desc");
       modal.tabIndex = -1;
@@ -11444,6 +11444,12 @@
         draftPresent ? "backdrop-filter:blur(5px)" : "backdrop-filter:blur(12px)",
         "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif"
       ].join(";");
+
+      if (pendingSourceCopy) {
+        // The timer must not put a backdrop over the user's current focus.
+        // The panel itself stays in normal keyboard order and owns only its area.
+        modal.style.cssText = "position:fixed;z-index:2147483647;top:12px;right:12px;width:min(340px,calc(100% - 24px));display:flex;box-sizing:border-box;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif";
+      }
 
       const content = document.createElement("div");
       content.style.cssText = [
@@ -11469,6 +11475,12 @@
         "background:radial-gradient(circle at 50% -18%,rgba(255,255,255,0.12),transparent 36%),linear-gradient(180deg,rgba(255,255,255,0.045),transparent 48%)"
       ].join(";");
       if (draftPresent) accent.style.display = "none";
+      if (pendingSourceCopy) {
+        content.style.padding = "14px";
+        content.style.gap = "8px";
+        content.style.maxHeight = "calc(50dvh - 12px)";
+        content.style.overflowY = "auto";
+      }
 
       const header = document.createElement("div");
       header.style.cssText = `position:relative;z-index:1;display:flex;align-items:${draftPresent ? "center" : "flex-start"};justify-content:space-between;gap:16px`;
@@ -11553,6 +11565,11 @@
         draftPresent ? "line-height:1.65" : "line-height:1.5",
         "outline:none"
       ].join(";");
+
+      if (pendingSourceCopy) {
+        textarea.style.height = "64px";
+        textarea.style.minHeight = "40px";
+      }
 
       const buttonContainer = document.createElement("div");
       buttonContainer.style.cssText = "position:relative;z-index:1;display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap";
@@ -11722,16 +11739,21 @@
         clearTimeout(modal.contextGeneratorCopyCloseTimer);
         removeOwnedEventListener(document, "keydown", modal.contextGeneratorKeydownHandler);
         const previousFocus = modal.contextGeneratorPreviousFocus;
+        const shouldRestore = restoreFocus && (!pendingSourceCopy || modal.contains(document.activeElement));
         if (modal.contextGeneratorPasteRecovery) {
           modal.contextGeneratorPasteRecovery.dispose();
           modal.contextGeneratorCopyOwner = null;
           modal.contextGeneratorCopyText = modal.contextGeneratorPreviewText = textarea.value = "";
         }
         modal.remove();
-        if (restoreFocus) setTimeout(() => previousFocus?.focus?.({ preventScroll: true }), 0);
+        if (shouldRestore) setTimeout(() => previousFocus?.focus?.({ preventScroll: true }), 0);
       };
 
+      if (pendingSourceCopy) addOwnedEventListener(modal, "focusin", event => {
+        if (event.relatedTarget && !modal.contains(event.relatedTarget)) modal.contextGeneratorPreviousFocus = event.relatedTarget;
+      });
       modal.contextGeneratorKeydownHandler = (event) => {
+        if (pendingSourceCopy) return; // Never trap Tab or handle keys from the page.
         if (event.key === "Escape") {
           event.preventDefault();
           closeModal();

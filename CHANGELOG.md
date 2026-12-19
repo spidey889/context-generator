@@ -34,6 +34,9 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 ## 2026-12-18
 
 - **Offer a source copy during a slow paste (#234).** After 10 seconds in paste handoff, the original chat offers the ready summary without stopping delivery or moving focus.
+  The timed offer is a small nonmodal panel. Previously a full-page backdrop could hide the very source control that still had keyboard focus.
+  The panel takes only its own space and does not trap Tab; full failure dialogs keep their original modal behavior.
+  Source-flow tests check its accessibility role, keyboard handling and that the composer remains reachable by pointer.
   Closing leaves paste running. Clicking the box’s Copy button takes over that pending attempt without closing the destination or erasing a draft that already landed. Clipboard failure retains the full summary for another copy, not another automatic paste. Fast transfers keep their normal backup.
 
 - **Don’t open a destination for the previous source chat (#228).** Switching chats while the worker looked up the source tab could open an unwanted tab.

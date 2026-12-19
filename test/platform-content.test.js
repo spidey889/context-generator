@@ -6055,6 +6055,10 @@ test("slow paste offers one passive source copy for the original ready handoff o
       assert.equal(byId("text").value, carry);
       assert.match(byId("desc").textContent, /check Grok before pasting/i);
       assert.equal(trace.completed, false, "paste is still running");
+      assert.equal(modal.getAttribute("role"), "region");
+      assert.equal(modal.getAttribute("aria-modal"), null);
+      const noTrap = { key: "Tab", preventDefault: () => assert.fail("a passive offer must not trap Tab") };
+      modal.contextGeneratorKeydownHandler(noTrap);
       modal.focus = () => assert.fail("passive offer must not move focus");
       t.mock.timers.tick(1);
       assert.equal(messages.length, before, "offer does not call worker, switch tabs, or change the attempt");

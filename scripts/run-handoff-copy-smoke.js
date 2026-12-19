@@ -205,6 +205,15 @@ async function run() {
         assert.equal(await source.evaluate("document.getElementById('context-generator-fallback-text').value"), expected);
         assert.match(await source.evaluate("document.getElementById('context-generator-fallback-modal').textContent"), /check.*destination/i);
       } else if (scenario.startsWith("slow-paste")) {
+        const interactive = await source.evaluate(`(() => {
+          const offer = document.getElementById("context-generator-fallback-modal");
+          const composer = document.getElementById("prompt-textarea"), rect = composer.getBoundingClientRect();
+          const hit = document.elementFromPoint(rect.left + 2, rect.top + 2);
+          return {role: offer.getAttribute("role"), modal: offer.hasAttribute("aria-modal"),
+            inputHittable: hit === composer || composer.contains(hit)};
+        })()`);
+        assert.deepEqual(interactive, {role: "region", modal: false, inputHittable: true},
+          "The passive offer must leave the source composer visible and usable.");
         await source.evaluate("document.getElementById('context-generator-fallback-copy').click()");
         await waitFor(() => source.evaluate("!document.getElementById('context-generator-fallback-modal')"), "manual copy closes while cancellation propagates");
         assert.deepEqual(await source.evaluate("window.__handoffCopied", context), [expected]);
