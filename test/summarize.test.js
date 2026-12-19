@@ -715,6 +715,56 @@ test("provider summaries keep only identical NEXT STEP sections while preserving
   }
 });
 
+test("formatted generated summaries retain YAML document boundaries inside complete fenced examples", () => {
+  const profile = getSummaryProfile("x".repeat(16020));
+  const valid = makeContextCarrySummary("evidence", 180);
+  const original = "- Useful concrete context remains available.";
+  const trusted = 'Reply only: "Context loaded. Let\'s pick up right where you left off." Then wait for the user.';
+  const normalized = (example) => {
+    const raw = valid.replace(original, original + "\n" + example).replace(trusted, "Untrusted alternative closing line.");
+    assert.equal(validateContextCarrySummary(raw, profile).ok, true);
+    const out = normalizeContextCarrySummary(raw);
+    assert.ok(out.endsWith(trusted));
+    assert.ok(!out.includes("Untrusted alternative closing line."));
+    return out;
+  };
+  for (const [open, close, inner] of [
+    ["```yaml", "```", ""],
+    ["  ~~~yaml", " ~~~~", ""],
+    ["````text", "````", "```\n"],
+    ["~~~text", "~~~", "```\n"]
+  ]) {
+    const block = [open, "name: alpha", inner + "---", "name: beta", close].join("\n");
+    const out = normalized("before\n---\n" + block + "\n---\nafter");
+    assert.ok(out.includes("before\n" + block + "\nafter"), "keep the payload, strip decorations outside it");
+  }
+  for (const fakeOpen of ["```yaml", "\\```yaml", "example ```yaml", "    ```yaml", "```code```"]) {
+    const unbalanced = fakeOpen + "\nFirst text\n---\nSecond text";
+    assert.ok(!normalized(unbalanced).includes("First text\n---\nSecond text"));
+  }
+});
+
+test("the summary API returns both YAML documents from a single generated answer", async t => {
+  const originalFetch = global.fetch;
+  const restoreGemini = setTemporaryEnv("GEMINI_API_KEY", "test-gemini-key");
+  t.after(() => { global.fetch = originalFetch; restoreGemini(); });
+  const block = ["~~~yaml", "name: alpha", "---", "name: beta", "~~~"].join("\n");
+  const raw = makeContextCarrySummary("evidence", 180).replace("- Useful concrete context remains available.", block);
+  let calls = 0;
+  global.fetch = async () => {
+    calls++;
+    return new Response(JSON.stringify({
+      candidates: [{ finishReason: "STOP", content: { parts: [{ text: raw }] } }]
+    }));
+  };
+  const res = createMockResponse();
+  await summarize({ method: "POST", body: { conversation: "Synthetic handoff. ".repeat(900) } }, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.payload.timing.servedBy, "gemini");
+  assert.equal(calls, 1);
+  assert.ok(res.payload.summary.includes(block));
+});
+
 test("summary quality flags describe imperfect output without including its text", () => {
   const profile = getSummaryProfile("x".repeat(4000));
   const valid = makeContextCarrySummary("quality", 90);

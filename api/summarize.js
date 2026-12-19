@@ -1637,7 +1637,7 @@ function stripContextCarryFooter(text) {
 }
 
 function normalizeContextCarrySections(text) {
-  const parsed = parseContextCarrySections(text);
+  const parsed = parseContextCarrySections(text, { preserveFencedSeparators: true });
   if (!hasEveryRequiredSectionOnceInOrder(parsed)) return "";
 
   return CONTEXT_CARRY_SECTIONS
@@ -1651,7 +1651,30 @@ function normalizeContextCarrySections(text) {
     .trim();
 }
 
-function parseContextCarrySections(text) {
+// Only dash-only lines change treatment. The validator, provider's section
+// headings, unsupported directives and trusted final instruction are untouched.
+function getFencedSeparatorLines(lines) {
+  const literal = new Set();
+  let open = null, pending = [];
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (!open) {
+      // Inline backtick code, escaped fences and indented examples are not
+      // opening Markdown fences. Tilde fences can contain backticks in their info.
+      if (fence && !(fence[1][0] === "`" && fence[2].includes("`"))) open = fence[1];
+    } else if (fence && fence[1][0] === open[0] && fence[1].length >= open.length && !fence[2].trim()) {
+      for (const i of pending) literal.add(i);
+      open = null;
+      pending = [];
+    } else if (isContextCarryFooterSeparator(line)) {
+      pending.push(index);
+    }
+  }
+  return literal; // An unclosed fence cannot reclassify subsequent separators.
+}
+
+function parseContextCarrySections(text, { preserveFencedSeparators = false } = {}) {
   const sections = new Map();
   const introLines = [];
   const order = [];
@@ -1667,8 +1690,11 @@ function parseContextCarrySections(text) {
     currentLines = [];
   };
 
-  text.split(/\r?\n/).forEach((line) => {
-    if (isContextCarryFooterLine(line) || isUnsupportedInstructionLine(line) || isContextCarryFooterSeparator(line)) return;
+  const lines = text.split(/\r?\n/);
+  const literal = preserveFencedSeparators && text.includes("---") ? getFencedSeparatorLines(lines) : null;
+  lines.forEach((line, index) => {
+    if (isContextCarryFooterLine(line) || isUnsupportedInstructionLine(line)
+        || (isContextCarryFooterSeparator(line) && !literal?.has(index))) return;
 
     const headingMatch = getContextCarrySectionMatch(line);
     if (headingMatch) {
