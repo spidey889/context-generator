@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-cancel-only-empty-owned-tab-v291";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-cancel-clean-landing-alias-v292";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -941,7 +941,10 @@
       if (typeof message.checkEmptyDestination === "string" && _sender?.id === extensionRuntime.id) {
         let emptyLanding = false;
         try {
-          if (instanceActive && document.readyState === "complete" && window.location.href === message.checkEmptyDestination) {
+          const opened = new URL(message.checkEmptyDestination), here = new URL(window.location.href);
+          if (instanceActive && document.readyState === "complete" && opened.origin === here.origin && opened.hash === here.hash
+              && DESTINATION_LANDING_PATHS[currentPlatform.id]?.includes(opened.pathname.replace(/\/+$/, "") || "/")
+              && getPasteLandingIdentity(opened, currentPlatform.id) === getPasteLandingIdentity(here, currentPlatform.id)) {
             const input = findReadyPlatformInput();
             emptyLanding = Boolean(input && !editorHasExistingDraft(input) && getDestinationConversationMessages().length === 0);
           }

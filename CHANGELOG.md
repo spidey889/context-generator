@@ -8,7 +8,7 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 - **Keep a repurposed destination open on Escape (#171).** Cancelling from the source could close a different chat and lose its unsent draft.
   The worker remembered which tab it created, but the tab ID survives when the user switches chats.
-  Cancellation now revokes delivery immediately. A tab that left the original landing URL is never eligible for removal, even after returning.
+  Cancellation now revokes delivery immediately. A tab that left the original empty-chat landing is never eligible for removal, even after returning. A provider’s normal empty-chat redirect (such as Claude’s `/` to `/new`) still allows closing a verified empty tab; changing origin, query, fragment or chat does not.
   For an eligible tab, the page must first confirm a ready, empty composer with no chat history; the worker then checks for a changed or pending URL.
   Missing confirmation leaves the tab open without restarting paste. Reused tabs remain untouched.
   Worker and composer regressions cover a changed chat, an unsent draft, lost replies and navigation during the check; the unchanged empty-tab control still closes.

@@ -212,7 +212,7 @@ chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
     // opened, even returning to that URL cannot give us permission to close it.
     for (const operation of transferOperations.values()) {
       const landing = operation.disposableDestinations.get(tabId);
-      if (landing && changeInfo.url !== landing) operation.disposableDestinations.delete(tabId);
+      if (landing && !sameDisposableLanding(landing, changeInfo.url)) operation.disposableDestinations.delete(tabId);
     }
   }
   if (changeInfo.status !== "loading") {
@@ -319,14 +319,24 @@ function cancelTransferOperation(operation, { closeDestinations = false, waitFor
   return closeDestinations ? Promise.all(closing) : undefined;
 }
 
+function sameDisposableLanding(opened, observed) {
+  try {
+    const from = new URL(opened), to = new URL(observed), destination = getPlatformFromUrl(opened);
+    // A provider can redirect between its known empty-chat aliases. Never transfer
+    // ownership across origins, queries, fragments or conversation IDs.
+    return Boolean(destination) && from.origin === to.origin && from.search === to.search && from.hash === to.hash
+      && isDestinationLandingUrl(opened, destination) && isDestinationLandingUrl(observed, destination);
+  } catch { return false; }
+}
+
 async function closeEmptyCancelledDestination(tabId, landing, operation, message) {
   try {
     const reply = await sendMessageBeforeDeadline(tabId, { ...message, checkEmptyDestination: landing },
       Date.now() + 1500, "destination cancellation");
     if (reply?.ok !== true || reply.emptyLanding !== true) return;
     const current = await chrome.tabs.get(tabId);
-    if (operation.disposableDestinations.get(tabId) !== landing || current.url !== landing
-        || (current.pendingUrl && current.pendingUrl !== landing)) return;
+    if (operation.disposableDestinations.get(tabId) !== landing || !sameDisposableLanding(landing, current.url)
+        || (current.pendingUrl && !sameDisposableLanding(landing, current.pendingUrl))) return;
     await chrome.tabs.remove(tabId);
   } catch { /* No reliable proof of an untouched destination: leave it open. */ }
 }

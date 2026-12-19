@@ -4255,6 +4255,28 @@ clockTest("destination cancellation proves only a clean ready landing is safe to
   }
 });
 
+clockTest("destination cancellation requires a clean canonical empty-chat landing after a redirect", () => {
+  for (const [path, search, draft, requested, expected] of [
+    ["/", "", "", "https://claude.ai/", true],
+    ["/new", "", "", "https://claude.ai/", true],
+    ["/new/", "", "", "https://claude.ai/", true],
+    ["/new", "", "My unsent draft", "https://claude.ai/", false],
+    ["/chat/saved", "", "", "https://claude.ai/", false],
+    ["/new", "?project=other", "", "https://claude.ai/", false],
+    ["/new", "", "", "https://chatgpt.com/", false],
+    ["/chat/saved", "", "", "https://claude.ai/chat/saved", false]
+  ]) {
+    const input = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+    input.value = draft;
+    const hooks = loadPlatformContent([input], "claude.ai", { pathname: path, search });
+    let result;
+    hooks.runtimeMessageListeners[0]({ type: "CANCEL_TRANSFER", transferId: "redirect", checkEmptyDestination: requested },
+      { id: "cap-context-test" }, reply => { result = reply; });
+    assert.equal(result.emptyLanding, expected, path + search + " from " + requested);
+    assert.equal(input.value, draft);
+  }
+});
+
 clockTest("waiting destination cues require page load but allow a composer that wakes after focus", () => {
   const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
   const hooks = loadPlatformContent([input]);

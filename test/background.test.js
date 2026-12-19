@@ -1124,6 +1124,31 @@ test("source Escape keeps a repurposed or unverified destination without replayi
   }
 });
 
+test("Escape closes only a clean canonical empty-chat redirect, not a different conversation", async () => {
+  const base = "https://claude.ai";
+  for (const [name, navigations, dirty, pending, shouldClose] of [
+    ["canonical redirect", [base + "/new"], false, null, true],
+    ["canonical path with trailing slash", [base + "/new/"], false, null, true],
+    ["canonical redirect with a draft", [base + "/new"], true, null, false],
+    ["query changed", [base + "/new?project=other"], false, null, false],
+    ["fragment changed", [base + "/new#other"], false, null, false],
+    ["saved chat and back", [base + "/chat/other", base + "/new"], false, null, false],
+    ["different host and back", ["https://chatgpt.com/", base + "/new"], false, null, false],
+    ["pending different chat", [base + "/new"], false, base + "/chat/other", false]
+  ]) {
+    const sourceTab = { id: 9, windowId: 1, index: 0 };
+    const h = loadBackgroundForTransferTest({ sourceTab, sendMessageImpl: (_id, message) =>
+      message.checkEmptyDestination ? { ok: true, emptyLanding: !dirty } : { ok: true } });
+    const prepared = await h.prepare("claude", sourceTab);
+    const tab = h.operations.created[0].tab;
+    for (const url of navigations) { tab.url = url; h.changeTabUrl(tab.id, url); }
+    if (pending) tab.pendingUrl = pending;
+    assert.equal((await h.cancel(sourceTab.id)).ok, true, name);
+    assert.deepEqual(h.operations.removed, shouldClose ? [prepared.tabId] : [], name);
+    assert.equal(h.operations.sent.some(({ message }) => message.type === "PASTE_CONTEXT"), false, name);
+  }
+});
+
 for (const from of ["source", "destination"]) test(`Escape from the ${from} closes its created destination and revokes delivery`, async () => {
   const sourceTab = { id: 9, windowId: 1, index: 0 };
   const harness = loadBackgroundForTransferTest({ sourceTab });
