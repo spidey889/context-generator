@@ -798,8 +798,8 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
       beforePageHide?.();
       windowListeners.get("pagehide")?.forEach(listener => listener({ isTrusted: true, persisted: false }));
     };
-    hooks.dispatchWindowEvent = (type) => {
-      windowListeners.get(type)?.forEach(listener => listener({ type }));
+    hooks.dispatchWindowEvent = (type, detail = {}) => {
+      windowListeners.get(type)?.forEach(listener => listener({ type, ...detail }));
     };
     hooks.registerElementId = (id, element) => elementsById.set(id, element);
     hooks.invalidateRuntime = () => { chrome.runtime.id = undefined; };
@@ -2849,6 +2849,47 @@ test("conversation transport preserves the complete middle beyond the old 160k c
   assert.ok(transported.length > 200000);
   assert.match(transported, /MIDDLE-DETAILS-THAT-MUST-SURVIVE/);
   assert.match(transported, /TAIL-DETAILS$/);
+});
+
+clockTest("page capture restores the original reading pane only while that reader and chat still own it", async () => {
+  for (const mode of ["normal", "scripted key", "trusted wheel", "changed chat", "resized pane", "wider pane", "replaced pane", "scrolled away", "cancelled", "superseded"]) {
+    const root = new FakeElement({ attrs: { role: "main", "data-overflow-y": "auto" } });
+    const message = new FakeElement({ text: "Keep the original task.", attrs: { "data-message-author-role": "user" } });
+    root.scrollHeight = 1900;
+    root.clientHeight = 500;
+    root.scrollTop = 430;
+    root.clientWidth = 700;
+    root.scrollLeft = 9;
+    root.children = [message];
+    message.parentElement = root;
+    const hooks = loadPlatformContent([root, message], "chatgpt.com", { pathname: "/c/reader" });
+    const trace = hooks.createTransferTrace("claude", "destination tile");
+    hooks.startTransferDeadline(trace);
+    try {
+      await hooks.prepareSourceForCapture();
+      assert.equal(root.scrollTop, 0, mode);
+      const transcript = await hooks.scrapeConversationTextWhenReady();
+      assert.match(transcript, /Keep the original task/);
+      assert.equal(root.scrollTop, 1400, mode);
+      if (mode === "scripted key") hooks.dispatchWindowEvent("keydown", { isTrusted: false });
+      if (mode === "trusted wheel") hooks.dispatchWindowEvent("wheel", { isTrusted: true });
+      if (mode === "changed chat") { hooks.navigate("/c/unrelated"); hooks.navigate("/c/reader"); }
+      if (mode === "resized pane") { root.clientHeight += 100; root.scrollTop -= 100; }
+      if (mode === "wider pane") root.clientWidth += 100;
+      if (mode === "replaced pane") root.isConnected = false;
+      if (mode === "scrolled away") root.scrollTop = 321;
+      if (mode === "cancelled") hooks.finishTransferTrace(trace, "user_cancelled");
+      if (mode === "superseded") hooks.startTransferDeadline(hooks.createTransferTrace("claude", "destination tile"));
+      const here = root.scrollTop;
+      if (mode === "changed chat") assert.throws(() => hooks.markCaptureDone(trace, transcript), { code: "conversation_changed" });
+      else hooks.markCaptureDone(trace, transcript);
+      assert.equal(root.scrollTop, ["normal", "scripted key"].includes(mode) ? 430 : here, mode);
+      assert.equal(root.scrollLeft, 9, "horizontal position is not owned");
+    } finally {
+      trace.sourceGuard?.dispose();
+      hooks.teardownContextGeneratorInstance();
+    }
+  }
 });
 
 clockTest("source capture prep waits until delayed older messages finish loading", async () => {

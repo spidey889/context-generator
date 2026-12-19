@@ -118,6 +118,8 @@ For a retry decision, inspect `shouldRetrySourceJson`. HTTP 408, 429, 500, 502, 
 3. Join overlapping windows in sequence. A fuller matching turn can replace partial text. Never downgrade to a shorter fragment. Matching ChatGPT IDs collapse duplicate renderings while distinct IDs preserve repeated messages. Other sites use exact role and text, which can collapse genuine repetitions.
 4. Claude and ChatGPT pasted cards can remount. Preserve their owning user turn and read virtualized panel rows in index order. Close the panel after extraction. Never use broad page text to fill a gap.
 
+After a successful page sweep, return the original source scroller to its starting vertical offset only when it is still the same, unchanged-size scroller in the same chat, it reached the bottom, and the user did not interact during capture. Never focus or activate the source. Native capture does not move the page.
+
 During eligible DOM recovery, a fresh native measurement runs alongside scrolling. It must not replace the transcript, delay successful DOM capture or continue after cancellation. Skip that extra read after exhausting the temporary JSON retry. A quiet virtual window alone cannot prove that every historical turn was mounted.
 
 ### Files and size limits
