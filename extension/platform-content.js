@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-dense-gemini-caret-v291";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-indexed-rendered-turns-v292";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -5503,26 +5503,28 @@
       return a.element.compareDocumentPosition(b.element) & Node.DOCUMENT_POSITION_PRECEDING ? 1 : -1;
     });
 
-    let turns = [];
+    // Selected turns form a non-overlapping frontier. Only a candidate's
+    // indexed relatives could replace or suppress it, not its earlier siblings.
+    const turns = new Set();
     messageCandidates.forEach((candidate) => {
-      const containingTurn = turns.find((turn) => containmentMap.contains(turn, candidate));
+      const containingTurn = containmentMap.selectedAncestor(candidate, turns);
       if (containingTurn) {
         if (!isConversationCandidatePreferred(candidate, containingTurn, containmentMap)) {
           return;
         }
-        turns = turns.filter((turn) => turn !== containingTurn);
+        turns.delete(containingTurn);
       }
 
-      const containedTurns = turns.filter((turn) => containmentMap.contains(candidate, turn));
+      const containedTurns = containmentMap.getDescendants(candidate).filter(turn => turns.has(turn));
       if (containedTurns.length && shouldKeepContainedConversationTurns(candidate, containedTurns, containmentMap)) {
         return;
       }
 
-      turns = turns.filter((turn) => !containmentMap.contains(candidate, turn));
-      turns.push(candidate);
+      for (const turn of containedTurns) turns.delete(turn);
+      turns.add(candidate);
     });
 
-    const selectedTurns = turns.map(({ element, role, text, sourceId }) => {
+    const selectedTurns = Array.from(turns, ({ element, role, text, sourceId }) => {
       const turn = { element, role, text };
       if (sourceId) turn.sourceId = sourceId;
       return turn;
@@ -5674,6 +5676,12 @@
     return {
       contains(parent, child) {
         return parent !== child && Boolean(ancestorsByCandidate.get(child)?.has(parent));
+      },
+      selectedAncestor(candidate, selected) {
+        for (const ancestor of ancestorsByCandidate.get(candidate)) {
+          if (selected.has(ancestor)) return ancestor;
+        }
+        return null;
       },
       getDescendants(candidate) {
         return descendantsByCandidate.get(candidate) || [];

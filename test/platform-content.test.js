@@ -2183,6 +2183,33 @@ test("Claude keeps a 38-turn chat at 38 turns when its DOM exposes 299 message c
   assert.match(transcript, /Rendered assistant fragment 261/);
 });
 
+test("long rendered chats keep exact ordered turns without comparing every earlier sibling", () => {
+  // Count structural candidate lookups, not noisy wall time, in the isolated JS realm.
+  const initialScript = compilePlatformContent(`{
+    const original = Set.prototype.has;
+    window.candidateLookups = 0;
+    Set.prototype.has = function(value) {
+      if (value?.element && typeof value.role === "string" && typeof value.text === "string") window.candidateLookups++;
+      return original.call(this, value);
+    };
+  }\n${PLATFORM_CONTENT_SOURCE}`);
+  const elements = [], expected = [];
+  for (let i = 0; i < 320; i++) {
+    const role = i % 2 ? "assistant" : "user";
+    const text = i % 11 ? "A repeated conversation turn." : `Exact numbered turn #${i}.`;
+    const wrapper = new FakeElement({ tag: "article", text,
+      attrs: { "data-testid": `conversation-turn-${i}` } });
+    const authored = new FakeElement({ text, attrs: { "data-message-author-role": role } });
+    wrapper.appendChild(authored);
+    elements.push(wrapper, authored);
+    expected.push([role === "user" ? "User" : "ChatGPT", text, `testid:conversation-turn-${i}`]);
+  }
+  const h = loadPlatformContent(elements, "chatgpt.com", { initialScript });
+  assert.deepEqual(Array.from(h.getConversationTurns(), turn => [turn.role, turn.text, turn.sourceId]), expected);
+  assert.ok(h.window.candidateLookups > 0, "nested wrapper exercises real containment checks");
+  assert.ok(h.window.candidateLookups < elements.length * 8, `sibling scans grew to ${h.window.candidateLookups} lookups`);
+});
+
 function createVirtualizedChatElements({
   label,
   makeTurn,
