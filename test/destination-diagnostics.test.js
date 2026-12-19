@@ -16,7 +16,7 @@ function fixture({ create, focus, reporting } = {}) {
   let queue = Promise.resolve();
   const reports = [];
   const source = { id: 42, windowId: 1, index: 0 };
-  const operation = { transferId: attemptId, sourceTabId: source.id, tabIds: new Set([42]), createdTabIds: new Set(), disposableDestinations: new Map(),
+  const operation = { transferId: attemptId, sourceTabId: source.id, tabIds: new Set([42]), createdTabIds: new Set(), closeOnEscape: new Map(),
     controller: new AbortController() };
   const active = new Map([[attemptId, { attemptId, attemptedAt: new Date(1000).toISOString(), sourcePlatform: "claude",
     destinationPlatform: "gemini", status: "started", lastStage: "capture_started" }]]);

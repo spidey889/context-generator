@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-cancel-clean-landing-alias-v292";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-dense-gemini-caret-v291";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -938,19 +938,7 @@
       cancelLocalTransfer(message.transferId, {
         preservePasteBackup: _sender?.id === extensionRuntime.id && message.preservePasteBackup === true
       });
-      if (typeof message.checkEmptyDestination === "string" && _sender?.id === extensionRuntime.id) {
-        let emptyLanding = false;
-        try {
-          const opened = new URL(message.checkEmptyDestination), here = new URL(window.location.href);
-          if (instanceActive && document.readyState === "complete" && opened.origin === here.origin && opened.hash === here.hash
-              && DESTINATION_LANDING_PATHS[currentPlatform.id]?.includes(opened.pathname.replace(/\/+$/, "") || "/")
-              && getPasteLandingIdentity(opened, currentPlatform.id) === getPasteLandingIdentity(here, currentPlatform.id)) {
-            const input = findReadyPlatformInput();
-            emptyLanding = Boolean(input && !editorHasExistingDraft(input) && getDestinationConversationMessages().length === 0);
-          }
-        } catch { /* A changing or unrecognized page is not disposable. */ }
-        sendResponse({ ok: true, emptyLanding });
-      } else sendResponse({ ok: true });
+      sendResponse({ ok: true });
       return false;
     }
     if (message?.type === "CHECK_SOURCE_CHAT_OWNER") {
@@ -4452,8 +4440,9 @@
       return true;
     }
 
+    let selectedForDenseWrite = null;
     const canWrite = (requireFocus = true) => canWriteEditor(element, guard, writeAttempted, requireFocus);
-    const prepareRetry = () => {
+    const prepareRetry = (ownSelection = false) => {
       guard?.check();
       if (!canWrite(false)) return false;
       element.focus();
@@ -4467,7 +4456,8 @@
         insertionBlocked(guard, "draft_present");
         throw createDiagnosticError(`${destination.name} editor already contains an unsent draft. Use an empty chat or copy the context manually.`, "editor_has_draft");
       }
-      selectEditorContents(element);
+      const selected = selectEditorContents(element);
+      if (ownSelection) selectedForDenseWrite = selected;
       guard?.check();
       return canWrite();
     };
@@ -4500,7 +4490,7 @@
     const exactClaudeNativeWrite = destination.id === "claude" && hasText && editorVerificationCache?.actualText === text;
     let target = element;
     if (!hasText) {
-      if (!prepareRetry()) return false;
+      if (!prepareRetry(denseGemini)) return false;
       emittedInput = false; // A direct DOM write needs its existing notifications.
       observe({ insertion_method: "dom_text" });
       guard?.check();
@@ -4511,12 +4501,23 @@
     }
 
     if (!hasText) {
-      if (!prepareRetry()) return false;
+      if (!prepareRetry(denseGemini)) return false;
       guard?.check();
       element.textContent = text;
-      editorContainsText(element, text, true);
+      hasText = editorContainsText(element, text, true);
     }
 
+    // The dense write sets text directly, so the browser does not collapse
+    // our selection like a native edit. Leave the next keystroke at the end.
+    if (denseGemini && hasText && selectedForDenseWrite && element.contains(document.activeElement)) {
+      const selection = window.getSelection();
+      if (selection?.rangeCount === 1 && !selection.isCollapsed
+          && selection.getRangeAt(0) === selectedForDenseWrite
+          && selectedForDenseWrite.startContainer === element && selectedForDenseWrite.startOffset === 0
+          && selectedForDenseWrite.endContainer === element && selectedForDenseWrite.endOffset === element.childNodes.length) {
+        selection.collapseToEnd();
+      }
+    }
     dispatchEditorEvents(target, text, { skipBeforeInput: emittedInput || exactClaudeNativeWrite });
     if (target !== element) dispatchEditorEvents(element, text);
     return true;
@@ -4592,6 +4593,7 @@
     range.selectNodeContents(element);
     selection.removeAllRanges();
     selection.addRange(range);
+    return range;
   }
 
   function isFirefoxBrowser() {
@@ -5034,6 +5036,13 @@
       return normalizedTurns.length;
     }
 
+    // A long reply can take several scrolls while exactly the same turns stay
+    // mounted. Identical ordered fields need neither alignment nor deduplication.
+    if (collectedTurns.length === normalizedTurns.length && normalizedTurns.every((turn, index) => {
+      const prior = collectedTurns[index];
+      return prior.role === turn.role && prior.sourceId === turn.sourceId && prior.text === turn.text;
+    })) return 0;
+
     const matches = getConversationSequenceMatches(collectedTurns, normalizedTurns);
     if (!matches.length) {
       const newTurns = getNovelConversationTurns(collectedTurns, normalizedTurns);
@@ -5079,6 +5088,13 @@
     // turn. LCS supplies ordered anchors across the whole accumulated sequence.
     const collectedLength = collectedTurns.length;
     const renderedLength = renderedTurns.length;
+    if (collectedLength * renderedLength >= 4096) {
+      // If every turn has a stable ID and the shared IDs already have the same
+      // order, every shared turn belongs to the unique longest alignment.
+      // Ambiguous orders, IDs or unsupported sites keep the existing matcher.
+      const identified = getOrderedIdentifiedMatches(collectedTurns, renderedTurns);
+      if (identified) return identified;
+    }
     const lengths = Array.from(
       { length: collectedLength + 1 },
       () => new Uint32Array(renderedLength + 1)
@@ -5127,7 +5143,35 @@
     return matches.reverse();
   }
 
+  function getOrderedIdentifiedMatches(collectedTurns, renderedTurns) {
+    const byRole = new Map();
+    for (let index = 0; index < collectedTurns.length; index++) {
+      const turn = collectedTurns[index];
+      const id = cleanText(turn?.sourceId || "");
+      if (!id) return null;
+      const role = turn?.role || "Message";
+      let indices = byRole.get(role);
+      if (!indices) { indices = new Map(); byRole.set(role, indices); }
+      if (indices.has(id)) return null;
+      indices.set(id, index);
+    }
+    const matches = [];
+    let lastIndex = -1;
+    for (let index = 0; index < renderedTurns.length; index++) {
+      const turn = renderedTurns[index];
+      const id = cleanText(turn?.sourceId || "");
+      if (!id) return null;
+      const collectedIndex = byRole.get(turn?.role || "Message")?.get(id);
+      if (collectedIndex === undefined) continue;
+      if (collectedIndex <= lastIndex) return null;
+      matches.push({ collectedIndex, renderedIndex: index });
+      lastIndex = collectedIndex;
+    }
+    return matches;
+  }
+
   function getNovelConversationTurns(collectedTurns, renderedTurns) {
+    if (!renderedTurns.length) return [];
     const existingSignatures = new Set(
       collectedTurns.map(getConversationTurnIdentitySignature)
     );

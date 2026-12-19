@@ -120,8 +120,7 @@ function loadBackgroundForTransferTest({
         sendMessage: async (tabId, message, options) => {
           if (message.type === "CANCEL_TRANSFER") operations.cancellationOrder.push("notify");
           operations.sent.push({ tabId, message });
-          return sendMessageImpl ? sendMessageImpl(tabId, message, options)
-            : { ok: true, ...(message.checkEmptyDestination ? { emptyLanding: true } : {}) };
+          return sendMessageImpl ? sendMessageImpl(tabId, message, options) : { ok: true };
         },
         update: async (tabId, options) => {
           operations.updated.push({ tabId, options });
