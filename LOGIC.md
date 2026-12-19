@@ -42,7 +42,7 @@ foreach ($line in Get-Content -Encoding utf8 LOGIC.md) {
 
 ### Ownership and deadlines
 
-[Source](extension/platform-content.js) owns the UI lock, transcript and absolute deadline. [Worker](extension/background.js) tracks the transfer ID, source tab, created tabs, cancellation and verified paste. A stale callback cannot finish or unlock a newer attempt.
+[Source](extension/platform-content.js) owns the UI lock, transcript and absolute deadline. [Worker](extension/background.js) tracks the transfer ID, source tab, created tabs, cancellation and verified paste. A stale callback cannot finish or unlock a newer attempt. If the user changes source chats while an online summary is pending, release that source lock immediately. Cancel only its summary waiter, without closing or focusing a destination; another chat can start its own transfer without waiting for the old reply.
 
 - Normal allowance is six minutes. DOM scrolling adds at least 20 minutes, growing with the estimate up to two hours. `EXTEND_DOM_CAPTURE_DEADLINE` updates a live owned operation. Preserve six minutes for work after capture.
 - Escape, source closure or a new source document revoke pending work. Destination closure alone preserves the carry. Check ownership after asynchronous waits, particularly before tab creation, insertion or focus changes.
@@ -54,7 +54,7 @@ foreach ($line in Get-Content -Encoding utf8 LOGIC.md) {
 | --- | --- | --- |
 | Picker closes before selection | No transfer owns the prefetch | Abort the discarded read on all five platforms and wait for the native reader to release its slot before starting another. Do not cancel a read already claimed by selection. |
 | Same source starts another request | The active attempt owns the lock | A repeat click cannot create another attempt, failure or receipt. A late result must match the owner even if the URL matches again. |
-| Escape or source tab closes | Reporting can finish independently | Revoke the operation before waiting on storage or network. A tab created after cancellation must be cleaned up. Only remove tabs created by that operation. |
+| Escape or source tab closes | Reporting can finish independently | Revoke work immediately. Escape closes transfer-created tabs still on the original new-chat route, including Claude’s redirect to `/new`. Check current and pending URLs. A different origin, non-landing path or changed query protects the tab even after returning. Fragments and typing in the same chat do not. Source closure alone leaves destination tabs open. |
 | Source tab starts a new document | The tab ID may stay the same | Treat the old document as interrupted. Never paste its delayed result into the new flow. |
 | Destination disappears | Verified capture and summary | Remove the dead tab association. Follow [fresh-tab recovery](#destination-and-paste) once the carry is ready. |
 | Extension reloads | Old page listeners may still exist | Release the old world's observers, timers and reservations. Never tear down the replacement UI or issue a second write. |
@@ -116,6 +116,7 @@ For a retry decision, inspect `shouldRetrySourceJson`. HTTP 408, 429, 500, 502, 
 1. Reset per-attempt scroll roots and pasted-card state. Find the conversation's actual scroll container. On ChatGPT, inspect ancestors of structural turns before assuming the document scrolls.
 2. Go to the top and let the visible turn set settle. Exclude menus, navigation, suggestions, composer ancestors and extension UI. Only expand recognized content controls. For an active reply, check the source-bound snapshot before waiting for more text.
 3. Join overlapping windows in sequence. A fuller matching turn can replace partial text. Never downgrade to a shorter fragment. Matching ChatGPT IDs collapse duplicate renderings while distinct IDs preserve repeated messages. Other sites use exact role and text, which can collapse genuine repetitions.
+   For ordinary source turns, read the connected element’s rendered text. This preserves lines between displayed paragraphs, list items and code rows and omits CSS-hidden labels. When a turn contains UI that must be stripped (such as a Gemini welcome card), use the existing filtered copy instead. This does not change native history or destination chat detection.
    If the entire ordered snapshot has the same roles, source IDs and text as the collected transcript, skip alignment. For larger windows where every turn has an ID and all common role/ID pairs match uniquely in the same order, use those pairs directly. Missing IDs, duplicate collected IDs or repeated/out-of-order matches keep the existing alignment rules.
 4. Claude and ChatGPT pasted cards can remount. Preserve their owning user turn and read virtualized panel rows in index order. Close the panel after extraction. Never use broad page text to fill a gap.
 
@@ -246,6 +247,7 @@ A coded `script_inject` delivery event records the browser's first bundled-scrip
 | Tab ID gone | `sendMessageWhenReady` checks `chrome.tabs.get` after a transport error. “No tab with id” confirms absence. It cannot explain who closed it. Reuse the carry in one fresh tab when eligible. |
 | ChatGPT reloads before finding the editor | Retry once in the same tab only after an explicit pre-editor reload signal and renewed URL, source and deadline checks. |
 | DeepSeek reloads before finding the editor | The departing script must confirm it stopped before finding an editor. Restore only the compact Copy Summary in a verified reloaded, blank page on the same exact URL and in the same extension-created tab. The replacement can request the carry once its DOM is parsed and a usable empty editor exists, without waiting for unrelated resources to finish loading. The worker requires an explicit copy grant from the departing attempt; deliberately dismissing the original destination copy suppresses the grant, and missing or legacy replies cannot restore it. Checks start immediately and stop after five seconds or the original transfer deadline, whichever comes first. The replacement claims via its own message response, without replacing an existing copy or active notice. No navigation, activation, automatic retry or editor write; a missing proof or changed page keeps source copy only. |
+| Destination changes conversation during paste | Only a confirmed stop before the first editor permits ordinary fresh-tab recovery. With a possible write, an observed editor, or missing proof, keep manual copy and do not replay into another tab. |
 | Active check expires or has no usable reply | The destination needs an explicit positive source check before it writes. An unconfirmed check stops the attempt and leaves Copy Summary available instead of trying a fresh tab. A hard transfer deadline or explicit cancellation still takes its own path. |
 | Live tab or worker loses its paste reply | Insertion may already have happened. Keep the full Copy Summary with the unconfirmed warning, and do not mark the source complete or blindly replay. An explicitly missing destination receiver before delivery is a different case. |
 | Draft, sign-in, navigation or wrong editor | Protect existing content. Revalidate after focus and remount. Never replace a draft or use a search field as a fallback. |
@@ -273,6 +275,8 @@ These timers are nested. A pending paste belongs to the source chat selected in 
 **Site-specific traps.** Chromium Gemini's Quill editor takes a guarded plain-text path at 4,096 or more line feeds. Escaped HTML can drop line breaks. DeepSeek may leave the landing route when the user sends immediately. A verified destination can skip optional final focus without reversing delivery. A detected sign-in page should surface the existing tab and recovery text instead of opening a second login page.
 
 ### Composer and controls
+
+The source card announces a transfer starting, a real online summary request, and a paste attempt to screen readers. Cosmetic captions and countdown ticks do not announce new work. Short local carries skip the online-summary announcement.
 
 A visible inline image in the selected rich composer counts as an unsent draft even if there are no words. Check again after focus and before retrying an insertion; use the existing Copy Summary recovery. Hidden placeholders and control icons are not draft content.
 

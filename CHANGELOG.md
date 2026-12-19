@@ -8,6 +8,33 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 - **Ignore welcome labels, not the user's message.** On Claude, Grok and DeepSeek landing pages an actual user turn that mentioned “new chat” was dropped from the check for an empty conversation. With a ready editor this allowed automatic paste beside the message. The same fixture stopped on changing “new” to “different”. The destination check now retains a structurally marked user turn with additional words; standalone labels, greeting controls and ambiguous wrappers keep their prior behavior. The carry remains available for manual copy without modifying the editor.
 
+- **Release the transfer when its source chat changes during an online summary (#298).** A second chat in the same tab could stay locked while the original summary was pending.
+  The page noticed the chat change, but the source transfer held its lock until the outstanding summary replied.
+  Release that lock on navigation and cancel the old summary waiter while keeping the destination tab open.
+  The next chat still requires a destination click. A late reply cannot paste, focus a tab or unlock the next transfer.
+  The regression deliberately holds the first reply while starting the second transfer, then delivers both a late success and a late failure in separate runs.
+
+- **Preserve visible line breaks when reading a source chat from the page.** A short handoff could join list items or two lines of code before a summary was ever requested.
+  Reading a detached copy lost browser layout and could also include labels hidden on the page.
+  Read the visible source turn directly if it has no extension UI or welcome block to exclude.
+  Keep the filtered path for turns that require exclusions; native history and destination paste checks are unchanged.
+  Chromium fixtures cover lists, paragraphs, explicit line breaks, preformatted code, hidden labels and inline text.
+
+- **Teach the orb once per browser profile.** Clicking the orb, opening its picker from the toolbar or dismissing the first-use tip keeps the same tip from reappearing on another supported AI site. This stores one boolean on this device, never chat text; it does not delay the orb or transfer. Previously dismissed tips on a site stay dismissed there.
+
+- **Do not replay an unconfirmed draft after the destination changes chats (#178).** A conversation change while verifying a paste could leave the full draft in the original tab and trigger a second write in a fresh tab.
+  The worker treated a change before editor discovery like a change after a possible write. It now requires an explicit pre-editor stop before retaining the existing fresh-tab recovery.
+  If the first editor might hold the carry, keep the existing unconfirmed result and manual copy. Do not open, focus or write to another destination.
+  Older or incomplete replies cannot grant a replay. Other destination errors and ordinary pastes are unchanged.
+  A synthetic worker/content-script regression covers navigation during verification, navigation before the first editor and an old receiver without proof. No live-site frequency is inferred.
+
+- **Keep a different chat open when Escape cancels a transfer (#171, #289).** A tab ID survives a chat switch, so cancelling could close a saved conversation the user had opened.
+  A regression on master reproduced the closure after a switch to another Claude chat.
+  The worker now stops delivery immediately and checks current and pending navigation before closing a transfer-created tab.
+  A switch observed during the transfer still protects the tab if the user returns to the landing page.
+  Claude’s normal redirect to `/new` remains eligible for closure. Typing in the same chat does not prevent closure.
+  Worker tests cover those route changes and cancellation without a second paste. They simulate browser events and do not verify live Claude.
+
 - **Avoid freezing the original chat to align an unchanged capture window.** Scrolling through long replies can leave exactly the same messages mounted. Page capture was still aligning every turn against every other turn.
   An equal-length window now checks roles, source IDs and full text in order before taking the existing alignment path. It never assumes that equal counts or matching previews mean identical content.
   When an identified ChatGPT window grows or moves, unique role/ID matches that are already in the same order give the exact existing alignment without a full table. Ambiguous matches still use that table. Empty gaps no longer build a set of every collected message.
