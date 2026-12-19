@@ -15,6 +15,28 @@ const COMPILED_PLATFORM_CONTENT_SCRIPT = compilePlatformContent(PLATFORM_CONTENT
 const virtualSweepTests = [];
 const loadedInstances = new Set();
 
+test("picker rechecks a new one-letter authored answer, not a page button or unchanged chat", async () => {
+  for (const change of ["answer", "button", "unchanged"]) {
+    const elements = [new FakeElement({ text: "Which option should we choose?", attrs: { "data-message-author-role": "user" } })];
+    const hooks = loadPlatformContent(elements, "chatgpt.com", { pathname: "/c/test" });
+    let reads = 0, started;
+    const initialRead = new Promise(resolve => { started = resolve; });
+    hooks.window.__capCaptureChatGptJson = async () => {
+      reads++;
+      started();
+      const answer = elements.some(el => el.getAttribute("data-message-author-role") === "assistant");
+      return { text: answer ? "Latest answer: B" : "Question only", messageTurnCount: answer ? 2 : 1 };
+    };
+    hooks.startPickerJsonCapture();
+    await initialRead;
+    if (change === "answer") elements.push(new FakeElement({ text: "B", attrs: { "data-message-author-role": "assistant" } }));
+    if (change === "button") elements.push(new FakeElement({ tag: "button", text: "B" }));
+    const selected = await hooks.takePickerJsonCapture("/c/test");
+    assert.equal(selected.text, change === "answer" ? "Latest answer: B" : "Question only");
+    assert.equal(reads, change === "answer" ? 2 : 1, change);
+  }
+});
+
 test("remote JSON stop is site-scoped, prevents picker reads and can be reversed without reinjection", async () => {
   for (const [hostname, platform, pathname] of [["claude.ai", "claude", "/chat/test"], ["chatgpt.com", "chatgpt", "/c/test"],
     ["gemini.google.com", "gemini", "/app/test"], ["grok.com", "grok", "/c/test"], ["chat.deepseek.com", "deepseek", "/a/chat/s/test"]]) {
