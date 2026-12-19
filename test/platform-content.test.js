@@ -5546,6 +5546,52 @@ clockTest("missing destination editor reports its wait, attempts and observed ab
   });
 });
 
+for (const [host, site, landing, authPath] of [
+    ["grok.com", "grok", "/", "/sign-up"], ["gemini.google.com", "gemini", "/app", "/signin"]
+]) {
+  for (const kind of ["no link", "nav link", "auth form", "known auth route"]) {
+    clockTest(`optional guest account links: ${site} ${kind}`, async () => {
+      const link = new FakeElement({ tag: "a", text: "Sign in", attrs: { href: "/sign-in" } });
+      const container = new FakeElement({ tag: kind === "auth form" ? "form" : "nav" });
+      container.appendChild(link);
+      const page = loadPlatformContent(kind === "no link" ? [] : [container, link], host,
+        { pathname: kind === "known auth route" ? authPath : landing });
+      await assert.rejects(page.pasteIntoPlatform("Synthetic summary", site), error => {
+        assert.equal(error.diagnostics.destination_auth_prompt, ["auth form", "known auth route"].includes(kind), site + ": " + kind);
+        return true;
+      });
+      page.teardownContextGeneratorInstance();
+    });
+  }
+}
+
+clockTest("an optional Grok account link preserves ordinary pre-write recovery into one working guest chat", async () => {
+  const carry = "Synthetic guest chat carry";
+  const link = new FakeElement({ tag: "a", text: "Sign in", attrs: { href: "/sign-in" } });
+  new FakeElement({ tag: "nav" }).appendChild(link);
+  const first = loadPlatformContent([link], "grok.com", { pathname: "/" });
+  const composer = new FakeElement({ tag: "textarea", attrs: { placeholder: "Ask Grok" } });
+  const send = new FakeElement({ tag: "button", text: "Send" });
+  const fresh = loadPlatformContent([composer, send], "grok.com", { pathname: "/" });
+  const writes = [];
+  composer.onValueSet = value => writes.push(value);
+  const sourceTab = { id: 9, windowId: 1, url: "https://chatgpt.com/c/source" };
+  const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab: { id: 41, windowId: 1, url: "https://grok.com/" }, useRealTimers: true,
+    sendMessageImpl: async (id, message) => {
+      if (message.type !== "PASTE_CONTEXT") return { ok: true };
+      const page = id === 41 ? first : fresh;
+      try { const result = await page.pasteIntoPlatform(message.text, "grok", message.transferId, message.deadlineAt, sourceTab.id); return { ok: true, diagnostics: result.diagnostics }; }
+      catch (error) { return { ok: false, code: error.code, diagnostics: error.diagnostics, error: error.message }; }
+    } });
+  const result = await worker.request({ type: "TRANSFER_TO_DESTINATION", preparedTabId: 41, transferId: "guest-nav",
+    destination: "grok", text: carry, deadlineAt: Date.now() + 55000 }, { tab: sourceTab });
+  assert.equal(result.ok, true);
+  assert.equal(worker.operations.created.length, 1);
+  assert.deepEqual(writes, [carry]);
+  assert.equal(send.clicks, 0);
+  first.teardownContextGeneratorInstance(); fresh.teardownContextGeneratorInstance();
+});
+
 test("destination login clues observe visible controls without scanning conversation words", async () => {
   for (const [label, kind, expected] of [
     ["Log in", "button", true], ["Sign up", "button", true],

@@ -25,6 +25,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   The original source chat offers the small Zen Copy Summary notice. A source chat switch prevents copying a stale transfer.
   Controlled worker and content-script tests cover a navigation starting during activation, the normal flow, a landing redirect, and the original source's copy action.
 
+- **Do not require sign-in just because a guest chat has an account link (#181).** On Grok or Gemini, a navigation link could make a slow editor look like a blocked login page.
+  The link only offers an account action; it does not say the composer requires one.
+  New-chat routes now ignore account links in native navigation when deciding whether sign-in blocks delivery.
+  Actual sign-in routes and sign-in controls inside a form or modal retain the normal recovery. The existing paste retry budget is unchanged.
+  Synthetic checks distinguish an optional link from a blocking control for both providers, without sending a message or visiting a live site.
+
 - **Prefer ChatGPT’s message box over a separate feedback field (#175).** On a local ChatGPT-style page, a feedback textarea beat the recognized composer and received the entire carry while the destination reported success.
   Both fields were writable: a form, a prompt-like label and its position made the generic field look like the better editor.
   When more than one field is eligible for paste, known ChatGPT composer markers now take priority. With no such marker the existing fallback remains available.
