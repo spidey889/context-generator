@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Keep the source copy preview out of composer discovery (#310).** If the chat temporarily removes its message box, CapContext waits for the real box to return instead of using the read-only summary preview to place its controls.
+
 - **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
 
 

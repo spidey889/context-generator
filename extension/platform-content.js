@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-passive-source-copy-panel-v293";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-passive-source-copy-panel-v294";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -12820,7 +12820,7 @@
       node.id === DESTINATION_SHEET_BACKDROP_ID ||
       node.id === "context-generator-styles" ||
       node.dataset.contextGeneratorOwned === "true" ||
-      Boolean(node.closest?.(`#${BUBBLE_ID}, #${OVERLAY_ID}, #${HANDOFF_SCRIM_ID}, #${ONBOARDING_ID}, #${CLAUDE_LIMIT_NUDGE_ID}, #context-generator-styles, #${DESTINATION_SHEET_ID}, #${DESTINATION_SHEET_BACKDROP_ID}`))
+      Boolean(node.closest?.(`#${BUBBLE_ID}, #${OVERLAY_ID}, #${HANDOFF_SCRIM_ID}, #${ONBOARDING_ID}, #${CLAUDE_LIMIT_NUDGE_ID}, #context-generator-fallback-modal, #context-generator-styles, #${DESTINATION_SHEET_ID}, #${DESTINATION_SHEET_BACKDROP_ID}`))
     );
   }
 

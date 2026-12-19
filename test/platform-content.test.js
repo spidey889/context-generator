@@ -1041,6 +1041,28 @@ test("native modal editors cannot replace the verified chat composer", () => {
   }
 });
 
+test("source copy preview is never the platform editor while a native composer remounts", () => {
+  const panel = new FakeElement({ attrs: { id: "context-generator-fallback-modal", role: "region" } });
+  panel.dataset.contextGeneratorOwned = "true";
+  const card = new FakeElement();
+  const preview = new FakeElement({ tag: "textarea", attrs: { id: "context-generator-fallback-text" } });
+  preview.readOnly = true;
+  preview.value = "Exact prepared summary";
+  panel.appendChild(card); card.appendChild(preview);
+  const native = new FakeElement({ tag: "textarea", attrs: { "aria-label": "Message Claude" } });
+  const nodes = [native, panel, card, preview];
+  const hooks = loadPlatformContent(nodes, "claude.ai");
+  assert.equal(hooks.findPlatformInput(), native);
+  native.isConnected = false; nodes.shift();
+  assert.equal(hooks.findPlatformInput(), null, "orb discovery must wait for the real composer");
+  assert.equal(hooks.findReadyPlatformInput(), null, "the copy preview must not be a paste target");
+  const replacement = new FakeElement({ tag: "textarea", attrs: { "aria-label": "Message Claude" } });
+  nodes.push(replacement);
+  assert.equal(hooks.findPlatformInput(), replacement);
+  assert.equal(hooks.findReadyPlatformInput(), replacement);
+  assert.equal(preview.value, "Exact prepared summary");
+});
+
 // Exercise the actual document-start bridge and worker before document-end UI.
 test("only the first, owned ChatGPT paste document can defer its next picker", async () => {
   const bridge = fs.readFileSync(path.join(__dirname, "../extension/chatgpt-json-capture.js"), "utf8");
