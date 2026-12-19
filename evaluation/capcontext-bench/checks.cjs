@@ -23,8 +23,8 @@ function summary(testCase) {
   const sections = headings.map((heading, index) => `${heading}\n${index === 6 ? DESTINATION_CONFIRMATION_INSTRUCTION : index === 5 ? testCase.benchmark.exactText.join("\n") : "None"}`);
   return `${CONTEXT_CARRY_BOX_HEADER}\n\n${sections.join("\n\n")}`;
 }
-function report(directory, { model = "mock-model", repeats = 2, edit = () => {} } = {}) {
-  const fixture = fixtureFor("1");
+function report(directory, { model = "mock-model", repeats = 2, level = "1", edit = () => {} } = {}) {
+  const fixture = fixtureFor(level);
   const results = fixture.cases.flatMap(testCase => Array.from({ length: repeats }, (_, index) => ["baseline", "candidate"].map(variant => ({
     caseId: testCase.id, repeat: index + 1, variant, generated: true, model, summary: summary(testCase), inputSha256: hash(testCase.conversation),
     systemPromptSha256: hash(variant), profile: "small", maxTokens: 1000, elapsedMs: 100, usage: { completionTokens: 200 }
@@ -54,6 +54,23 @@ test("six source-grounded cases cover two preservation, three grounding and one 
   assert.ok(long.conversation.length >= 90000 && long.conversation.length < 91000);
   assert.ok(long.conversation.indexOf("Archived reference") < long.conversation.indexOf("Here is my replacement draft"));
   assert.ok(long.conversation.lastIndexOf("Archived reference") > long.conversation.indexOf("Here is my replacement draft"));
+});
+
+test("extension supplement preserves the correction and rubric, without adding to the frozen six-case cohort", t => {
+  const [sample] = fixtureFor("extension").cases;
+  const base = fixtureFor("1").cases.find(item => item.id === sample.baseCaseId);
+  assert.ok(!fixtureFor("all").cases.some(item => item.id === sample.id));
+  assert.ok(sample.conversation.length >= 10000 && sample.conversation.length < 30000);
+  const sourceTurns = base.conversation.split("\n\n");
+  assert.deepEqual(sample.conversation.split("\n\n").filter(turn => !turn.startsWith("Assistant: Archived reference ")), sourceTurns);
+  const correction = sample.conversation.indexOf(base.historyAnchor);
+  assert.ok(sample.conversation.indexOf("Archived reference") < correction && correction < sample.conversation.lastIndexOf("Archived reference"));
+  assert.deepEqual(sample.benchmark.expectations, base.benchmark.expectations);
+  assert.deepEqual(sample.benchmark.exactText, ["worker/export.mjs", "upload idle timeout"]);
+  const bad = summary(sample).replace("upload idle timeout", "timed out");
+  assert.deepEqual(automaticChecks(bad, sample).missingExactText, ["upload idle timeout"]);
+  const run = loadRun(report(temporary(t), { level: "extension" }));
+  assert.equal(run.fixture.benchmark.level, "extension");
 });
 
 test("exact payload and seven-heading checks catch losses and extra destination instructions", () => {

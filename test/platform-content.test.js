@@ -3761,6 +3761,22 @@ test("paste verification stops using a detached editor after a remount", async (
   assert.equal(await hooks.waitForEditorText(detached, detached.textContent, 1000), false);
 });
 
+test("the extension benchmark sends one full decision case to the summary worker; its short control stays local", async () => {
+  const { fixtureFor } = require("../evaluation/capcontext-bench/bench.cjs");
+  const [medium] = fixtureFor("extension").cases;
+  const short = fixtureFor("1").cases.find(item => item.id === medium.baseCaseId);
+  const requests = [];
+  const hooks = loadPlatformContent([], "chatgpt.com", { runtimeSendMessage: async message => {
+    if (message.type === "SUMMARIZE_WITH_BACKEND") requests.push(message.conversation);
+    return { ok: true, summary: "Offline worker reply; not a model-quality result." };
+  } });
+
+  assert.ok((await hooks.summarizeWithBackend(short.conversation)).includes(short.conversation));
+  assert.deepEqual(requests, []);
+  assert.equal(await hooks.summarizeWithBackend(medium.conversation), "Offline worker reply; not a model-quality result.");
+  assert.deepEqual(requests, [medium.conversation]);
+});
+
 test("direct and AI ranges use exact captured character boundaries on every platform", async () => {
   for (const hostname of ["claude.ai", "chatgpt.com", "gemini.google.com", "grok.com", "chat.deepseek.com"]) {
     let summaryRequests = 0;
