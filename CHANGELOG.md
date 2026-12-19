@@ -8,9 +8,34 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 - **Teach the orb once per browser profile.** Clicking the orb, opening its picker from the toolbar or dismissing the first-use tip keeps the same tip from reappearing on another supported AI site. This stores one boolean on this device, never chat text; it does not delay the orb or transfer. Previously dismissed tips on a site stay dismissed there.
 
+- **Do not replay an unconfirmed draft after the destination changes chats (#178).** A conversation change while verifying a paste could leave the full draft in the original tab and trigger a second write in a fresh tab.
+  The worker treated a change before editor discovery like a change after a possible write. It now requires an explicit pre-editor stop before retaining the existing fresh-tab recovery.
+  If the first editor might hold the carry, keep the existing unconfirmed result and manual copy. Do not open, focus or write to another destination.
+  Older or incomplete replies cannot grant a replay. Other destination errors and ordinary pastes are unchanged.
+  A synthetic worker/content-script regression covers navigation during verification, navigation before the first editor and an old receiver without proof. No live-site frequency is inferred.
+
+- **Keep a different chat open when Escape cancels a transfer (#171, #289).** A tab ID survives a chat switch, so cancelling could close a saved conversation the user had opened.
+  A regression on master reproduced the closure after a switch to another Claude chat.
+  The worker now stops delivery immediately and checks current and pending navigation before closing a transfer-created tab.
+  A switch observed during the transfer still protects the tab if the user returns to the landing page.
+  Claude’s normal redirect to `/new` remains eligible for closure. Typing in the same chat does not prevent closure.
+  Worker tests cover those route changes and cancellation without a second paste. They simulate browser events and do not verify live Claude.
+
+- **Avoid freezing the original chat to align an unchanged capture window.** Scrolling through long replies can leave exactly the same messages mounted. Page capture was still aligning every turn against every other turn.
+  An equal-length window now checks roles, source IDs and full text in order before taking the existing alignment path. It never assumes that equal counts or matching previews mean identical content.
+  When an identified ChatGPT window grows or moves, unique role/ID matches that are already in the same order give the exact existing alignment without a full table. Ambiguous matches still use that table. Empty gaps no longer build a set of every collected message.
+  Local Chromium rendered 600 synthetic turns (322,200 characters); one repeat comparison held up the page timer for 361–461 ms before, and under one millisecond after. This is the matching step, not a full transfer timing.
+  Tests cover repeated words under different IDs, a growing answer, and moved windows. The collected transcript stays the same; no changes to summarization, navigation or paste.
+- After Gemini receives a line-dense handoff, typing a follow-up now appends it instead of replacing the entire draft. A changed focus or selection is left alone.
 
 - **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
 
+
+- **Wake an unloaded DeepSeek destination before paste (#180).** An inactive tab could have the right URL while the browser had discarded or frozen its page.
+  Ordinary background delivery expects a running script, so it could exhaust its wait without writing.
+  When the transfer owns that tab and its summary is ready, select it once and verify its source and exact destination again before dispatch.
+  A failed wake or route change leaves the copy fallback; it does not open a replacement or replay. A healthy background tab follows its old path with no added poll.
+  Deterministic worker checks cover discarded, frozen, never-wakes, wrong-chat and healthy states, asserting the number of tabs and writes.
 
 - **Keep an inline picker open on resize (#256).** An ordinary window resize was mistaken for a change of composer on recognized ChatGPT, Gemini, Grok and DeepSeek toolbars. The same open picker now adjusts to the pane. A real owner replacement or chat switch still dismisses it; floating and Claude picker behavior is unchanged.
 
