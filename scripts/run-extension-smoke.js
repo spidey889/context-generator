@@ -1771,14 +1771,21 @@ async function verifyEarlyHandoff({ sourceSession, devToolsPort, origin, state, 
   // The broader suite emulates source focus. Turn that off for this check so
   // the destination focus is owned entirely by the extension's real tab API.
   await sourceSession.call("Emulation.setFocusEmulationEnabled", { enabled: false });
-  await sourceSession.evaluate(`(() => {
+  const transition = await sourceSession.evaluate(`(() => {
     document.getElementById("context-generator-bubble").click();
     const tile = [...document.querySelectorAll(".context-generator-destination-tile")]
       .find(node => node.textContent.includes("Claude"));
     if (!tile) throw new Error("Claude destination tile missing");
     tile.click();
-    return true;
+    const picker = document.getElementById("context-generator-destination-sheet");
+    const handoff = document.getElementById("context-generator-overlay");
+    return {
+      pickerGone: getComputedStyle(picker).display === "none",
+      openingShown: tile.textContent.includes("Opening…"),
+      handoffVisible: Boolean(handoff?.getBoundingClientRect().width && Number(getComputedStyle(handoff).opacity) > 0)
+    };
   })()`);
+  assert.deepEqual(transition, { pickerGone: true, openingShown: false, handoffVisible: true });
   await waitFor(() => state.summaryRequests.length === 1, "the single pending handoff summary request");
   if (HANDOFF_SCREENSHOT_PATH) {
     const shot = await sourceSession.call("Page.captureScreenshot", { format: "png" });

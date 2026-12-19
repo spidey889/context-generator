@@ -1425,11 +1425,13 @@ test("normal capture and JSON DOM fallback cancel source navigation before dispa
   }
 });
 
-test("destination warms during selection motion but navigation still cancels before capture or dispatch", async () => {
-  const { context, calls, navigate } = harness("chatgpt", { enabled: false });
-  context.transitionDestinationSheetToHandoff = async () => {
-    assert.equal(calls.destination, 1, "data-free navigation starts before cosmetic motion finishes");
+test("source navigation during destination preparation cancels before capture or dispatch", async () => {
+  const { context, calls, navigate, prepared } = harness("chatgpt", { enabled: false });
+  context.prepareDestinationTab = () => {
+    calls.destination++;
+    assert.equal(calls.handoff, 1, "the handoff is already visible; preparation does not wait for motion");
     navigate("/c/other"); navigate("/c/source");
+    return prepared;
   };
   await context.start("claude");
   assert.equal(calls.destination, 1);
