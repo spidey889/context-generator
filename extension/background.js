@@ -2858,6 +2858,12 @@ async function pasteIntoDestinationWithActivation(
   globalThis.CapTransferDiagnostics?.update(trace?.diagnostics, { message_reply: pasteResult?.ok ? "ack_success" : "ack_failed" });
   markBackgroundTrace(trace, "paste message done", { tabId, ok: pasteResult?.ok === true, responseTiming: pasteResult?.timing || null });
   if (pasteResult?.ok === false && pasteResult.code === "destination_chat_changed") throw destinationChatChangedError();
+  // A page can change routes while its first composer still holds the carry.
+  // Only an explicit pre-editor stop permits the ordinary fresh-tab recovery.
+  if (pasteResult?.ok === false && pasteResult.code === "conversation_changed"
+      && !(pasteDiagnostics?.editor_seen === false && pasteDiagnostics.editor_insert_attempted === false)) {
+    throw Object.assign(createUnconfirmedPasteError(), { diagnosticCode: "conversation_changed" });
+  }
   if (pasteResult?.ok === false && pasteResult.code === "paste_unconfirmed") {
     // The destination could not verify authority to write. Keep the same
     // no-replay/source-copy path as an unconfirmed delivery acknowledgement.
