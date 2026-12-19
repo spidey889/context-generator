@@ -4667,7 +4667,15 @@
       throw createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
     }
     if (cache.actualText === actualText) return cache.result;
-    const remember = result => { cache.actualText = actualText; cache.result = result; return result; };
+    const remember = (result, normalizedActual = "") => {
+      cache.actualText = actualText;
+      cache.result = result;
+      // Reuse the normalization already paid for by verification. Do not keep
+      // another copy of the carry or rescan it when the user presses Send.
+      cache.clipped = result && normalizedActual.length > 0 && normalizedActual.length < cache.normalized.length
+        && cache.normalized.startsWith(normalizedActual);
+      return result;
+    };
     const expected = cache.words;
     if (!expected.length) return false;
     if (actualText === text) return remember(true);
@@ -4681,7 +4689,7 @@
     let matched = 0;
     for (const word of actual) {
       if (word === expected[matched]) matched++;
-      if (matched >= required) return remember(true);
+      if (matched >= required) return remember(true, normalized);
     }
 
     // Bounded Myers insertion/deletion distance finds the longest ordered word
@@ -4707,7 +4715,7 @@
           x++; y++;
         }
         frontier[index] = x;
-        if (x >= expected.length && y >= actual.length) return remember(true);
+        if (x >= expected.length && y >= actual.length) return remember(true, normalized);
       }
     }
     return remember(false);
@@ -4715,11 +4723,7 @@
 
   function acceptedReadbackIsClipped(text) {
     const readback = editorVerificationCache;
-    if (readback?.text !== text || !readback.result || readback.actualText === text) return false;
-    try {
-      const actual = normalizeVerificationText(readback.actualText);
-      return actual.length > 0 && actual.length < readback.normalized.length && readback.normalized.startsWith(actual);
-    } catch { return false; } // Optional diagnostics never change paste or user actions.
+    return readback?.text === text && readback.clipped === true;
   }
 
   function normalizeVerificationText(text) {
