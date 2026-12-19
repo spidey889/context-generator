@@ -1096,13 +1096,67 @@ for (const result of ["missing", "unknown", "rejected", "timeout"]) test(`manual
   assert.deepEqual(harness.operations.removed, []);
 });
 
+test("source Escape keeps a repurposed or unverified destination without replaying paste", async () => {
+  for (const scenario of ["opened another chat", "pending navigation", "left and returned", "unreadable tab", "draft", "missing reply", "race during reply"]) {
+    const sourceTab = { id: 9, windowId: 1, index: 0 };
+    let tab;
+    const harness = loadBackgroundForTransferTest({ sourceTab,
+      tabGetImpl: id => tab?.id === id && scenario === "unreadable tab" ? Promise.reject(Error("unavailable")) : undefined,
+      sendMessageImpl: (_id, message) => {
+        if (message.type !== "CANCEL_TRANSFER" || !message.checkEmptyDestination) return { ok: true };
+        if (scenario === "race during reply") tab.pendingUrl = "https://chatgpt.com/c/other";
+        return scenario === "missing reply" ? undefined : { ok: true, emptyLanding: scenario !== "draft" };
+      }
+    });
+    const prepared = await harness.prepare("chatgpt", sourceTab);
+    tab = harness.operations.created[0].tab;
+    const other = "https://chatgpt.com/c/another";
+    if (scenario === "opened another chat") tab.url = other;
+    if (scenario === "pending navigation") tab.pendingUrl = other;
+    if (scenario === "left and returned") {
+      harness.changeTabUrl(tab.id, other);
+      harness.changeTabUrl(tab.id, tab.url);
+    }
+    assert.equal((await harness.cancel(sourceTab.id)).ok, true, scenario);
+    assert.deepEqual(harness.operations.removed, [], scenario);
+    assert.equal((await harness.sendTransfer("chatgpt", prepared.tabId, false, null, sourceTab)).code, "user_cancelled");
+    assert.equal(harness.operations.sent.some(({message}) => message.type === "PASTE_CONTEXT"), false);
+  }
+});
+
+test("Escape closes only a clean canonical empty-chat redirect, not a different conversation", async () => {
+  const base = "https://claude.ai";
+  for (const [name, navigations, dirty, pending, shouldClose] of [
+    ["canonical redirect", [base + "/new"], false, null, true],
+    ["canonical path with trailing slash", [base + "/new/"], false, null, true],
+    ["canonical redirect with a draft", [base + "/new"], true, null, false],
+    ["query changed", [base + "/new?project=other"], false, null, false],
+    ["fragment changed", [base + "/new#other"], false, null, false],
+    ["saved chat and back", [base + "/chat/other", base + "/new"], false, null, false],
+    ["different host and back", ["https://chatgpt.com/", base + "/new"], false, null, false],
+    ["pending different chat", [base + "/new"], false, base + "/chat/other", false]
+  ]) {
+    const sourceTab = { id: 9, windowId: 1, index: 0 };
+    const h = loadBackgroundForTransferTest({ sourceTab, sendMessageImpl: (_id, message) =>
+      message.checkEmptyDestination ? { ok: true, emptyLanding: !dirty } : { ok: true } });
+    const prepared = await h.prepare("claude", sourceTab);
+    const tab = h.operations.created[0].tab;
+    for (const url of navigations) { tab.url = url; h.changeTabUrl(tab.id, url); }
+    if (pending) tab.pendingUrl = pending;
+    assert.equal((await h.cancel(sourceTab.id)).ok, true, name);
+    assert.deepEqual(h.operations.removed, shouldClose ? [prepared.tabId] : [], name);
+    assert.equal(h.operations.sent.some(({ message }) => message.type === "PASTE_CONTEXT"), false, name);
+  }
+});
+
 for (const from of ["source", "destination"]) test(`Escape from the ${from} closes its created destination and revokes delivery`, async () => {
   const sourceTab = { id: 9, windowId: 1, index: 0 };
   const harness = loadBackgroundForTransferTest({ sourceTab });
   const prepared = await harness.prepare("gemini", sourceTab);
   assert.equal((await harness.cancel(from === "source" ? sourceTab.id : prepared.tabId)).ok, true);
   assert.deepEqual(harness.operations.removed, [prepared.tabId]);
-  assert.equal(harness.operations.cancellationOrder[0], "remove", "Native closure is issued before cancellation notifications.");
+  assert.equal(harness.operations.cancellationOrder.at(-1), "remove", "Notify the destination before deciding it is safe to close.");
+  assert.ok(harness.operations.sent.some(({ tabId, message }) => tabId === prepared.tabId && message.checkEmptyDestination));
   assert.equal((await harness.sendTransfer("gemini", prepared.tabId, false, null, sourceTab)).code, "user_cancelled");
   assert.equal(harness.operations.created.length, 1);
   assert.equal(harness.operations.updated.length, 0);
@@ -1117,6 +1171,7 @@ test("Escape closes a fresh recovery tab while preserving an existing destinatio
   const harness = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true,
     preparedTab: { id: 41, url: "https://gemini.google.com/app" },
     sendMessageImpl: (_tabId, message) => {
+      if (message.checkEmptyDestination) return { ok: true, emptyLanding: true };
       if (message.type !== "PASTE_CONTEXT") return { ok: true };
       if (_tabId === 41) return { ok: false, code: "paste_failed", error: "Composer unavailable" };
       pasteStarted(); return new Promise(resolve => { acknowledge = resolve; });

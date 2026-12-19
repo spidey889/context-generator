@@ -4236,6 +4236,47 @@ test("stopping an in-flight reveal settles promptly and ignores a late completed
   }
 });
 
+clockTest("destination cancellation proves only a clean ready landing is safe to close", () => {
+  const landing = "https://chatgpt.com/";
+  for (const scenario of ["empty", "draft", "other chat", "no composer", "history", "loading", "other sender"]) {
+    const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    if (scenario === "draft") input.value = "An unsent draft";
+    const nodes = scenario === "no composer" ? [] : [input];
+    if (scenario === "history") nodes.push(new FakeElement({ text: "An existing chat message", attrs: { "data-message-author-role": "user" } }));
+    const hooks = loadPlatformContent(nodes);
+    if (scenario === "other chat") hooks.navigate("/c/other");
+    if (scenario === "loading") hooks.document.readyState = "loading";
+    let reply;
+    hooks.runtimeMessageListeners[0]({ type: "CANCEL_TRANSFER", transferId: "tab-cleanup", checkEmptyDestination: landing },
+      { id: scenario === "other sender" ? "other" : "cap-context-test" }, response => { reply = response; });
+    assert.equal(reply.ok, true);
+    assert.equal(reply.emptyLanding, scenario === "other sender" ? undefined : scenario === "empty", scenario);
+    if (scenario === "draft") assert.equal(input.value, "An unsent draft");
+  }
+});
+
+clockTest("destination cancellation requires a clean canonical empty-chat landing after a redirect", () => {
+  for (const [path, search, draft, requested, expected] of [
+    ["/", "", "", "https://claude.ai/", true],
+    ["/new", "", "", "https://claude.ai/", true],
+    ["/new/", "", "", "https://claude.ai/", true],
+    ["/new", "", "My unsent draft", "https://claude.ai/", false],
+    ["/chat/saved", "", "", "https://claude.ai/", false],
+    ["/new", "?project=other", "", "https://claude.ai/", false],
+    ["/new", "", "", "https://chatgpt.com/", false],
+    ["/chat/saved", "", "", "https://claude.ai/chat/saved", false]
+  ]) {
+    const input = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+    input.value = draft;
+    const hooks = loadPlatformContent([input], "claude.ai", { pathname: path, search });
+    let result;
+    hooks.runtimeMessageListeners[0]({ type: "CANCEL_TRANSFER", transferId: "redirect", checkEmptyDestination: requested },
+      { id: "cap-context-test" }, reply => { result = reply; });
+    assert.equal(result.emptyLanding, expected, path + search + " from " + requested);
+    assert.equal(input.value, draft);
+  }
+});
+
 clockTest("waiting destination cues require page load but allow a composer that wakes after focus", () => {
   const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
   const hooks = loadPlatformContent([input]);

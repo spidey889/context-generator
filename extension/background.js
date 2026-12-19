@@ -201,11 +201,20 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
   for (const operation of transferOperations.values()) {
     if (operation.sourceTabId === tabId) cancelTransferOperation(operation, { sourceTabLost: true });
     else operation.tabIds.delete(tabId);
+    operation.disposableDestinations.delete(tabId);
   }
   return recordUserCancelledTransfersForTab(tabId).catch(() => {});
 });
 
 chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
+  if (changeInfo.url) {
+    // A tab ID survives navigating to another chat. Once it leaves the URL we
+    // opened, even returning to that URL cannot give us permission to close it.
+    for (const operation of transferOperations.values()) {
+      const landing = operation.disposableDestinations.get(tabId);
+      if (landing && !sameDisposableLanding(landing, changeInfo.url)) operation.disposableDestinations.delete(tabId);
+    }
+  }
   if (changeInfo.status !== "loading") {
     // A same-document chat switch need not start a load. Remember a departure
     // even if the user comes back before the pending browser lookup resolves.
@@ -259,7 +268,7 @@ function getTransferOperation(transferId, sourceTab, deadlineAt) {
   let operation = transferOperations.get(transferId);
   if (!operation) {
     operation = { transferId, sourceTabId: sourceTab.id, sourceUrl: sourceTab.url, sourcePlatform: getPlatformFromUrl(sourceTab.url),
-      tabIds: new Set([sourceTab.id]), createdTabIds: new Set(),
+      tabIds: new Set([sourceTab.id]), createdTabIds: new Set(), disposableDestinations: new Map(),
       controller: new AbortController(), deadlineAt, expiresAt: deadlineAt || Date.now() + 360000 };
     transferOperations.set(transferId, operation);
   }
@@ -277,11 +286,9 @@ function checkTransferOperation(operation) {
 function cancelTransferOperation(operation, { closeDestinations = false, waitForDestinations = false, sourceTabLost = false } = {}) {
   const newlyCancelled = !operation.controller.signal.aborted;
   if (newlyCancelled) operation.controller.abort(createTransferCancelledError());
-  // Revoke ownership before touching browser tabs, then submit closure before
-  // notifications/receipts. A removed destination must never start recovery.
-  // Association alone never grants permission to close a pre-existing tab.
-  const closing = closeDestinations
-    ? Promise.all([...operation.createdTabIds].map(tabId => chrome.tabs.remove(tabId).catch(() => {}))) : undefined;
+  // Aborting is immediate. Closing an owned tab is optional and needs fresh
+  // proof that it still shows our empty landing page, not the user's work.
+  const closing = [];
   if (waitForDestinations) {
     // Manual takeover keeps tabs open. Acknowledge only after their guards are
     // revoked; aborting the worker alone cannot stop a paste already dispatched.
@@ -302,11 +309,36 @@ function cancelTransferOperation(operation, { closeDestinations = false, waitFor
     // its manual backup, which remains scoped to the current chat.
     const backupTabId = sourceTabLost ? (operation.verifiedPaste?.tabId ?? operation.unconfirmedPasteTabId) : null;
     for (const tabId of operation.tabIds) {
-      chrome.tabs.sendMessage(tabId, { type: "CANCEL_TRANSFER", transferId: operation.transferId,
-        ...(tabId === backupTabId ? { preservePasteBackup: true } : {}) }).catch(() => {});
+      const landing = closeDestinations && operation.disposableDestinations.get(tabId);
+      const message = { type: "CANCEL_TRANSFER", transferId: operation.transferId,
+        ...(tabId === backupTabId ? { preservePasteBackup: true } : {}) };
+      if (landing) closing.push(closeEmptyCancelledDestination(tabId, landing, operation, message));
+      else chrome.tabs.sendMessage(tabId, message).catch(() => {});
     }
   }
-  return closing;
+  return closeDestinations ? Promise.all(closing) : undefined;
+}
+
+function sameDisposableLanding(opened, observed) {
+  try {
+    const from = new URL(opened), to = new URL(observed), destination = getPlatformFromUrl(opened);
+    // A provider can redirect between its known empty-chat aliases. Never transfer
+    // ownership across origins, queries, fragments or conversation IDs.
+    return Boolean(destination) && from.origin === to.origin && from.search === to.search && from.hash === to.hash
+      && isDestinationLandingUrl(opened, destination) && isDestinationLandingUrl(observed, destination);
+  } catch { return false; }
+}
+
+async function closeEmptyCancelledDestination(tabId, landing, operation, message) {
+  try {
+    const reply = await sendMessageBeforeDeadline(tabId, { ...message, checkEmptyDestination: landing },
+      Date.now() + 1500, "destination cancellation");
+    if (reply?.ok !== true || reply.emptyLanding !== true) return;
+    const current = await chrome.tabs.get(tabId);
+    if (operation.disposableDestinations.get(tabId) !== landing || !sameDisposableLanding(landing, current.url)
+        || (current.pendingUrl && !sameDisposableLanding(landing, current.pendingUrl))) return;
+    await chrome.tabs.remove(tabId);
+  } catch { /* No reliable proof of an untouched destination: leave it open. */ }
 }
 
 function checkSourceChatForWrite(operation, source) {
@@ -2981,6 +3013,7 @@ async function createDestinationTab(destination, options = {}) {
     }
     options.operation?.tabIds.add(destinationTab.id);
     options.operation?.createdTabIds.add(destinationTab.id);
+    options.operation?.disposableDestinations.set(destinationTab.id, destination.url);
     recordDestinationObservation(options.operation, "destination_open", {
       destination_prepared: true, destination_open_ms: Math.round(nowMs() - openedAt), destination_tab_status: destinationTab.status
     }, { destination, tabId: destinationTab.id });
