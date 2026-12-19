@@ -31,6 +31,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   Destination-handler checks cover an adjacent feedback form, the normal and unmarked composers, and a draft that must not be overwritten or sent.
   The reproduction uses a controlled page; it does not establish how often this layout appears on the live site.
 
+- **Stop resending a summary that Claude repeatedly clears.** A synthetic rich Claude composer discarded each confirmed insert. The transfer made 82 writes across two tabs and left both blank.
+  After a verified clear in the same connected composer, recover once in that composer. If that draft disappears again, keep manual copy instead of trying another tab; the later retention check shares the same rewrite budget.
+  On local headless Chromium with stock ProseMirror and the production destination handler, repeated clears took 38 writes and about 22 seconds in one page before; after, two writes took about two seconds and Copy Summary kept the exact text.
+  A single clear still recovered automatically; normally retained drafts took one write, and typing in the composer preserved the user's edit. No scenario activated Send.
+  Separate source/worker/destination checks cover a change to another chat and a second loss during the later retention check. These controlled fixtures do not establish the rate on the live Claude site.
+
 ## 2026-12-18
 
 - **Offer a source copy during a slow paste (#234).** After 10 seconds in paste handoff, the original chat offers the ready summary without stopping delivery or moving focus.
