@@ -2015,6 +2015,60 @@ test("ChatGPT capture collapses duplicate DOM copies of the same conversation tu
   assert.equal((transcript.match(/ChatGPT: One real response\./g) || []).length, 1);
 });
 
+test("an unchanged rendered capture window compares each turn only once", () => {
+  const hooks = loadPlatformContent([], "claude.ai");
+  const rows = Array.from({ length: 160 }, (_, n) => ({
+    role: n % 2 ? "Claude" : "User", sourceId: "m" + n, text: n % 3 ? "Same reply." : "Repeat this request."
+  }));
+  let reads = 0;
+  const collected = rows.map(({ role, text, sourceId }) => ({ role, sourceId, get text() { reads++; return text; } }));
+  assert.equal(hooks.collectRenderedConversationTurns(collected, rows), 0);
+  assert.ok(reads <= rows.length * 2, "the fixed window must not rescan the whole conversation for every match");
+  assert.deepEqual(JSON.parse(JSON.stringify(collected)), rows);
+});
+
+test("capture still combines overlapping windows and growing messages of the same length in turns", () => {
+  const hooks = loadPlatformContent([], "claude.ai");
+  const prior = [{ role: "User", sourceId: "a", text: "Start" }, { role: "Claude", sourceId: "b", text: "One" }];
+  const later = [{ role: "Claude", sourceId: "b", text: "One new detail." }, { role: "User", sourceId: "c", text: "Start" }];
+  assert.equal(hooks.collectRenderedConversationTurns(prior, later), 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(prior)), [{ role: "User", sourceId: "a", text: "Start" }, ...later]);
+  const sameTextDifferentTurn = [{ role: "User", sourceId: "d", text: "Start" }];
+  assert.equal(hooks.collectRenderedConversationTurns(prior, sameTextDifferentTurn), 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(prior.at(-1))), sameTextDifferentTurn[0]);
+});
+
+test("ordered, identified ChatGPT turns align a moving window without allocating a quadratic table", () => {
+  const initialScript = compilePlatformContent(`
+    globalThis.Uint32Array = class extends Uint32Array {
+      constructor(size) { super(size); if (size > 32) window.largeAlignmentRows = (window.largeAlignmentRows || 0) + 1; }
+    };
+  ` + PLATFORM_CONTENT_SOURCE);
+  const hooks = loadPlatformContent([], "chatgpt.com", { initialScript });
+  const turn = index => ({ role: index % 2 ? "ChatGPT" : "User", sourceId: `message:${index}`,
+    text: index % 3 ? "A settled answer." : "The same words can occur in another real message." });
+  const before = Array.from({ length: 120 }, (_, i) => turn(i));
+  const next = Array.from({ length: 100 }, (_, i) => turn(i + 65));
+  next[15] = { ...next[15], text: next[15].text + " Keep this last requirement." };
+  assert.equal(hooks.collectRenderedConversationTurns(before, next), 45);
+  assert.equal(hooks.window.largeAlignmentRows || 0, 0);
+  assert.deepEqual(before.map(t => t.sourceId), Array.from({ length: 165 }, (_, i) => `message:${i}`));
+  assert.equal(before[80].text, next[15].text);
+  // Mixing an unmarked turn, a repeated identity or an out-of-order window must
+  // use the original tie-breaker. Do not guess at a new order or duplicate a row.
+  for (const mode of ["unmarked", "repeated", "reordered"]) {
+    const original = Array.from({ length: 100 }, (_, i) => turn(i));
+    const window = Array.from({ length: 80 }, (_, i) => turn(i + 20));
+    if (mode === "unmarked") delete window[1].sourceId;
+    if (mode === "repeated") window.splice(3, 0, { ...window[2] });
+    if (mode === "reordered") [window[3], window[4]] = [window[4], window[3]];
+    hooks.window.largeAlignmentRows = 0;
+    hooks.collectRenderedConversationTurns(original, window);
+    assert.ok(hooks.window.largeAlignmentRows > 0, mode);
+    assert.deepEqual(original.map(row => row.sourceId), Array.from({ length: 100 }, (_, i) => `message:${i}`), mode);
+  }
+});
+
 test("virtual sweep reduces 18 overlapping snapshots and 315 entries to the canonical 38-turn sequence", () => {
   const hooks = loadPlatformContent([], "claude.ai");
   const canonicalTurns = Array.from({ length: 38 }, (_, index) => ({

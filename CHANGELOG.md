@@ -6,6 +6,11 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Avoid freezing the original chat to align an unchanged capture window.** Scrolling through long replies can leave exactly the same messages mounted. Page capture was still aligning every turn against every other turn.
+  An equal-length window now checks roles, source IDs and full text in order before taking the existing alignment path. It never assumes that equal counts or matching previews mean identical content.
+  When an identified ChatGPT window grows or moves, unique role/ID matches that are already in the same order give the exact existing alignment without a full table. Ambiguous matches still use that table. Empty gaps no longer build a set of every collected message.
+  Local Chromium rendered 600 synthetic turns (322,200 characters); one repeat comparison held up the page timer for 361–461 ms before, and under one millisecond after. This is the matching step, not a full transfer timing.
+  Tests cover repeated words under different IDs, a growing answer, and moved windows. The collected transcript stays the same; no changes to summarization, navigation or paste.
 - After Gemini receives a line-dense handoff, typing a follow-up now appends it instead of replacing the entire draft. A changed focus or selection is left alone.
 
 - **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
