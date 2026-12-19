@@ -42,7 +42,7 @@ foreach ($line in Get-Content -Encoding utf8 LOGIC.md) {
 
 ### Ownership and deadlines
 
-[Source](extension/platform-content.js) owns the UI lock, transcript and absolute deadline. [Worker](extension/background.js) tracks the transfer ID, source tab, created tabs, cancellation and verified paste. A stale callback cannot finish or unlock a newer attempt.
+[Source](extension/platform-content.js) owns the UI lock, transcript and absolute deadline. [Worker](extension/background.js) tracks the transfer ID, source tab, created tabs, cancellation and verified paste. A stale callback cannot finish or unlock a newer attempt. If the user changes source chats while an online summary is pending, release that source lock immediately. Cancel only its summary waiter, without closing or focusing a destination; another chat can start its own transfer without waiting for the old reply.
 
 - Normal allowance is six minutes. DOM scrolling adds at least 20 minutes, growing with the estimate up to two hours. `EXTEND_DOM_CAPTURE_DEADLINE` updates a live owned operation. Preserve six minutes for work after capture.
 - Escape, source closure or a new source document revoke pending work. Destination closure alone preserves the carry. Check ownership after asynchronous waits, particularly before tab creation, insertion or focus changes.
@@ -116,6 +116,7 @@ For a retry decision, inspect `shouldRetrySourceJson`. HTTP 408, 429, 500, 502, 
 1. Reset per-attempt scroll roots and pasted-card state. Find the conversation's actual scroll container. On ChatGPT, inspect ancestors of structural turns before assuming the document scrolls.
 2. Go to the top and let the visible turn set settle. Exclude menus, navigation, suggestions, composer ancestors and extension UI. Only expand recognized content controls. For an active reply, check the source-bound snapshot before waiting for more text.
 3. Join overlapping windows in sequence. A fuller matching turn can replace partial text. Never downgrade to a shorter fragment. Matching ChatGPT IDs collapse duplicate renderings while distinct IDs preserve repeated messages. Other sites use exact role and text, which can collapse genuine repetitions.
+   For ordinary source turns, read the connected element’s rendered text. This preserves lines between displayed paragraphs, list items and code rows and omits CSS-hidden labels. When a turn contains UI that must be stripped (such as a Gemini welcome card), use the existing filtered copy instead. This does not change native history or destination chat detection.
    If the entire ordered snapshot has the same roles, source IDs and text as the collected transcript, skip alignment. For larger windows where every turn has an ID and all common role/ID pairs match uniquely in the same order, use those pairs directly. Missing IDs, duplicate collected IDs or repeated/out-of-order matches keep the existing alignment rules.
 4. Claude and ChatGPT pasted cards can remount. Preserve their owning user turn and read virtualized panel rows in index order. Close the panel after extraction. Never use broad page text to fill a gap.
 

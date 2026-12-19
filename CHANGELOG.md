@@ -6,6 +6,18 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Release the transfer when its source chat changes during an online summary (#298).** A second chat in the same tab could stay locked while the original summary was pending.
+  The page noticed the chat change, but the source transfer held its lock until the outstanding summary replied.
+  Release that lock on navigation and cancel the old summary waiter while keeping the destination tab open.
+  The next chat still requires a destination click. A late reply cannot paste, focus a tab or unlock the next transfer.
+  The regression deliberately holds the first reply while starting the second transfer, then delivers both a late success and a late failure in separate runs.
+
+- **Preserve visible line breaks when reading a source chat from the page.** A short handoff could join list items or two lines of code before a summary was ever requested.
+  Reading a detached copy lost browser layout and could also include labels hidden on the page.
+  Read the visible source turn directly if it has no extension UI or welcome block to exclude.
+  Keep the filtered path for turns that require exclusions; native history and destination paste checks are unchanged.
+  Chromium fixtures cover lists, paragraphs, explicit line breaks, preformatted code, hidden labels and inline text.
+
 - **Teach the orb once per browser profile.** Clicking the orb, opening its picker from the toolbar or dismissing the first-use tip keeps the same tip from reappearing on another supported AI site. This stores one boolean on this device, never chat text; it does not delay the orb or transfer. Previously dismissed tips on a site stay dismissed there.
 
 - **Do not replay an unconfirmed draft after the destination changes chats (#178).** A conversation change while verifying a paste could leave the full draft in the original tab and trigger a second write in a fresh tab.

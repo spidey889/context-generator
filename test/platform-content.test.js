@@ -2008,6 +2008,29 @@ test("DOM capture keeps short verified messages in short and long conversations"
   }
 });
 
+test("page capture reads source line breaks and does not import hidden labels into the handoff", async () => {
+  // Browsers render <br> and block boundaries on the live turn. A detached
+  // clone has no layout: its innerText is textContent, including hidden nodes.
+  const question = new FakeElement({ text: "Pass the last reply to my next chat.", attrs: { "data-message-author-role": "user" } });
+  const answer = new FakeElement({ text: "if ready:    ship()OLD_LABEL", attrs: { "data-message-author-role": "assistant" } });
+  answer.innerText = "if ready:\n    ship()";
+  const stop = new FakeElement({ tag: "button", attrs: { "data-testid": "stop-button" } });
+  const hooks = loadPlatformContent([question, answer, stop], "chatgpt.com");
+  await hooks.prepareSourceForCapture();
+  const capture = await hooks.scrapeConversationTextWhenReady();
+  assert.ok(capture.includes("ChatGPT: if ready:\n    ship()"), capture);
+  assert.doesNotMatch(capture, /OLD_LABEL/);
+});
+
+test("an empty rendered source turn does not recover the hidden raw text", () => {
+  const question = new FakeElement({ text: "Pass this actual message.", attrs: { "data-message-author-role": "user" } });
+  const hidden = new FakeElement({ text: "STALE_RENDERING", attrs: { "data-message-author-role": "assistant" } });
+  hidden.innerText = "";
+  const capture = loadPlatformContent([question, hidden], "chatgpt.com").scrapeConversationText();
+  assert.ok(capture.includes("Pass this actual message."));
+  assert.doesNotMatch(capture, /STALE_RENDERING/);
+});
+
 test("active-reply page snapshot retains short messages without waiting for generation", async () => {
   const question = new FakeElement({ text: `Long question ${"x".repeat(1300)}`, attrs: { "data-message-author-role": "assistant" } });
   const answer = new FakeElement({ text: "no", attrs: { "data-message-author-role": "user" } });
@@ -6100,6 +6123,67 @@ clockTest("paste recovery respects trusted Send, clear, Undo and edits", async (
     assert.notEqual(modal.style.display, "flex", `${hostname}: no unsolicited copy modal`);
     assert.equal(hooks.getOwnedLifecycleResourceCounts().intervals, 0);
     hooks.teardownContextGeneratorInstance();
+  }
+});
+
+clockTest("changing source chat during an online summary frees the new chat without letting the old reply touch it", async t => {
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const transcript = "Synthetic source conversation. ".repeat(450);
+  for (const lateReply of [{ ok: true, summary: "Old A" }, { ok: false, code: "summary_failed" }]) {
+    const pendingA = Promise.withResolvers(), pendingB = Promise.withResolvers(), revealA = Promise.withResolvers();
+    const requests = [], pastes = [], cancellations = [], reveals = [], ends = [], focus = [];
+    const h = loadPlatformContent([], "claude.ai", { initialScript, pathname: "/chat/A", visibilityState: "hidden",
+      runtimeSendMessage: async message => {
+        if (message.type === "SUMMARIZE_WITH_BACKEND") {
+          requests.push(message.transferId);
+          return requests.length === 1 ? pendingA.promise : pendingB.promise;
+        }
+        if (message.type === "CANCEL_TRANSFER") cancellations.push(message);
+        if (message.type === "REVEAL_DESTINATION_PROGRESS") { reveals.push(message); return revealA.promise; }
+        if (message.type === "END_DESTINATION_PROGRESS") ends.push(message);
+        if (message.type === "ACTIVATE_DESTINATION_TAB") focus.push(message);
+        if (message.type === "TRANSFER_TO_DESTINATION") {
+          pastes.push([message.transferId, message.text]); return { ok: true, userSent: true, timing: { tabId: 42 } };
+        }
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(h);
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} }; h.registerElementId("context-generator-overlay", overlay);
+    h.document.querySelector = () => null;
+    const start = (trace, suffix, tabId) => {
+      // Selecting B opens its handoff overlay just as selecting A did.
+      overlay.style.display = "block"; overlay.setAttribute("aria-hidden", "false");
+      h.markCaptureDone(trace, transcript + suffix);
+      return h.runContextFlow("grok", Promise.resolve({ tabId }), transcript + suffix, trace);
+    };
+    const a = h.beginTransferAttempt("grok", "destination tile");
+    const flowA = start(a, "A", 41);
+    await new Promise(setImmediate);
+    h.navigate("/chat/A"); assert.equal(h.beginTransferAttempt("grok", "destination tile"), null);
+    h.runtimeMessageListeners[0]({ type: "SUMMARY_NEAR_END", transferId: a.id }, { id: "cap-context-test" }, () => {});
+    await new Promise(setImmediate);
+    assert.deepEqual(reveals.map(m => [m.transferId, m.tabId]), [[a.id, 41]]);
+    h.navigate("/chat/B");
+    assert.deepEqual(requests, [a.id], "a route change does not start new remote work");
+    const b = h.beginTransferAttempt("grok", "destination tile");
+    assert.ok(b, "B can start while A's summary request is still blocked");
+    assert.deepEqual(cancellations.map(m => [m.transferId, m.preserveDestination]), [[a.id, true]], "never close another tab");
+    const flowB = start(b, "B", 42);
+    await new Promise(setImmediate);
+    revealA.resolve({ ok: true, revealed: true }); pendingA.resolve(lateReply); await flowA;
+    assert.deepEqual(ends.map(m => [m.transferId, m.tabId, m.failed]), [[a.id, 41, false]], "silent cleanup belongs only to A");
+    assert.equal(a.earlyDestinationTabId, undefined);
+    assert.deepEqual(focus, [], "a late A response cannot bring its old tab forward");
+    assert.equal(h.beginTransferAttempt("grok", "destination tile"), null, "old completion cannot clear B's running lock");
+    assert.equal(b.cancelled, undefined);
+    assert.deepEqual(pastes, []);
+    pendingB.resolve({ ok: true, summary: "Correct B" }); await flowB;
+    assert.deepEqual(requests, [a.id, b.id]);
+    assert.deepEqual(pastes, [[b.id, "Correct B"]]);
+    h.teardownContextGeneratorInstance();
   }
 });
 
