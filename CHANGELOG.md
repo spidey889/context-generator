@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Keep document boundaries in generated code examples.** A valid generated summary could contain a two-document YAML example, but the backend removed the literal `---` between its documents as decorative formatting. The formatter now preserves dash-only lines inside matched Markdown fences; separators outside, section checks and the fixed final greeting are unchanged. Verified with synthetic structured output, not a live provider or deployment.
+
 - **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
 
 
