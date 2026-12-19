@@ -4038,7 +4038,9 @@
                   editor_remounts: (diagnostics?.editor_remounts || 0) + (current.isConnected ? 0 : 1),
                   editor_last_error_code: reason }, "editor_remounted", reason);
                 if (current !== input) throw createPasteReplyError("PASTE_CONTEXT", reason);
-                if (destination.id !== "chatgpt") {
+                // Claude can clear a just-verified draft in the same connected
+                // composer too. Preserve its existing detached-editor discovery.
+                if (destination.id !== "chatgpt" && !(destination.id === "claude" && current.isConnected)) {
                   lastError = createDiagnosticError(`${destination.name} editor cleared the pasted context after first insert.`, reason);
                   continue;
                 }
@@ -4047,13 +4049,16 @@
                 // may receive one recovery write after rechecking ownership.
                 recoveringClear = true;
                 const unconfirmed = () => createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
-                if (alreadyPasted || guard.copyDismissed || !isLiveChatGptPasteEditor(input) || editorHasExistingDraft(input)) throw unconfirmed();
+                if (alreadyPasted || guard.copyDismissed || !input.isConnected || !isEditorReady(input) || editorHasExistingDraft(input)) throw unconfirmed();
                 await guard.checkActive();
                 if (guard.userHandled) return getTiming();
                 guard.check();
                 if (guard.copyDismissed || findReadyPlatformInput(destination) !== input || getDestinationConversationMessages().length) throw unconfirmed();
                 if (!editorContainsText(input, text, true)) {
-                  if (editorHasExistingDraft(input) || guard.insert(input, true) === false || !editorContainsText(getReadbackInput(), text, true)) throw unconfirmed();
+                  if (editorHasExistingDraft(input)) throw unconfirmed();
+                  if (destination.id === "claude") observe({ paste_attempts: ++attempts });
+                  if (guard.insert(input, true) === false || !editorContainsText(getReadbackInput(), text, true)) throw unconfirmed();
+                  if (destination.id === "claude") guard.recoveredInitialClear = true;
                   await delay(stabilityMs);
                   if (guard.userHandled) return getTiming();
                   guard.check();
@@ -4274,6 +4279,9 @@
           }
           // Preserve drafts restored on focus or typed while discovery waits.
           if (editorHasExistingDraft(input)) { draftPresent = true; reason = "editor_has_draft"; return; }
+          // A successful recovery during the initial stability check already
+          // used this transfer's one rewrite; do not refill it on activation.
+          if (pending.guard?.recoveredInitialClear) { reason = "paste_not_retained"; return; }
           if (!await checkRecovery(true) || verifiedInputBecameInert()) return;
           reason = "paste_not_retained";
           writeEntered = true;
