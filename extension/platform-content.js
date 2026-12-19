@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-claude-silent-native-readback-v290";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-authored-destination-welcome-v291";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -2451,7 +2451,22 @@
   }
 
   function getDestinationConversationMessages() {
-    return getConversationTurns({ destinationHistory: true }).filter(isUsefulConversationTurn);
+    return getConversationTurns({ destinationHistory: true }).filter((turn) => {
+      if (isUsefulConversationTurn(turn)) return true;
+      // A real user can quote a welcome label. An inferred author class, an
+      // assistant-shaped greeting, or the label by itself is still not history.
+      if (turn.role !== "User" || !["claude", "grok", "deepseek"].includes(currentPlatform.id)) return false;
+      const el = turn.element;
+      const userMarker = el.matches("[data-role='user' i], [data-role='human' i], [data-message-author-role='user' i], [data-message-author-role='human' i]")
+        || (currentPlatform.id !== "deepseek" && el.matches("[data-testid='user-message' i]"));
+      if (!userMarker || el.closest(SHORT_TURN_CONTROL_SELECTOR)) return false;
+      const text = el.querySelector(SHORT_TURN_CONTROL_SELECTOR) ? getCleanVisibleText(el, SHORT_TURN_CONTROL_SELECTOR) : turn.text;
+      return cleanText(text).toLowerCase().replace(/\u2019/g, "'")
+        .split(/[\n.!?…;:|•·–—]+/u).some(part => {
+          const words = part.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+          return words.length > 0 && !EMPTY_START_SCREEN_TEXTS.includes(words);
+        });
+    });
   }
 
   function scrollSourceConversationToTop() {
