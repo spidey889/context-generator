@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-claude-silent-native-readback-v290";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-dense-gemini-caret-v291";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -4440,8 +4440,9 @@
       return true;
     }
 
+    let selectedForDenseWrite = null;
     const canWrite = (requireFocus = true) => canWriteEditor(element, guard, writeAttempted, requireFocus);
-    const prepareRetry = () => {
+    const prepareRetry = (ownSelection = false) => {
       guard?.check();
       if (!canWrite(false)) return false;
       element.focus();
@@ -4455,7 +4456,8 @@
         insertionBlocked(guard, "draft_present");
         throw createDiagnosticError(`${destination.name} editor already contains an unsent draft. Use an empty chat or copy the context manually.`, "editor_has_draft");
       }
-      selectEditorContents(element);
+      const selected = selectEditorContents(element);
+      if (ownSelection) selectedForDenseWrite = selected;
       guard?.check();
       return canWrite();
     };
@@ -4488,7 +4490,7 @@
     const exactClaudeNativeWrite = destination.id === "claude" && hasText && editorVerificationCache?.actualText === text;
     let target = element;
     if (!hasText) {
-      if (!prepareRetry()) return false;
+      if (!prepareRetry(denseGemini)) return false;
       emittedInput = false; // A direct DOM write needs its existing notifications.
       observe({ insertion_method: "dom_text" });
       guard?.check();
@@ -4499,12 +4501,23 @@
     }
 
     if (!hasText) {
-      if (!prepareRetry()) return false;
+      if (!prepareRetry(denseGemini)) return false;
       guard?.check();
       element.textContent = text;
-      editorContainsText(element, text, true);
+      hasText = editorContainsText(element, text, true);
     }
 
+    // The dense write sets text directly, so the browser does not collapse
+    // our selection like a native edit. Leave the next keystroke at the end.
+    if (denseGemini && hasText && selectedForDenseWrite && element.contains(document.activeElement)) {
+      const selection = window.getSelection();
+      if (selection?.rangeCount === 1 && !selection.isCollapsed
+          && selection.getRangeAt(0) === selectedForDenseWrite
+          && selectedForDenseWrite.startContainer === element && selectedForDenseWrite.startOffset === 0
+          && selectedForDenseWrite.endContainer === element && selectedForDenseWrite.endOffset === element.childNodes.length) {
+        selection.collapseToEnd();
+      }
+    }
     dispatchEditorEvents(target, text, { skipBeforeInput: emittedInput || exactClaudeNativeWrite });
     if (target !== element) dispatchEditorEvents(element, text);
     return true;
@@ -4580,6 +4593,7 @@
     range.selectNodeContents(element);
     selection.removeAllRanges();
     selection.addRange(range);
+    return range;
   }
 
   function isFirefoxBrowser() {
