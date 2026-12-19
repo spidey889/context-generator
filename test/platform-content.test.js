@@ -1929,6 +1929,29 @@ test("DOM capture keeps short verified messages in short and long conversations"
   }
 });
 
+test("page capture reads source line breaks and does not import hidden labels into the handoff", async () => {
+  // Browsers render <br> and block boundaries on the live turn. A detached
+  // clone has no layout: its innerText is textContent, including hidden nodes.
+  const question = new FakeElement({ text: "Pass the last reply to my next chat.", attrs: { "data-message-author-role": "user" } });
+  const answer = new FakeElement({ text: "if ready:    ship()OLD_LABEL", attrs: { "data-message-author-role": "assistant" } });
+  answer.innerText = "if ready:\n    ship()";
+  const stop = new FakeElement({ tag: "button", attrs: { "data-testid": "stop-button" } });
+  const hooks = loadPlatformContent([question, answer, stop], "chatgpt.com");
+  await hooks.prepareSourceForCapture();
+  const capture = await hooks.scrapeConversationTextWhenReady();
+  assert.ok(capture.includes("ChatGPT: if ready:\n    ship()"), capture);
+  assert.doesNotMatch(capture, /OLD_LABEL/);
+});
+
+test("an empty rendered source turn does not recover the hidden raw text", () => {
+  const question = new FakeElement({ text: "Pass this actual message.", attrs: { "data-message-author-role": "user" } });
+  const hidden = new FakeElement({ text: "STALE_RENDERING", attrs: { "data-message-author-role": "assistant" } });
+  hidden.innerText = "";
+  const capture = loadPlatformContent([question, hidden], "chatgpt.com").scrapeConversationText();
+  assert.ok(capture.includes("Pass this actual message."));
+  assert.doesNotMatch(capture, /STALE_RENDERING/);
+});
+
 test("active-reply page snapshot retains short messages without waiting for generation", async () => {
   const question = new FakeElement({ text: `Long question ${"x".repeat(1300)}`, attrs: { "data-message-author-role": "assistant" } });
   const answer = new FakeElement({ text: "no", attrs: { "data-message-author-role": "user" } });

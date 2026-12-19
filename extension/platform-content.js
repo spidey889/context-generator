@@ -2422,7 +2422,7 @@
   }
 
   function getConversationReadinessSnapshot({ includeShort = false } = {}) {
-    const messageTurns = getConversationTurns({ includeShort })
+    const messageTurns = getConversationTurns({ includeShort, renderedSource: true })
       .filter(includeShort ? isUsefulConversationTurn : isDetectedConversationMessage);
     const scrollState = getSourceScrollState();
     return {
@@ -4733,12 +4733,11 @@
       .replace(/[^\p{L}\p{N}]+/gu, " ").trim().toLowerCase();
   }
 
-  function getCleanVisibleText(element, extraExclusion = null) {
+  function getCleanVisibleText(element, extraExclusion = null, renderedSource = false) {
     if (!element) return "";
-    const clone = element.cloneNode(true);
     // Gemini’s history scroller can match the generic markdown selector. Strip
     // welcome text from its copy while retaining any real messages beside it.
-    clone.querySelectorAll?.([
+    const exclude = [
       ...(currentPlatform.id === "gemini" ? [GEMINI_WELCOME_SELECTOR] : []),
       ...(extraExclusion ? [extraExclusion] : []),
       `#${BUBBLE_ID}`,
@@ -4752,13 +4751,21 @@
       "#context-generator-error-overlay",
       "#context-generator-fallback-modal",
       "[data-context-generator-owned='true']"
-    ].join(",")).forEach((node) => node.remove());
-
+    ].join(",");
+    // Only a connected, rendered element has layout-aware innerText. A
+    // detached clone folds adjacent blocks together and includes hidden text.
+    // Keep the exclusion path when a turn contains our UI or a welcome card.
+    if (renderedSource && element.isConnected && !element.querySelector(exclude)) {
+      const rendered = element.innerText;
+      if (typeof rendered === "string") return cleanText(rendered);
+    }
+    const clone = element.cloneNode(true);
+    clone.querySelectorAll?.(exclude).forEach((node) => node.remove());
     return cleanText(clone.innerText || clone.textContent || "");
   }
 
   function scrapeConversationText() {
-    const messageTurns = getConversationTurns({ includeShort: true });
+    const messageTurns = getConversationTurns({ includeShort: true, renderedSource: true });
     return createConversationCaptureFromMessageTurns(messageTurns);
   }
 
@@ -4777,7 +4784,7 @@
   }
 
   async function scrapeConversationTextForTransfer() {
-    const initialMessageTurns = getConversationTurns({ includeShort: true });
+    const initialMessageTurns = getConversationTurns({ includeShort: true, renderedSource: true });
     const initialCapture = createConversationCaptureFromMessageTurns(initialMessageTurns);
     if (isSourceReplyInProgress()) return initialCapture;
     // Every chat enters the same capture loop. The loop itself decides when it is done from
@@ -5246,7 +5253,7 @@
   }
 
   function getRenderedConversationSnapshot() {
-    const turns = getConversationTurns({ includeShort: true })
+    const turns = getConversationTurns({ includeShort: true, renderedSource: true })
       .filter(isUsefulConversationTurn)
       .map((turn) => ({ ...turn, text: cleanText(turn.text) }));
 
@@ -5402,7 +5409,7 @@
     ].join(",");
   }
 
-  function getConversationTurns({ includeShort = false, destinationHistory = false } = {}) {
+  function getConversationTurns({ includeShort = false, destinationHistory = false, renderedSource = false } = {}) {
     const selectors = [...currentPlatform.conversationSelectors, ...GENERIC_CONVERSATION_SELECTORS];
     const candidates = [];
     const platformInput = findPlatformInput();
@@ -5411,7 +5418,7 @@
       if (!isConversationCandidateElement(element, platformInput)) return;
 
       const role = getConversationRole(element);
-      let text = attachCapturedPastedContent(element, role, getCleanVisibleText(element));
+      let text = attachCapturedPastedContent(element, role, getCleanVisibleText(element, null, renderedSource));
       if (!text || (!includeShort && !destinationHistory && text.length < 2)) return;
       if (text.length < 3 && (includeShort || destinationHistory)) {
         // A button label can inherit the surrounding message role; it is not a turn.
