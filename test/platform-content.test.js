@@ -2431,8 +2431,11 @@ for (const mode of ["inert", "disabled", "detached", "hidden", "before-write", "
       assert.equal(sibling.value, "");
       assert.equal(notice["copy-again"].textContent, "Copy Summary");
       assert.deepEqual(clipboard, [], "No automatic copy");
+      notice["copy-again"].replaceChildren = (...children) => { notice["copy-again"].children = children; };
       await notice["copy-again"].onclick();
       assert.deepEqual(clipboard, [carry], "Manual copy must give the full summary, not the partial draft");
+      assert.deepEqual(notice["copy-again"].children.map(child => child.textContent), ["✓ Copied"],
+        "Copy must take the successful path, not the clipboard-failure fallback");
       assert.equal(writes, 1, "Copy must not retry the native paste");
       assert.equal(old.textContent, partial);
       assert.equal(sibling.value, "");
