@@ -192,10 +192,12 @@ function initializeRemoteControls() {
   remoteControls.refresh().catch(() => {});
 }
 
+const openSourceRepairs = new Map();
 chrome.runtime.onInstalled.addListener(initializeBackground);
 chrome.runtime.onStartup.addListener(initializeBackground);
 
 chrome.tabs.onRemoved?.addListener((tabId) => {
+  openSourceRepairs.delete(tabId);
   // Only losing the source cancels. A closed destination uses fresh-tab recovery
   // once the carry is ready, without discarding capture or provider work.
   for (const operation of transferOperations.values()) {
@@ -206,6 +208,7 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
 });
 
 chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
+  if (changeInfo.url || changeInfo.status === "loading") openSourceRepairs.delete(tabId);
   if (changeInfo.status !== "loading") {
     // A same-document chat switch need not start a load. Remember a departure
     // even if the user comes back before the pending browser lookup resolves.
@@ -3376,18 +3379,42 @@ async function ensureNetworkJsonHook(tabId) {
   } catch { return false; }
 }
 
-async function ensureSourceContentScripts(tabId, platform) {
+async function ensureSourceContentScripts(tabId, platform, verifyAll = false) {
+  let hookReady, captureScript;
   if (platform === "claude") {
-    await ensureClaudeJsonHook(tabId);
-    await ensureContentScript(tabId, "claude-json-capture.js");
+    hookReady = await ensureClaudeJsonHook(tabId); captureScript = "claude-json-capture.js";
   } else if (platform === "chatgpt") {
-    await ensureChatGptJsonHook(tabId);
-    await ensureContentScript(tabId, "chatgpt-json-capture.js");
+    hookReady = await ensureChatGptJsonHook(tabId); captureScript = "chatgpt-json-capture.js";
   } else if (["gemini", "grok", "deepseek"].includes(platform)) {
-    await ensureNetworkJsonHook(tabId);
-    await ensureContentScript(tabId, "network-json-capture.js");
+    hookReady = await ensureNetworkJsonHook(tabId); captureScript = "network-json-capture.js";
   } else return false;
-  return ensureContentScript(tabId, PLATFORM_CONTENT_SCRIPT);
+  const captureReady = await ensureContentScript(tabId, captureScript);
+  const pageReady = await ensureContentScript(tabId, PLATFORM_CONTENT_SCRIPT);
+  return verifyAll ? hookReady && captureReady && pageReady : pageReady;
+}
+
+function repairOpenSourceTab(tab) {
+  const platform = getPlatformFromUrl(tab.url), previous = openSourceRepairs.get(tab.id);
+  // The worker boots to deliver install/startup. Both enumerate tabs; only share
+  // an actual in-flight repair of the very same URL, not a stale "ping succeeded".
+  if (previous?.url === tab.url && Date.now() - previous.at < SOURCE_MESSAGE_TIMEOUT_MS) {
+    previous.requestedAgain = true;
+    return previous.promise;
+  }
+  const job = { url: tab.url, at: Date.now(), requestedAgain: false };
+  openSourceRepairs.set(tab.id, job);
+  job.promise = (async () => {
+    if (await ensureSourceContentScripts(tab.id, platform, true) || !job.requestedAgain || openSourceRepairs.get(tab.id) !== job) return;
+    // A failed first stage still gets the independent lifecycle repair it would
+    // have had before, provided this is still the same supported page.
+    const here = await chrome.tabs.get(tab.id);
+    if (openSourceRepairs.get(tab.id) === job && here.url === job.url && (!here.pendingUrl || here.pendingUrl === job.url)) {
+      await ensureSourceContentScripts(tab.id, platform, true);
+    }
+  })().catch(() => {}).finally(() => {
+    if (openSourceRepairs.get(tab.id) === job) openSourceRepairs.delete(tab.id);
+  });
+  return job.promise;
 }
 
 async function injectIntoOpenSupportedTabs() {
@@ -3396,7 +3423,7 @@ async function injectIntoOpenSupportedTabs() {
     await Promise.all(
       tabs
         .filter((tab) => tab.id && getPlatformFromUrl(tab.url))
-        .map(tab => ensureSourceContentScripts(tab.id, getPlatformFromUrl(tab.url)))
+        .map(repairOpenSourceTab)
     );
   } catch (error) {
     console.debug("[Context Generator Relay] Startup content script injection skipped:", error?.message || error);

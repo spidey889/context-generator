@@ -6,6 +6,9 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Avoid installing the page scripts twice on a single browser startup.** Overlapping worker and browser initialization still discover all open AI tabs. Each unchanged tab receives one set of scripts, not two; a reload or update still gets a fresh installation, and a partial failure retains its repair opportunity.
+
+
 - **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
 
 
