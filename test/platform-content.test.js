@@ -72,8 +72,15 @@ test("destination picker opens one authorized background tab without waiting on 
       await drain();
       assert.ok(checks >= 1, "opening the picker warms the worker");
       assert.deepEqual(worker.operations.created, [], "opening the picker alone cannot open a tab");
-      const tile = hooks.document.getElementById("context-generator-destination-sheet").querySelectorAll(".context-generator-destination-tile")[1];
+      const picker = hooks.document.getElementById("context-generator-destination-sheet");
+      const tile = picker.querySelectorAll(".context-generator-destination-tile")[1];
       tile.click(); tile.click();
+      const handoff = hooks.document.getElementById("context-generator-overlay");
+      assert.equal(picker.getAttribute("aria-hidden"), "true", "selection dismisses the picker before any async work completes");
+      assert.equal(picker.style.display, "none");
+      assert.notEqual(tile.querySelector(".context-generator-tile-detail").textContent, "Opening…");
+      assert.equal(handoff?.style.display, "flex");
+      assert.equal(handoff?.style.opacity, "1", "readable without waiting for an animation frame");
       await drain();
       if (!warm) {
         assert.equal(worker.operations.gotten.includes(source.id), false, "pending worker policy is not permission");

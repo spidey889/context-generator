@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-claude-silent-native-readback-v290";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-direct-picker-handoff-v292";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -8533,26 +8533,7 @@
       addOwnedEventListener(button, "click", (event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (button.dataset.contextGeneratorLoading === "true") return;
-        button.dataset.contextGeneratorLoading = "true";
-        button.setAttribute("aria-busy", "true");
-        sheet.dataset.contextGeneratorPhase = "choosing";
-        sheet.querySelectorAll(".context-generator-destination-tile").forEach((tile) => {
-          if (tile === button) tile.dataset.contextGeneratorSelected = "true";
-          else tile.dataset.contextGeneratorDismissed = "true";
-        });
-        // Inline importance beats Dark Reader's injected attribute rules. Keep the
-        // selected treatment inline too, so it still wins over idle/hover colors.
-        button.style.setProperty("border-color", "rgba(210,190,241,0.62)", "important");
-        button.style.setProperty("background", "linear-gradient(135deg,rgba(155,123,215,0.2),rgba(255,255,255,0.055))", "important");
-        button.style.setProperty("box-shadow", "inset 0 1px 0 rgba(255,255,255,0.11),0 12px 30px rgba(0,0,0,0.22),0 0 28px rgba(141,108,207,0.16)", "important");
-        spinner.style.display = "block";
-        sheet.setAttribute("aria-busy", "true");
-        sheet.querySelectorAll(".context-generator-destination-tile").forEach((tile) => {
-          tile.tabIndex = -1;
-          tile.setAttribute("aria-disabled", "true");
-        });
-        detail.textContent = "Opening…";
+        if (isRunning || !isDestinationSheetOpen()) return;
         startDestinationTransfer(option.id);
       });
 
@@ -8882,6 +8863,12 @@
     // can expand from the same place instead of popping into the viewport center.
     await delay(DESTINATION_TRANSFER_PRESS_MS);
     checkTransferDeadline(trace);
+    rememberDestinationSheetOrigin();
+    hideDestinationSheet({ preserveBackdrop: true, restoreFocus: false });
+    await delay(DESTINATION_HANDOFF_OVERLAP_MS);
+  }
+
+  function rememberDestinationSheetOrigin() {
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
     const sheetRect = sheet?.getBoundingClientRect?.();
     pendingHandoffOrigin = sheetRect
@@ -8892,8 +8879,6 @@
           height: sheetRect.height
         }
       : null;
-    hideDestinationSheet({ preserveBackdrop: true, restoreFocus: false });
-    await delay(DESTINATION_HANDOFF_OVERLAP_MS);
   }
 
   function warmDestinationConnections() {
@@ -9408,7 +9393,9 @@
       // A validated worker reply supersedes the page's bootstrap cache, even
       // if that disk read hasn't finished. Without a reply, retain the startup
       // barrier: an unread cached stop must not become an implicit allow.
-      if (!await refreshRemoteControls()) await remoteControlsReady;
+      const controls = refreshRemoteControls();
+      showOverlay(destinationId, { replacePicker: true });
+      if (!await controls) await remoteControlsReady;
       checkTransferDeadline(trace);
       const hasSavedConversation = hasSavedSourceConversation();
       const useClaudeJson = hasSavedConversation && currentPlatform.id === "claude" && jsonCaptureEnabled();
@@ -9432,12 +9419,9 @@
         rejectEmptyChat();
         return;
       }
-      // Selection starts the handoff even when the prefetched native read is
-      // still pending. Preserve its ownership while the picker fades away.
-      await transitionDestinationSheetToHandoff(trace);
+      // The handoff is already on screen. Its animation never gates the
+      // authorized background tab or the capture.
       checkTransferDeadline(trace);
-      showOverlay(destinationId);
-      releaseDestinationSheetBackdrop();
       reportCaptureProgress(trace, useClaudeJson || useChatGptJson || useNetworkJson ? `${currentPlatform.id}-json` : "structured");
       advanceTransferTelemetryStage(trace, "capture_started");
       if (!useClaudeJson && !useChatGptJson && !useNetworkJson) await prepareSourceForCapture();
@@ -10269,7 +10253,8 @@
     }
   }
 
-  function showOverlay(destinationId = null) {
+  function showOverlay(destinationId = null, { replacePicker = false } = {}) {
+    if (replacePicker) rememberDestinationSheetOrigin();
     traceChatGptCapture("handoff");
     hideErrorOverlay(undefined, { immediate: true });
     ensureFloatingOverlay();
@@ -10293,12 +10278,14 @@
       setHandoffProgress("capture", "active", destinationName);
       stopHandoffCountdown();
       overlay.classList.remove("context-generator-handoff-entering");
-      overlay.style.opacity = "0";
+      // Make the card readable as soon as it replaces the picker. Only the
+      // movement depends on an animation frame, not whether the card is visible.
+      overlay.style.opacity = replacePicker ? "1" : "0";
       overlay.style.display = "flex";
       overlay.style.transform = getHandoffStartTransform(overlay);
       pendingHandoffOrigin = null;
       if (scrim) {
-        scrim.style.opacity = "0";
+        scrim.style.opacity = replacePicker ? "1" : "0";
         scrim.style.display = "block";
       }
       if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
@@ -10316,6 +10303,11 @@
           if (scrim) scrim.style.opacity = "1";
         });
       }
+    }
+
+    if (replacePicker) {
+      hideDestinationSheet({ immediate: true, preserveBackdrop: true, restoreFocus: false });
+      releaseDestinationSheetBackdrop();
     }
 
     if (bubble) {
