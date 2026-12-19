@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-claude-silent-native-readback-v290";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-post-paste-source-ownership-v291";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1471,7 +1471,7 @@
       });
       confirmedPaste = pasteResponse;
       stopPendingSourceCopy(transferTrace);
-      if (pasteResponse.userSent === true) dismissPendingSourceCopy(transferTrace);
+      if (pasteResponse.userSent === true) dismissOwnedSourceCopy(transferTrace);
       mergeTransferDiagnostics(transferTrace, pasteResponse?.diagnostics);
       checkTransferDeadline(transferTrace);
       clearHandoffCopyAction();
@@ -1982,9 +1982,10 @@
     } catch {}
   }
 
-  function dismissPendingSourceCopy(trace) {
+  function dismissOwnedSourceCopy(trace) {
     const modal = document.getElementById("context-generator-fallback-modal");
-    if (trace.pendingSourceCopy?.offered && modal?.contextGeneratorRecovery?.transferId === trace.id)
+    // The ordinary post-paste backup can replace the pending offer before its timer fires.
+    if (modal?.contextGeneratorRecovery?.transferId === trace.id && !modal.contextGeneratorDestinationCopy)
       modal.contextGeneratorClose?.({ restoreFocus: false });
   }
 
@@ -2028,7 +2029,7 @@
     const offer = trace.pendingSourceCopy = { pending: true, offered: false, stale: false, timer: null, revoke() {
       offer.stale = true;
       stopPendingSourceCopy(trace);
-      dismissPendingSourceCopy(trace);
+      dismissOwnedSourceCopy(trace);
     } };
     addOwnedEventListener(window, "pagehide", offer.revoke);
     offer.timer = setTimeout(() => {
