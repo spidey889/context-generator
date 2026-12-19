@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Teach the orb once per browser profile.** Clicking the orb, opening its picker from the toolbar or dismissing the first-use tip keeps the same tip from reappearing on another supported AI site. This stores one boolean on this device, never chat text; it does not delay the orb or transfer. Previously dismissed tips on a site stay dismissed there.
+
 - **Do not replay an unconfirmed draft after the destination changes chats (#178).** A conversation change while verifying a paste could leave the full draft in the original tab and trigger a second write in a fresh tab.
   The worker treated a change before editor discovery like a change after a possible write. It now requires an explicit pre-editor stop before retaining the existing fresh-tab recovery.
   If the first editor might hold the carry, keep the existing unconfirmed result and manual copy. Do not open, focus or write to another destination.

@@ -6377,6 +6377,98 @@ clockTest("a still-pending handoff clipboard call is logged as unconfirmed, neve
   assert.doesNotMatch(JSON.stringify(recovery), /PRIVATE/);
 });
 
+clockTest("dismissing the first-use tip once hides it across supported AI sites, not across browser profiles", async () => {
+  const key = "context-generator-onboarding-dismissed-v2";
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  function profile() {
+    const values = {}, listeners = new Set(), writes = [];
+    return { writes, get: async k => ({ [k]: values[k] }), changed: listener => listeners.add(listener),
+      set: async record => {
+        writes.push(record);
+        Object.assign(values, record);
+        for (const listener of listeners) listener(Object.fromEntries(Object.entries(record).map(([k,v]) => [k,{newValue:v}])), "local");
+      } };
+  }
+  function page(host, store) {
+    const hooks = loadPlatformContent([], host, { storageGet: store.get, storageSet: store.set, onStorageListener: store.changed });
+    const siteValues = new Map();
+    hooks.window.localStorage = { getItem: k => siteValues.get(k) ?? null, setItem: (k,v) => siteValues.set(k,v) };
+    installRecoveryDialogDom(hooks);
+    const orb = hooks.document.createElement("button");
+    orb.id = "context-generator-bubble";
+    hooks.document.body.appendChild(orb);
+    const getTip = () => hooks.document.getElementById("context-generator-onboarding");
+    return { hooks, show: () => hooks.maybeShowOnboardingNudge(orb),
+      visible: () => getTip()?.style.display === "flex", dismiss: () => getTip().children.at(-1).click(), siteValues };
+  }
+  const shared = profile(), src = page("claude.ai", shared), openDestination = page("chatgpt.com", shared);
+  src.show(); openDestination.show();
+  await sleep(750);
+  assert.equal(src.visible(), true, "New users can discover the orb.");
+  assert.equal(openDestination.visible(), true);
+  src.dismiss();
+  src.dismiss();
+  await sleep(40);
+  assert.equal(src.visible(), false);
+  assert.equal(openDestination.visible(), false, "A destination that was already open should not keep coaching.");
+  for (const host of ["gemini.google.com", "grok.com", "chat.deepseek.com"]) {
+    const dest = page(host, shared); dest.show();
+    await sleep(750);
+    assert.equal(dest.visible(), false, "Do not repeat the same tip on " + host);
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(shared.writes)), [{ [key]: true }], "One local boolean, not chat content or an account ID.");
+  const fresh = page("chatgpt.com", profile()); fresh.show(); await sleep(750);
+  assert.equal(fresh.visible(), true, "A new profile still sees the tip.");
+});
+
+clockTest("first-use preference never blocks the orb or resurrects a retired page", async () => {
+  let release, readCount = 0;
+  const hooks = loadPlatformContent([], "claude.ai", { storageGet: () => {
+    readCount++; return new Promise(resolve => { release = resolve; });
+  } });
+  installRecoveryDialogDom(hooks);
+  const orb = hooks.document.createElement("button"); orb.id = "context-generator-bubble";
+  hooks.document.body.appendChild(orb);
+  for (let i = 0; i < 8; i++) hooks.maybeShowOnboardingNudge(orb);
+  assert.equal(readCount, 1);
+  assert.equal(orb.disabled, undefined);
+  await new Promise(resolve => setTimeout(resolve, 800));
+  assert.equal(hooks.document.getElementById("context-generator-onboarding"), null, "Never flash a dismissed tip while the preference is unknown.");
+  hooks.teardownContextGeneratorInstance();
+  release({});
+  await new Promise(resolve => setTimeout(resolve, 800));
+  assert.equal(hooks.document.getElementById("context-generator-onboarding"), null);
+});
+
+clockTest("first-use tip respects a legacy site dismissal and recovers if extension storage fails", async () => {
+  const key = "context-generator-onboarding-dismissed-v2", values = new Map([[key, "true"]]);
+  let readCount = 0, writes = 0;
+  const setup = () => {
+    const h = loadPlatformContent([], "claude.ai", { storageGet: async () => { throw Error("Unavailable"); },
+      storageSet: async () => { writes++; throw Error("Unavailable"); } });
+    installRecoveryDialogDom(h);
+    h.window.localStorage = { getItem: k => { readCount++; return values.get(k); }, setItem: (k,v) => values.set(k,v) };
+    const orb = h.document.createElement("button"); orb.id = "context-generator-bubble";
+    h.document.body.appendChild(orb); return { h, orb };
+  };
+  const old = setup();
+  for (let i = 0; i < 6; i++) old.h.maybeShowOnboardingNudge(old.orb);
+  await new Promise(resolve => setTimeout(resolve, 800));
+  assert.equal(old.h.document.getElementById("context-generator-onboarding"), null);
+  assert.equal(readCount, 1, "Don't synchronously read website storage every time the composer moves.");
+  assert.equal(writes, 0, "An origin's pre-existing flag is never promoted to a profile preference.");
+  values.clear();
+  const fresh = setup();
+  fresh.h.maybeShowOnboardingNudge(fresh.orb);
+  await new Promise(resolve => setTimeout(resolve, 800));
+  const tip = fresh.h.document.getElementById("context-generator-onboarding");
+  assert.equal(tip.style.display, "flex");
+  tip.children.at(-1).click();
+  await new Promise(setImmediate);
+  assert.equal(tip.style.display, "none");
+  assert.equal(values.get(key), "true");
+});
+
 function installRecoveryDialogDom(hooks) {
   const create = tag => {
     const node = new FakeElement({ tag });
