@@ -3659,6 +3659,29 @@ test("latest-run cache receipt preserves original provider metadata", () => {
   });
 });
 
+test("latest-run receipt persists only the known Gemini peer outcome in local stats", async () => {
+  const key = "context-generator-last-transfer-stats-v1";
+  let latest;
+  const hooks = loadPlatformContent([], "chatgpt.com", { storageSet: payload => {
+    latest = JSON.parse(JSON.stringify(payload[key]));
+    return Promise.resolve();
+  } });
+  for (const [model, outcome] of [["gemini-3.6-flash", "cancelled"], ["gemini-3.6-flash", "failed"],
+    ["gemini-3.6-flash", "completed"], ["gemini-4-hydrogen", "cancelled"], ["unrelated", "cancelled"], ["gemini-3.6-flash", "private"]]) {
+    const trace = hooks.createTransferTrace("claude", "test");
+    trace.marks.push({
+      label: "summary done", deltaMs: 0, totalMs: 0, detail: { background: {
+        source: "backend", backend: { model: "gemini-4-hydrogen", modelsTried: ["gemini-3.6-flash", "gemini-4-hydrogen"],
+          geminiRacePeer: { model, outcome, message: "PRIVATE_RACE_SENTINEL" } }
+      } }
+    });
+    await hooks.persistLatestTransferStats(trace, 25);
+    assert.deepEqual(latest.summary.geminiRacePeer, model === "gemini-3.6-flash" && outcome !== "private"
+      ? { model, outcome } : undefined);
+    assert.doesNotMatch(JSON.stringify(latest.summary), /PRIVATE_RACE_SENTINEL/);
+  }
+});
+
 test("latest-run receipt preserves the exact raw scraped text", () => {
   const hooks = loadPlatformContent([]);
   const exactText = "Claude conversation:\n\nUser: Keep <tags>, & symbols, 'quotes', and line breaks.\n\nClaude: Exactly.";

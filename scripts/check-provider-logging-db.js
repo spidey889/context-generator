@@ -47,6 +47,17 @@ async function checkProviderLogging(db, sql) {
         contract.validate(sample) !== null); checks++;
     }
   }
+  if (JSON.stringify(rules.model.values) !== JSON.stringify(oldRules.model.values)) {
+    for (const [provider, ids] of Object.entries(contract.models)) for (const model of ids) {
+      if (oldRules.model.values.includes(model)) continue;
+      for (const testedProvider of Object.keys(contract.models)) {
+        const sample = { ...base, provider: testedProvider, model };
+        const stored = (await db.query("select public.is_valid_provider_failure($1::jsonb) valid", [JSON.stringify(sample)])).rows[0].valid;
+        assert.equal(stored, provider === testedProvider, "new model must match its own provider");
+        assert.equal(stored, contract.validate(sample) !== null); checks += 2;
+      }
+    }
+  }
   return checks;
 }
 module.exports = { checkProviderLogging };

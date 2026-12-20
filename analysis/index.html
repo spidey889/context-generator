@@ -931,12 +931,20 @@
         return "Not recorded - run a new transfer";
       }
       if ((summary.fallback?.used || tried.length > 1) && servedModel) {
-        // Only attempts before the served model belong in the failure list.
         const servedIndex = tried.lastIndexOf(servedModel);
-        const failedModels = servedIndex >= 0 ? tried.slice(0, servedIndex) : tried;
+        const preceding = servedIndex >= 0 ? tried.slice(0, servedIndex) : tried;
+        // The parallel Gemini peer can appear on either side of the winner.
+        const pair = ["gemini-3.6-flash", "gemini-4-hydrogen"];
+        const peer = summary.geminiRacePeer;
+        const knownPeer = peer && pair.includes(servedModel) && pair.includes(peer.model)
+          && servedModel !== peer.model && servedIndex >= 0 && tried.includes(peer.model)
+          && ["failed", "cancelled", "completed"].includes(peer.outcome);
+        const outcomes = { failed: "failed", cancelled: "cancelled after the other model finished", completed: "completed; not used" };
+        const attempted = knownPeer && !preceding.includes(peer.model) ? [...preceding, peer.model] : preceding;
         return [
           "Tried this run",
-          ...failedModels.map((model) => `${formatModelDisplayName(model)} — failed`),
+          ...attempted.map((model) => `${formatModelDisplayName(model)} — ${knownPeer && model === peer.model
+            ? outcomes[peer.outcome] : "failed"}`),
           `${formatModelDisplayName(servedModel)} — served`
         ].join("\n");
       }
@@ -955,6 +963,7 @@
         "local-direct": "Local carry",
         "gemini-3.6-flash": "Gemini 3.6 Flash",
         "gemini-3.5-flash-lite": "Gemini 3.5 Flash-Lite",
+        "gemini-4-hydrogen": "Gemini 4 Hydrogen",
         "ministral-14b-2512": "Ministral 3 14B",
         "inclusionai/ling-3.1-flash": "Space Bunny 2",
         "dots-studio/dots-3-note-preview:free": "Dots3-Note Preview",

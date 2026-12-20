@@ -6,6 +6,9 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-20
 
+- **Preview a two-model Gemini race without changing production routing.** An enabled preview starts Gemini 3.6 Flash and Gemini 4 Hydrogen together, each with its own funded reservation. The first complete accepted result cancels the other request and no partial output is shown. Flash-Lite remains a sequential fallback if both fail and quota permits. Both initial requests may still be billed. Google routes regular 3.5 Flash to 3.6, so it would not be independent. Offline tests use fake timing and responses, not live Gemini speed or quality measurements.
+  Latest Run distinguishes a cancelled peer from a genuine failure. A preview’s signed receipts now wait for their original configured backend if the extension is switched to production or another preview. Offline restarts verify that a receipt reaches only its issuing preview, including when a failed local queue write requires recovery from active storage.
+
 - **Avoid repeating a complete multiline paste in Claude (#347).** In offline Chromium, a native paste could fill a Claude-style paragraph editor while the extension did not observe its input event.
   The browser rendered extra line breaks around the paragraphs. The old exact-text check missed the complete write and sent a full-text edit request, which the fixture editor appended.
   Count this silent write as complete only when every plain paragraph reconstructs its original line and the complete text is visible. Do not substitute the existing partial-match threshold.

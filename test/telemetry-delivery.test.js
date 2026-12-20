@@ -45,7 +45,7 @@ function profile(local = {}, session = {}) {
   return { local: structuredClone(local), session: structuredClone(session) };
 }
 
-function worker(fetchImpl, shared = profile(), now = NOW, version = "1.4.6", consent = null) {
+function worker(fetchImpl, shared = profile(), now = NOW, version = "1.4.6", consent = null, endpoints = null) {
   const listeners = {};
   const alarms = [];
   // Scoped timer tests supply a live clock; restart/retry fixtures can still
@@ -92,7 +92,11 @@ function worker(fetchImpl, shared = profile(), now = NOW, version = "1.4.6", con
   };
   vm.createContext(sandbox);
   new vm.Script(LARGE_TRANSFER).runInContext(sandbox);
-  COMPILED_WORKER.runInContext(sandbox);
+  const workerSource = endpoints ? new vm.Script(SOURCE
+    .replace(/(const SUMMARY_BACKEND_URL = )"[^"]+"/, (_, name) => name + JSON.stringify(endpoints.summary))
+    .replace(/(const TELEMETRY_ENDPOINT_URL = )"[^"]+"/, (_, name) => name + JSON.stringify(endpoints.telemetry)),
+    { filename: "background.js" }) : COMPILED_WORKER;
+  workerSource.runInContext(sandbox);
   const evaluate = expression => new vm.Script(expression).runInContext(sandbox);
   return {
     shared, listeners, alarms, clock, evaluate,
@@ -723,6 +727,129 @@ test("a signed receipt retained after a queue write failure is replayed after re
   assert.equal(recovered.status, "started", "Summary proof cannot invent a paste outcome.");
   assert.equal(recovered.last_stage, "summary_completed");
   assert.doesNotMatch(JSON.stringify(shared), /PRIVATE_SUMMARY|PRIVATE_TRANSCRIPT/);
+});
+
+test("a queued preview receipt waits through endpoint switches and worker restart for its issuing backend", async () => {
+  const endpoints = origin => ({ summary: origin + "/api/summarize", telemetry: origin + "/api/telemetry" });
+  const firstHost = endpoints("https://cap-test-preview-a.vercel.app");
+  const secondHost = endpoints("https://cap-test-preview-b.vercel.app");
+  const shared = profile({ [OUTBOX]: [{ payload: payload(90), deliveryId: id(120) }] });
+  const proof = "e".repeat(64);
+  const confirmedAt = new Date(NOW).toISOString();
+  const request = [], deliveries = [];
+  const first = worker(async (url, options) => {
+    request.push([url, JSON.parse(options.body)]);
+    if (url === firstHost.summary) return { ok: true, status: 200, json: async () => ({
+      summary: "PRIVATE_SYNTHETIC_SUMMARY", summaryProofV3: proof,
+      summaryConfirmedAt: confirmedAt, summaryModel: "gemini-4-hydrogen"
+    }) };
+    return rejection(503, "temporary");
+  }, shared, NOW, "40.0.1", null, firstHost);
+  await first.settled();
+  assert.deepEqual(request, [], "preview does not drain the existing production outbox");
+  assert.equal((await first.ack(event(1, { lastStage: "summary_request_started" }))).ok, true);
+  assert.equal((await first.evaluate(`summarizeWithBackend("PRIVATE_SYNTHETIC_TRANSCRIPT", "${id(1)}")`)).summary, "PRIVATE_SYNTHETIC_SUMMARY");
+  assert.equal((await first.ack(event(1, { lastStage: "completed", status: "succeeded" }))).ok, true);
+  await first.settled();
+  assert.ok(request.some(row => row[0] === firstHost.summary && row[1].telemetry.attempt_id === id(1)));
+  const respond = (url, options) => {
+    const data = JSON.parse(options.body);
+    deliveries.push([url, data, options.redirect]);
+    return data.summary_proof && url !== firstHost.telemetry ? rejection(422, "invalid_payload") : success();
+  };
+  const prod = worker(respond, shared, NOW + 1000);
+  await prod.settled();
+  assert.deepEqual(deliveries.map(row => row[1].attempt_id), [id(90)], "production drains its own queue only, without inheriting preview backoff");
+  const other = worker(respond, shared, NOW + 2000, "40.0.1", null, secondHost);
+  await other.settled();
+  assert.equal(deliveries.length, 1, "other preview cannot replay the original preview queue");
+  assert.equal((await other.ack(event(2))).ok, true);
+  await other.settled();
+  assert.equal(deliveries[1][0], secondHost.telemetry, "another preview can deliver its own entries");
+  const restored = worker(respond, shared, NOW + 60000, "40.0.1", null, firstHost);
+  await restored.settled();
+  assert.deepEqual(deliveries.map(row => row[0]), [
+    "https://context-generator-five.vercel.app/api/telemetry", secondHost.telemetry, firstHost.telemetry
+  ]);
+  const [, reported, redirect] = deliveries.at(-1);
+  assert.equal(redirect, "error");
+  assert.equal(reported.summary_proof, proof);
+  assert.equal(reported.model, "gemini-4-hydrogen");
+  assert.equal(reported.status, "succeeded");
+  assert.equal(reported.last_stage, "completed");
+  assert.equal(reported.summary_confirmed_at, confirmedAt);
+  assert.doesNotMatch(JSON.stringify(reported), /vercel\.app|PRIVATE_SYNTHETIC/);
+  assert.deepEqual(shared.local[OUTBOX], []);
+});
+
+test("the issuing preview retains its fallback receipt when queue writes fail and the endpoint changes", async () => {
+  const endpoints = { summary: "https://cap-recovery-preview.vercel.app/api/summarize",
+    telemetry: "https://cap-recovery-preview.vercel.app/api/telemetry" };
+  const shared = profile(), proof = "d".repeat(64), confirmedAt = new Date(NOW).toISOString();
+  const first = worker(async url => {
+    if (url === endpoints.telemetry) return rejection(503, "temporary");
+    assert.equal(url, endpoints.summary);
+    first.evaluate(`const original = chrome.storage.local.set;
+      chrome.storage.local.set = entries => Object.hasOwn(entries, ${JSON.stringify(OUTBOX)})
+        ? Promise.reject(new Error("queue unavailable")) : original(entries);`);
+    return { ok: true, status: 200, json: async () => ({ summary: "PRIVATE_SYNTHETIC_SUMMARY",
+      summaryProofV3: proof, summaryConfirmedAt: confirmedAt, summaryModel: "gemini-4-hydrogen" }) };
+  }, shared, NOW, "40.0.1", null, endpoints);
+  await first.settled();
+  await first.ack(event(1, { lastStage: "summary_request_started" }));
+  await first.settled();
+  assert.equal((await first.evaluate(`summarizeWithBackend("PRIVATE_SYNTHETIC_TRANSCRIPT", "${id(1)}")`)).summary, "PRIVATE_SYNTHETIC_SUMMARY");
+  await first.settled();
+  assert.ok(!shared.local[OUTBOX].some(row => row.payload.summary_proof === proof), "proof exists only in active recovery storage");
+  assert.match(JSON.stringify(shared.session[ACTIVE]), new RegExp(proof));
+  const production = worker(() => assert.fail("the preview must not replay via production"), shared, NOW + 1000);
+  await production.settled();
+  assert.match(JSON.stringify(shared.session[ACTIVE]), new RegExp(proof));
+  const posts = [];
+  const resumed = worker((url, options) => {
+    assert.equal(url, endpoints.telemetry);
+    posts.push(JSON.parse(options.body));
+    return success();
+  }, shared, NOW + 60000, "40.0.1", null, endpoints);
+  await resumed.settled();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].summary_proof, proof);
+  assert.equal(posts[0].status, "started", "proof alone must still never imply the paste was successful");
+  assert.equal(posts[0].last_stage, "summary_completed");
+  assert.doesNotMatch(JSON.stringify(posts[0]), /PRIVATE_SYNTHETIC|vercel\.app/);
+  assert.deepEqual(shared.local[OUTBOX], []);
+});
+
+test("an unbound Hydrogen receipt is never sent to production or guessed to belong to a preview", async () => {
+  const receipt = payload(1, { last_stage: "summary_completed", summary_proof: "a".repeat(64),
+    summary_confirmed_at: new Date(NOW).toISOString(), model: "gemini-4-hydrogen" });
+  const shared = profile({ [OUTBOX]: [{ payload: receipt, deliveryId: id(2) }] });
+  const nope = () => assert.fail("no trustworthy issuing backend is known");
+  const prod = worker(nope, shared);
+  await prod.settled();
+  const other = worker(nope, shared, NOW + 1000, "40.0.1", null, {
+    summary: "https://unrelated-preview.vercel.app/api/summarize",
+    telemetry: "https://unrelated-preview.vercel.app/api/telemetry"
+  });
+  await other.settled();
+  assert.equal(shared.local[OUTBOX].length, 1, "do not drop unbound proof on an endpoint mismatch");
+  assert.equal(shared.local[OUTBOX][0].payload.summary_proof, receipt.summary_proof);
+  const expired = worker(nope, shared, NOW + 7 * 24 * 60 * 60 * 1000 + 1);
+  await expired.settled();
+  assert.deepEqual(shared.local[OUTBOX], [], "the ordinary age bound still applies");
+});
+
+test("a mismatched or unapproved summary and telemetry endpoint does not send stored records", async () => {
+  for (const endpoints of [
+    { summary: "https://a.vercel.app/api/summarize", telemetry: "https://b.vercel.app/api/telemetry" },
+    { summary: "https://a.vercel.app.example.invalid/api/summarize", telemetry: "https://a.vercel.app.example.invalid/api/telemetry" }
+  ]) {
+    const shared = profile({ [OUTBOX]: [{ payload: payload(42), deliveryId: id(43) }] });
+    const background = worker(() => assert.fail("unsafe pairing cannot deliver"), shared, NOW, "40.0.1", null, endpoints);
+    await background.settled();
+    assert.equal((await background.ack(event())).ok, false);
+    assert.equal(shared.local[OUTBOX].length, 1);
+  }
 });
 
 test("invalid reports and unavailable stores are not acknowledged as durably accepted", async () => {

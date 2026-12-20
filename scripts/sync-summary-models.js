@@ -46,6 +46,10 @@ function catalogs(config) {
   route(summary.tokenharborBackup, "tokenharbor");
   assert.equal(summary.gemini.length, 2, "Keep primary and fallback Gemini slots");
   summary.gemini.forEach(id => route(id, "gemini"));
+  if (summary.geminiPreviewAlternate !== undefined) {
+    route(summary.geminiPreviewAlternate, "gemini");
+    assert.ok(!summary.gemini.includes(summary.geminiPreviewAlternate), "Gemini preview must use a distinct model");
+  }
   route(summary.mistral, "mistral");
   for (const provider of ["openrouter", "tokenharbor"]) route(config.largeSummary[provider], provider);
   return {

@@ -36,6 +36,7 @@ const PROVIDER_FIRST_ANSWER_TIMEOUT_MS = 30000;
 const SUMMARY_HEARTBEAT_INTERVAL_MS = 15000;
 const SUMMARY_HEARTBEAT_CHUNK = `\n${" ".repeat(2048)}\n`;
 const [GEMINI_PRIMARY_MODEL, FLASH_LITE_FALLBACK_MODEL] = SUMMARY_MODEL_CONFIG.summary.gemini;
+const GEMINI_PREVIEW_MODEL = SUMMARY_MODEL_CONFIG.summary.geminiPreviewAlternate;
 const GEMINI_GENERATE_CONTENT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 const MISTRAL_CHAT_COMPLETIONS_URL = "https://api.mistral.ai/v1/chat/completions";
 const LOCAL_DIRECT_MODEL = "local-direct";
@@ -262,7 +263,8 @@ async function handler(req, res) {
   try {
     controller.signal.throwIfAborted();
     return await handleSummary(validation.messages ? validation.conversation.trim() : validation.conversation, responseChannel, {
-      ...requestContext, messages: validation.messages, platform: validation.platform
+      ...requestContext, messages: validation.messages, platform: validation.platform,
+      sourceInputChars: validation.conversation.length
     });
   } catch (error) {
     if (!controller.signal.aborted) throw error;
@@ -380,6 +382,7 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
         model: providerResult.model,
         modelReason: providerResult.modelReason,
         modelsTried: providerResult.modelsTried,
+        ...(providerResult.geminiRacePeer ? { geminiRacePeer: providerResult.geminiRacePeer } : {}),
         tokenharborModelsTried: providerResult.tokenharborModelsTried,
         mistralModelsTried: providerResult.mistralModelsTried,
         openrouterModelsTried: providerResult.openrouterModelsTried,
@@ -590,8 +593,18 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     const configured = routes.flatMap((route, index) => route.provider.id === item.provider.id ? [{ ...route, index }] : []);
     return configured.length ? configured : [{ ...item, skipReason: item.disabled ? "disabled" : "missing_key" }];
   });
+  // Preview only: deployment alone never changes spend or live routing.
+  const geminiIndex = GEMINI_PREVIEW_MODEL && requestContext.reserveFunded && !largeInput
+    && (requestContext.sourceInputChars ?? conversation.length) <= LARGE_CONVERSATION_THRESHOLD
+    && process.env.VERCEL_ENV === "preview" && process.env.GEMINI_PARALLEL_PREVIEW_ENABLED === "true"
+    ? plannedRoutes.findIndex(route => route.provider.id === "gemini" && !route.skipReason) : -1;
+  // Keep the same time allocations. The preview's extra model only shifts
+  // diagnostic positions, so after the pair Lite has a separate route index.
+  const routeOrder = (route, model = route.model) => (route.index ?? 0) + 1
+    + (geminiIndex >= 0 && route.index != null
+      && (route.provider.id === "mistral" || model === FLASH_LITE_FALLBACK_MODEL) ? 1 : 0);
   const skipRemaining = (start, reason) => {
-    for (const route of plannedRoutes.slice(start)) recordSkip(route.provider.id, route.model, route.skipReason || reason, (route.index ?? 0) + 1);
+    for (const route of plannedRoutes.slice(start)) recordSkip(route.provider.id, route.model, route.skipReason || reason, routeOrder(route));
   };
 
   const modelsTried = [];
@@ -618,28 +631,31 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     ? Math.min(PROVIDER_ATTEMPT_TIMEOUT_MS, Math.floor((REMOTE_CHAIN_BUDGET_MS - PROVIDER_ATTEMPT_TIMEOUT_MS) / fallbackCount))
     : PROVIDER_ATTEMPT_TIMEOUT_MS;
   let lastProviderFailure = null;
+  let fundedBudgetUnavailable = false;
   let contextRefusals = 0;
 
   let racing = false, nextRoute = 0;
   let limitedCandidate;
   const activeSince = new Map();
-  async function runRoutes(start, end, context) {
+  async function runRoutes(start, end, context, pilot) {
     for (let plannedIndex = start; plannedIndex < end; plannedIndex++) {
       const route = plannedRoutes[plannedIndex];
       context.signal?.throwIfAborted();
       const index = route.index ?? 0;
       if (route.skipReason || unavailableProviders.has(route.provider.id)) {
-        recordSkip(route.provider.id, route.model, route.skipReason || "account_unavailable", index + 1);
+        recordSkip(route.provider.id, route.model, route.skipReason || "account_unavailable", routeOrder(route));
         continue;
       }
-      const { provider, model, apiKey } = route;
+      const { provider, apiKey } = route;
+      const model = pilot?.model || route.model;
+      const routeIndex = routeOrder(route, model);
       const startedAt = Date.now();
       const remainingMs = deadline - startedAt;
       if (remainingMs <= 0) { skipRemaining(plannedIndex, "route_budget_exhausted"); break; }
       let routeBudgetMs = index === 0 ? PROVIDER_ATTEMPT_TIMEOUT_MS : fallbackBudgetMs;
       if (sharedFreeWindow && ["tokenharbor", "openrouter"].includes(provider.id)) {
         const freeRemainingMs = freeDeadline - startedAt;
-        if (freeRemainingMs <= 0) { recordSkip(provider.id, model, "route_budget_exhausted", index + 1); continue; }
+        if (freeRemainingMs <= 0) { recordSkip(provider.id, model, "route_budget_exhausted", routeIndex); continue; }
         const remainingOpenRouterRoutes = routes.slice(index).filter(item => item.provider.id === "openrouter" && !unavailableProviders.has(item.provider.id)).length;
         if (provider.id === "tokenharbor") {
           tokenharborDeadline ??= Math.min(freeDeadline, startedAt + (bothGatewaysConfigured
@@ -651,19 +667,30 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         }
       }
       const requestBudgetMs = Math.min(context.hedgePrimary ? freeDeadline - startedAt : routeBudgetMs, remainingMs);
-      if (requestBudgetMs <= 0) { recordSkip(provider.id, model, "route_budget_exhausted", index + 1); continue; }
+      if (requestBudgetMs <= 0) { recordSkip(provider.id, model, "route_budget_exhausted", routeIndex); continue; }
       activeSince.set(provider.id, startedAt);
-      const earlierModels = modelsTried.slice();
-      modelsTried.push(model);
-      if (provider.id === "tokenharbor") tokenharborModelsTried.push(model);
-      if (provider.id === "openrouter") openrouterModelsTried.push(model);
-      if (provider.id === "mistral") mistralModelsTried.push(model);
+      let earlierModels, failureAtDispatch;
+      const markAttempt = () => {
+        earlierModels = modelsTried.slice();
+        failureAtDispatch = lastProviderFailure;
+        modelsTried.push(model);
+        if (provider.id === "tokenharbor") tokenharborModelsTried.push(model);
+        if (provider.id === "openrouter") openrouterModelsTried.push(model);
+        if (provider.id === "mistral") mistralModelsTried.push(model);
+      };
+      if (!pilot) markAttempt();
       try {
         const result = await createSummaryWithProvider({
           provider, apiKey, profile, model, requestBudgetMs,
           initialMessages: provider.id === "gemini" ? geminiMessages : fallbackMessages,
           requestContext: { ...context, requestDeadline: startedAt + requestBudgetMs,
-            inputChars: conversation.length, routeIndex: index + 1,
+            inputChars: conversation.length, routeIndex,
+            ...(pilot ? { maxAttempts: 1, onStart() {
+              markAttempt();
+              if (pilot.state) pilot.state.dispatched = true;
+              context.onStart?.();
+            }, ...(pilot.requireComplete ? { rejectResult: candidate => /^STOP$/i.test(candidate.finishReason)
+              ? null : "stream_incomplete" } : {}) } : {}),
             ...(largeInput ? { maxAttempts: 1, firstAnswerTimeoutMs: PROVIDER_ATTEMPT_TIMEOUT_MS } : {}),
             ...(singleLarge ? { allowEndpointContextError: provider.id === "openrouter", rejectResult: candidate => /^(?:length|max_tokens|max_output_tokens)$/i.test(candidate.finishReason)
               ? "large_token_limit" : null } : {}),
@@ -671,8 +698,11 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
               && apiKey === tokenharborBackupApiKey.trim() && apiKey !== tokenharborApiKey?.trim() ? "backup" : "primary" } : {}) }
         });
         context.signal?.throwIfAborted();
+        if (pilot?.state) pilot.state.accepted = true;
         timings[`${provider.id}Ms`] += result.providerMs;
-        const modelReason = racing ? model + " won the overlapping provider requests" : earlierModels.length
+        const geminiOverlapped = pilot?.requireComplete && modelsTried.includes(GEMINI_PREVIEW_MODEL)
+          && modelsTried.includes(GEMINI_PRIMARY_MODEL);
+        const modelReason = racing || geminiOverlapped ? model + " won the overlapping provider requests" : earlierModels.length
           ? `${earlierModels.join(" -> ")} failed; fell back to ${model}`
           : `${model} served as the first model in the configured chain`;
         const candidate = {
@@ -680,7 +710,9 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
           failureDiagnostics: lastProviderFailure ? providerFailureDiagnostics(lastProviderFailure) : undefined,
           fallback: earlierModels.length ? createFallbackMetadata({
             attempted: true, used: true, servedBy: provider.id, model,
-            reason: racing ? "Earlier provider still pending at 45 seconds" : getProviderFailureReason(lastProviderFailure)
+            reason: geminiOverlapped ? "First complete preview Gemini result"
+              : racing ? "Earlier provider still pending at 45 seconds"
+              : getProviderFailureReason(pilot ? failureAtDispatch : lastProviderFailure)
           }) : createFallbackMetadata()
         };
         // A useful limited answer stays available while the peer and any
@@ -694,6 +726,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
       } catch (error) {
         requestContext.signal?.throwIfAborted();
         if (context.signal?.aborted) return;
+        if (pilot?.state) pilot.state.failed = true;
         timings[`${provider.id}Ms`] += Date.now() - startedAt;
         // Only fixed diagnostics are allowed in receipts/logs, never upstream bodies.
         lastProviderFailure = error?.publicMessage ? error : createProviderError(provider,
@@ -713,7 +746,14 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
           // a new gateway answer nor invite the worker to replay it as parts.
           if (answerExposed) break;
         }
-        if (error?.code === "funded_budget_unavailable") { skipRemaining(plannedIndex, "funded_budget_refused"); break; }
+        if (error?.code === "funded_budget_unavailable") {
+          fundedBudgetUnavailable = true;
+          if (pilot) {
+            recordSkip(provider.id, model, "funded_budget_refused", routeIndex);
+            skipRemaining(plannedIndex + 1, "funded_budget_refused");
+          } else skipRemaining(plannedIndex, "funded_budget_refused");
+          break;
+        }
       } finally {
         activeSince.delete(provider.id);
       }
@@ -772,7 +812,46 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
       nextRoute = freeRouteCount;
     }
   }
-  const result = await runRoutes(nextRoute, plannedRoutes.length, requestContext);
+  if (geminiIndex >= nextRoute) {
+    const earlierResult = await runRoutes(nextRoute, geminiIndex, requestContext);
+    if (earlierResult) return earlierResult;
+    const pilotStartedAt = Date.now();
+    const primary = new AbortController(), backup = new AbortController();
+    const flash = { model: GEMINI_PRIMARY_MODEL };
+    const hydrogen = { model: GEMINI_PREVIEW_MODEL };
+    const withSignal = controller => requestContext.signal
+      ? AbortSignal.any([requestContext.signal, controller.signal]) : controller.signal;
+    // Keep the streaming API/watchdog, but do not publish either candidate's
+    // text until it completes and is accepted. A loser never reaches the client.
+    const onDelta = requestContext.onDelta && (() => {});
+    const first = runRoutes(geminiIndex, geminiIndex + 1, {
+      ...requestContext, signal: withSignal(primary), onDelta
+    }, { requireComplete: true, state: flash });
+    // Start both reservations together. Each dispatch still requires its own
+    // atomic reservation and uses its existing time slice, never a fresh chain.
+    const second = runRoutes(geminiIndex + 1, geminiIndex + 2, {
+      ...requestContext, signal: withSignal(backup), onStart: undefined, onDelta
+    }, { model: GEMINI_PREVIEW_MODEL, requireComplete: true, state: hydrogen });
+    let winner = await Promise.race([first.then(value => value || second), second.then(value => value || first)]);
+    requestContext.signal?.throwIfAborted();
+    if (winner) {
+      const hydrogenWon = winner.model === GEMINI_PREVIEW_MODEL;
+      const peer = hydrogenWon ? flash : hydrogen;
+      // A failed attempt stays a failure. A reservation that did not dispatch
+      // is not an attempt, and only this local receipt needs the peer outcome.
+      if (peer.dispatched) winner.geminiRacePeer = { model: peer.model,
+        outcome: peer.failed ? "failed" : peer.accepted ? "completed" : "cancelled" };
+      (hydrogenWon ? primary : backup).abort();
+    } else if (!fundedBudgetUnavailable) {
+      // Flash-Lite retains its existing sequential fallback, never a third
+      // in-flight lane. One attempt per Gemini model in this preview.
+      winner = await runRoutes(geminiIndex + 1, geminiIndex + 2, requestContext, {});
+    }
+    timings.geminiMs = Date.now() - pilotStartedAt;
+    if (winner) return { ...winner, geminiMs: timings.geminiMs };
+    nextRoute = geminiIndex + 2;
+  }
+  const result = !fundedBudgetUnavailable && await runRoutes(nextRoute, plannedRoutes.length, requestContext);
   if (result) return result;
   if (singleLarge) {
     // Only a fully observed, explicit capacity refusal can change routing.
