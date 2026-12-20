@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-closed-paste-recovery-v325";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-claude-paragraph-readback-v326";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -4570,13 +4570,11 @@
       }
     }
 
-    // An editor may consume beforeinput as a request for a second insertion.
-    // Claude's native insertText can complete without a trusted input event;
-    // use exact visible readback, not the command result or a partial match.
-    // Rich editors can render a Windows CRLF as one LF. All other characters must still match.
-    const nativeReadback = editorVerificationCache?.actualText;
-    const exactClaudeNativeWrite = destination.id === "claude" && hasText && (nativeReadback === text
-      || (nativeReadback?.length < text.length && text.includes("\r\n") && nativeReadback === text.replace(/\r\n/g, "\n")));
+    // A site may consume a synthetic beforeinput as a second insertion.
+    // A silent native write in Claude needs complete evidence, not the usual
+    // partial readback threshold or the native command's return value.
+    const exactClaudeNativeWrite = !emittedInput && destination.id === "claude" && hasText
+      && claudeNativeReadbackMatches(element, text, editorVerificationCache?.actualText);
     let target = element;
     if (!hasText) {
       if (!prepareRetry(denseGemini)) return false;
@@ -4610,6 +4608,32 @@
     dispatchEditorEvents(target, text, { skipBeforeInput: emittedInput || exactClaudeNativeWrite });
     if (target !== element) dispatchEditorEvents(element, text);
     return true;
+  }
+
+  function claudeNativeReadbackMatches(element, text, readback) {
+    if (readback === text) return true;
+    const expected = text.replace(/\r\n/g, "\n");
+    if (readback === expected) return true;
+
+    // Chromium can put each inserted line in its own plain paragraph, so
+    // innerText adds layout breaks. Rebuild every original line from that
+    // specific shape; do not overlook changes to words or code indentation.
+    if (!readback || !element.matches(".ProseMirror") || !expected.includes("\n")) return false;
+    const lines = expected.split("\n");
+    const paragraphs = element.childNodes;
+    if (paragraphs?.length !== lines.length) return false;
+    for (let i = 0; i < paragraphs.length; i++) {
+      const paragraph = paragraphs[i];
+      if (paragraph.localName !== "p" || paragraph.textContent.replace(/\u00a0/g, " ") !== lines[i].replace(/\u00a0/g, " ")) return false;
+      for (const child of paragraph.childNodes) {
+        if (child.nodeType === 3 || (!lines[i] && paragraph.childNodes.length === 1 && child.localName === "br")) continue;
+        return false;
+      }
+    }
+    // Exact underlying lines are not enough if some of the draft is hidden.
+    // Only after that check, ignore visual line/space expansion in the live readback.
+    const visual = value => value.replace(/[ \u00a0]+/g, " ").replace(/\n+/g, "\n");
+    return visual(readback) === visual(expected);
   }
 
   function setChatGptEditorText(element, text, guard = null, singleWrite = false) {
