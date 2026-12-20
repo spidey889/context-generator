@@ -61,8 +61,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   Tests cover repeated words under different IDs, a growing answer, and moved windows. The collected transcript stays the same; no changes to summarization, navigation or paste.
 - After Gemini receives a line-dense handoff, typing a follow-up now appends it instead of replacing the entire draft. A changed focus or selection is left alone.
 
-- **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
-
+- **Keep a waiting paste bound to the selected source chat (#168).** Switching from source chat A to B while the destination editor was loading could paste A’s summary anyway, then report a failure.
+  The pre-write check now compares the selected source conversation and remembers a departure even if the user returns to A. Changing only the URL fragment or switching browser focus does not cancel.
+  If the source changes before writing, keep the existing tabs open and cancel without replaying or sending. If the destination already confirmed the write, Latest Run keeps it completed. A missing acknowledgement is not counted as success.
+  A restarted worker that no longer has the original operation asks the source page to confirm the still-pending transfer before writing.
+  The simulated picker-to-destination test covered switching before and after writing, leaving and returning, and worker restart with the original or a different source. It checked write counts, source copy UI and private diagnostics.
+  At the time of the fix, 1,324 offline tests, three slow tests and ten Firefox code checks passed locally. These checks did not run an installed browser or a live ChatGPT session.
 
 - **Wake an unloaded DeepSeek destination before paste (#180).** An inactive tab could have the right URL while the browser had discarded or frozen its page.
   Ordinary background delivery expects a running script, so it could exhaust its wait without writing.
