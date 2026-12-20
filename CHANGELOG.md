@@ -11,6 +11,11 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   New production receipts are explicitly bound to the production endpoint. Preview receipts still wait for their original preview if the worker is switched, including after restart.
   The existing Hydrogen database migration and matching Edge and relay validators must be verified before this routing change goes live. Tests exercise mocked provider work and local receipt processing; no live model availability, quality or speed was measured.
 
+- **Keep an unrelated draft when Escape stops a transfer (#362).** A transfer-created tab used to close based only on its new-chat URL, even after the user typed there.
+  Escape still stops delivery immediately on the source or destination, without waiting for a page reply or changing Copy Summary recovery.
+  All five destination adapters now check their own document for a usable empty composer and no history, recheck it immediately before requesting native closure, and leave the tab open when unsure.
+  No draft text goes to the worker or diagnostics. A tab that loads, navigates, refuses the page close or owns a draft stays available.
+  Synthetic transfers cover typed and empty composers on all five destinations, plus later typing, navigation and missing replies. Installed Brave verifies trusted Escape for both empty and typed composers.
 - **Keep the source tab active while preparing a summary (#432).** Selecting a destination still starts loading its tab in the background.
   Previously, reaching the last five seconds of an estimate or seeing the final headings in a preview could reveal the destination before a summary arrived.
   Neither signal can switch tabs now. The source handoff keeps showing progress until the complete carry is ready and paste starts.

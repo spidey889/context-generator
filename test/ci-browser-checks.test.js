@@ -73,7 +73,7 @@ test("each Brave plan runs exclusive checks first, then one uninterrupted shared
       assert.equal(new Set(checks.map(check => check.id)).size, checks.length, "Fixture IDs must be unique.");
       const firstShared = checks.findIndex(check => !check.exclusive);
       assert.deepEqual(checks.slice(0, firstShared).map(check => check.id),
-        ["escape-source", "escape-destination", "local-transfer"]);
+        ["escape-source", "escape-destination", "escape-destination-draft", "local-transfer"]);
       assert.ok(checks.slice(firstShared).every(check => !check.exclusive),
         "An exclusive fixture in the shared queue would wait for all running fixtures.");
     }

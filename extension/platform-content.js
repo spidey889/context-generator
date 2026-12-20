@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-focus-when-paste-starts-v328";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-confirm-empty-cancelled-tab-v329";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -631,7 +631,9 @@
   }
   let activeTransferTrace = null;
   const activePasteGuards = new Map();
+  const CANCELLED_CLOSE_EDITS = ["beforeinput", "input", "compositionstart", "paste", "drop"];
   const cancelledTransferIds = new Map();
+  let cancelledDestinationClose = null;
   let runningResetTimer = null;
   let reservedActionCluster = null;
   let reservedComposerSurface = null;
@@ -809,6 +811,7 @@
     if (!instanceActive) return;
     stopDomCaptureSizeCheck(activeTransferTrace);
     editorVerificationCache = null;
+    releaseCancelledDestinationClose();
     instanceActive = false;
     clearPickerJsonCapture();
     sourceReplySnapshot = null;
@@ -956,6 +959,14 @@
         preservePasteBackup: _sender?.id === extensionRuntime.id && message.preservePasteBackup === true
       });
       sendResponse({ ok: true });
+      return false;
+    }
+    if (message?.type === "CHECK_CANCELLED_DESTINATION_CLOSE" || message?.type === "CLOSE_CANCELLED_DESTINATION") {
+      let ok = false;
+      try {
+        if (_sender?.id === extensionRuntime.id) ok = handleCancelledDestinationClose(message);
+      } catch { /* Uncertain page state must never cause a close. */ }
+      sendResponse({ ok, transferId: message.transferId, requestId: message.requestId });
       return false;
     }
     if (message?.type === "CHECK_SOURCE_CHAT_OWNER") {
@@ -1778,6 +1789,64 @@
     if (!preservePasteBackup && recovery?.transferId === transferId) recovery.dismiss();
     if (ownsStatus) document.getElementById(DESTINATION_STATUS_ID)?.remove();
     cancelSourceTransfer(transferId, activeTransferTrace, { notifyWorker });
+  }
+
+  function emptyCancelledDestinationEditor(message) {
+    if (!instanceActive || cancelledTransferIds.get(message.transferId) !== false
+        || !message.requestId || !Number.isFinite(message.deadlineAt) || Date.now() >= message.deadlineAt
+        || document.readyState !== "complete" || document.visibilityState === "prerender"
+        || window.location.href !== message.url
+        || !DESTINATION_LANDING_PATHS[currentPlatform.id]?.includes(window.location.pathname.replace(/\/+$/, "") || "/")
+        || (activeTransferTrace && !activeTransferTrace.completed)
+        || [...activePasteGuards.keys()].some(id => id !== message.transferId)) return null;
+    const state = observeDestinationPageState();
+    if (state.destination_loading !== false || state.destination_error_prompt !== false
+        || state.destination_challenge_prompt !== false || state.destination_auth_prompt === true
+        || getDestinationConversationMessages().length) return null;
+    const input = findReadyPlatformInput(currentPlatform);
+    // A retained editor behind a modal, unrendered text, images or a file-only
+    // draft are not proof of an untouched composer.
+    if (!input?.isConnected || isModalEditorCandidate(input) || input.closest("[aria-hidden='true']")
+        || getElementText(input) || input.textContent?.trim() || editorHasExistingDraft(input)
+        || Array.from(document.querySelectorAll("input[type='file']")).some(field => field.files?.length)) return null;
+    return input;
+  }
+
+  function releaseCancelledDestinationClose(proof = cancelledDestinationClose) {
+    if (!proof || cancelledDestinationClose !== proof) return;
+    cancelledDestinationClose = null;
+    clearTimeout(proof.timer);
+    proof.route?.dispose();
+    CANCELLED_CLOSE_EDITS.forEach(type => removeOwnedEventListener(document, type, proof.onEdit, true));
+  }
+
+  function handleCancelledDestinationClose(message) {
+    if (message.type === "CHECK_CANCELLED_DESTINATION_CLOSE") {
+      releaseCancelledDestinationClose();
+      const input = emptyCancelledDestinationEditor(message);
+      if (!input) return false;
+      const proof = { requestId: message.requestId, transferId: message.transferId, url: message.url,
+        deadlineAt: message.deadlineAt, input };
+      const retire = () => releaseCancelledDestinationClose(proof);
+      // An edit can begin before text becomes readable, e.g. IME or paste.
+      // Watch only that composer and only while this one-use proof is live.
+      proof.onEdit = event => { if (event.isTrusted && input.contains(event.target)) retire(); };
+      cancelledDestinationClose = proof;
+      proof.route = createConversationGuard("The destination changed.", location => location.href, retire);
+      CANCELLED_CLOSE_EDITS.forEach(type => addOwnedEventListener(document, type, proof.onEdit, true));
+      proof.timer = setTimeout(retire, Math.max(0, proof.deadlineAt - Date.now()));
+      return true;
+    }
+    const checked = cancelledDestinationClose;
+    if (!checked || checked.requestId !== message.requestId || checked.transferId !== message.transferId
+        || checked.url !== message.url || checked.deadlineAt !== message.deadlineAt) return false;
+    releaseCancelledDestinationClose(checked);
+    const input = emptyCancelledDestinationEditor(message);
+    if (!input || input !== checked.input) return false;
+    // Re-read and close in the same document task, with no cross-process gap
+    // where an older empty reply could authorize closing a different draft.
+    window.close();
+    return window.closed === true;
   }
 
   function handleTransferEscape(event) {
