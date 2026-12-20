@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-destination-welcome-history-v315";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-recovery-unknown-v316";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -4374,6 +4374,9 @@
       }
     } catch (error) {
       reason = globalThis.CapTransferDiagnostics?.errorCode(error, "unknown_error") || "unknown_error";
+      // Reply failures are useful transfer codes, but not retention reasons.
+      // A lost or malformed reply does not prove a timeout or a failed write.
+      if (["message_reply_missing", "message_reply_invalid", "message_transport_failed"].includes(reason)) reason = "unknown_error";
       if (["transfer_timeout", "conversation_changed", "user_cancelled"].includes(reason)) {
         needsCopy = false;
         pending.guard?.reportRetention("retention_unknown", reason, "unknown");
