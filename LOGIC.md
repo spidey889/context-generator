@@ -276,6 +276,8 @@ These timers are nested. A pending paste belongs to the source chat selected in 
 
 ### Composer and controls
 
+Overlapping browser and worker startup scans still discover open supported tabs. A tab at the same URL shares its in-flight script repair. Navigation, reload or removal ends that sharing. If the first repair fails, an overlapping request can retry after confirming the tab still points to the same page.
+
 The source card announces a transfer starting, a real online summary request, and a paste attempt to screen readers. Cosmetic captions and countdown ticks do not announce new work. Short local carries skip the online-summary announcement.
 
 A visible inline image in the selected rich composer counts as an unsent draft even if there are no words. Check again after focus and before retrying an insertion; use the existing Copy Summary recovery. Hidden placeholders and control icons are not draft content.
