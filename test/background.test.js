@@ -700,7 +700,7 @@ for (const scenario of ["prepared", "replacement", "uncertain lookup"]) {
   });
 }
 
-for (const stop of ["source closure", "Escape"]) test(`a tab creation already submitted before ${stop} is cleaned up without delivery`, async () => {
+for (const stop of ["source closure", "Escape"]) test(`a tab creation already submitted before ${stop} cannot deliver`, async () => {
   let finishCreation, creationStarted;
   const started = new Promise(resolve => { creationStarted = resolve; });
   const sourceTab = { id: 9, windowId: 1, index: 0 };
@@ -713,7 +713,8 @@ for (const stop of ["source closure", "Escape"]) test(`a tab creation already su
   else await harness.closeTab(9);
   finishCreation();
   assert.equal((await pending).code, "user_cancelled");
-  assert.deepEqual(harness.operations.removed, [100]);
+  assert.deepEqual(harness.operations.removed, stop === "Escape" ? [] : [100],
+    "Escape cannot prove a late-created page is untouched; interruption cleanup is unchanged.");
   assert.ok(harness.operations.sent.every(({ message }) => message.type !== "PASTE_CONTEXT" && message.type !== "CONTEXT_GENERATOR_PING"));
 });
 
@@ -1138,35 +1139,73 @@ test("manual takeover handles timeout cancellation acknowledgement without closi
   assert.deepEqual(harness.operations.removed, []);
 });
 
-test("Escape cancels Claude delivery but keeps a tab that switched chats", async () => {
+const allowLocalClose = message => ({ ok: true, transferId: message.transferId, requestId: message.requestId });
+const closeRequests = h => h.operations.sent.filter(({ message }) => message.type === "CLOSE_CANCELLED_DESTINATION");
+
+test("Escape asks only an eligible settled Claude landing to close itself", async () => {
   const landing = "https://claude.ai/new", other = "https://claude.ai/chat/other";
   for (const [name, url, pendingUrl, close] of [
     ["redirect", landing, null, true],
     ["fragment", landing + "/#editor", null, true],
-    ["loading", "about:blank", landing, true],
+    ["loading", "about:blank", landing, false],
     ["saved chat", other, null, false],
     ["switch in progress", landing, other, false],
-    ["switched and returned", landing, null, false]
+    ["switched and returned", landing, null, false],
+    ["reloaded to same URL", landing, null, false],
+    ["discarded", landing, null, false]
   ]) {
     const sourceTab = { id: 9, windowId: 1, index: 0 };
-    const h = loadBackgroundForTransferTest({ sourceTab });
+    const h = loadBackgroundForTransferTest({ sourceTab, sendMessageImpl: (_tabId, message, target) => {
+      if (message.type.endsWith("CANCELLED_DESTINATION_CLOSE") || message.type === "CLOSE_CANCELLED_DESTINATION")
+        assert.deepEqual({ ...target }, { frameId: 0 });
+      return allowLocalClose(message);
+    } });
     const { tabId } = await h.prepare("claude", sourceTab);
     if (name === "switched and returned") h.changeTabUrl(tabId, other);
-    Object.assign(h.operations.created[0].tab, { url, pendingUrl });
+    if (name === "reloaded to same URL") h.reloadTab(tabId);
+    Object.assign(h.operations.created[0].tab, { url, pendingUrl, discarded: name === "discarded" });
     if (url === landing) h.changeTabUrl(tabId, url);
     assert.equal((await h.cancel(sourceTab.id)).ok, true, name);
-    assert.deepEqual(h.operations.removed, close ? [tabId] : [], name);
+    assert.deepEqual(closeRequests(h).map(event => event.tabId), close ? [tabId] : [], name);
+    assert.deepEqual(h.operations.removed, [], "Never forcibly remove a tab for Escape.");
     assert.equal((await h.sendTransfer("claude", tabId, false, null, sourceTab)).code, "user_cancelled", name);
   }
 });
 
-for (const from of ["source", "destination"]) test(`Escape from the ${from} closes its created destination and revokes delivery`, async () => {
+test("Escape never authorizes a close without a fresh matching page reply", async () => {
+  for (const failure of ["missing", "refused", "timeout", "other transfer", "other request", "changed", "navigation pending", "reloaded"]) {
+    const sourceTab = { id: 9, windowId: 1, index: 0 };
+    let tabId;
+    const h = loadBackgroundForTransferTest({ sourceTab, sendMessageImpl: (_tabId, message) => {
+      if (message.type !== "CHECK_CANCELLED_DESTINATION_CLOSE") return allowLocalClose(message);
+      if (failure === "missing") throw Error("Receiving end does not exist.");
+      if (failure === "refused") return { ok: false };
+      if (failure === "timeout") return new Promise(() => {});
+      if (failure === "other transfer") return { ...allowLocalClose(message), transferId: "other" };
+      if (failure === "other request") return { ...allowLocalClose(message), requestId: "other" };
+      if (failure === "changed") h.changeTabUrl(tabId, "https://claude.ai/chat/other");
+      if (failure === "reloaded") h.reloadTab(tabId);
+      if (failure === "navigation pending") h.operations.created[0].tab.pendingUrl = "https://claude.ai/new";
+      return allowLocalClose(message);
+    } });
+    ({ tabId } = await h.prepare("claude", sourceTab));
+    assert.equal((await h.cancel(sourceTab.id)).ok, true, failure);
+    assert.equal(closeRequests(h).length, 0, failure);
+    assert.deepEqual(h.operations.removed, [], failure);
+    assert.equal((await h.sendTransfer("claude", tabId, false, null, sourceTab)).code, "user_cancelled", failure);
+  }
+});
+
+for (const from of ["source", "destination"]) test(`Escape from the ${from} stops delivery and only asks its own blank page to close`, async () => {
   const sourceTab = { id: 9, windowId: 1, index: 0 };
-  const harness = loadBackgroundForTransferTest({ sourceTab });
+  const harness = loadBackgroundForTransferTest({ sourceTab, sendMessageImpl: (_tab, message) => allowLocalClose(message) });
   const prepared = await harness.prepare("gemini", sourceTab);
-  assert.equal((await harness.cancel(from === "source" ? sourceTab.id : prepared.tabId)).ok, true);
-  assert.deepEqual(harness.operations.removed, [prepared.tabId]);
-  assert.equal(harness.operations.cancellationOrder[0], "notify", "Stop the paste while checking the tab URL.");
+  const sender = from === "source" ? sourceTab.id : prepared.tabId;
+  assert.equal((await harness.cancel(sender)).ok, true);
+  assert.equal((await harness.cancel(sender)).ok, true);
+  assert.deepEqual(closeRequests(harness).map(event => event.tabId), [prepared.tabId]);
+  assert.deepEqual(harness.operations.removed, []);
+  assert.equal(harness.operations.cancellationOrder[0], "notify", "Stop the paste while checking the tab.");
   assert.equal((await harness.sendTransfer("gemini", prepared.tabId, false, null, sourceTab)).code, "user_cancelled");
   assert.equal(harness.operations.created.length, 1);
   assert.equal(harness.operations.updated.length, 0);
@@ -1174,14 +1213,14 @@ for (const from of ["source", "destination"]) test(`Escape from the ${from} clos
   assert.ok(harness.operations.sent.some(({ tabId, message }) => tabId === 9 && message.type === "CANCEL_TRANSFER"));
 });
 
-test("Escape closes a fresh recovery tab while preserving an existing destination", async () => {
+test("Escape asks only a confirmed blank fresh recovery tab to close, not the existing destination", async () => {
   let pasteStarted, acknowledge;
   const started = new Promise(resolve => { pasteStarted = resolve; });
   const sourceTab = { id: 9, windowId: 1, index: 0 };
   const harness = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true,
     preparedTab: { id: 41, url: "https://gemini.google.com/app" },
     sendMessageImpl: (_tabId, message) => {
-      if (message.type !== "PASTE_CONTEXT") return { ok: true };
+      if (message.type !== "PASTE_CONTEXT") return allowLocalClose(message);
       if (_tabId === 41) return { ok: false, code: "paste_failed", error: "Composer unavailable" };
       pasteStarted(); return new Promise(resolve => { acknowledge = resolve; });
     }
@@ -1192,7 +1231,8 @@ test("Escape closes a fresh recovery tab while preserving an existing destinatio
   assert.equal((await pending).code, "user_cancelled");
   acknowledge({ ok: true });
   assert.equal(harness.operations.created.length, 1);
-  assert.deepEqual(harness.operations.removed, [harness.operations.created[0].tab.id], "Only the fresh recovery tab can be closed.");
+  assert.deepEqual(closeRequests(harness).map(event => event.tabId), [harness.operations.created[0].tab.id]);
+  assert.deepEqual(harness.operations.removed, []);
 });
 
 test("Escape before preparation latches cancellation before any destination work", async () => {
@@ -1215,7 +1255,7 @@ test("a new transfer opens and delivers after Escape on every destination", asyn
     assert.equal(next.ok, true, `${destination}: cancellation cannot poison a later attempt`);
     const delivered = await harness.sendTransfer(destination, next.tabId, false, null, sourceTab, "next-attempt");
     assert.equal(delivered.ok, true, destination);
-    assert.deepEqual(harness.operations.removed, [first.tabId], destination);
+    assert.deepEqual(harness.operations.removed, [], "An older page without a matching reply stays open.");
     assert.equal(harness.operations.created.length, 2, destination);
     assert.ok(harness.operations.sent.some(({ tabId, message }) => tabId === next.tabId && message.type === "PASTE_CONTEXT"), destination);
   }

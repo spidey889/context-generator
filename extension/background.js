@@ -32,6 +32,7 @@ const PLATFORM_CONTENT_SCRIPT = "platform-content.js";
 const SOURCE_MESSAGE_TIMEOUT_MS = 12000;
 const DESTINATION_MESSAGE_TIMEOUT_MS = 30000;
 const MESSAGE_RETRY_INTERVAL_MS = 120;
+const CANCELLED_DESTINATION_CLOSE_MS = 1500;
 const DESTINATION_WARMUP_TIMEOUT_MS = 9000;
 const SUMMARY_BACKEND_TIMEOUT_MS = 320000;
 const SUMMARY_TELEMETRY_WAIT_MS = 1000;
@@ -213,11 +214,15 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
 
 chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
   if (changeInfo.url || changeInfo.status === "loading") openSourceRepairs.delete(tabId);
-  if (changeInfo.url && changeInfo.url !== "about:blank") {
-    // A chat switch gives the tab to the user, even if they navigate back.
+  if (changeInfo.url || changeInfo.status) {
     for (const operation of transferOperations.values()) {
-      const opened = operation.closeOnEscape.get(tabId);
-      if (opened && !sameDestinationLanding(opened, changeInfo.url)) operation.closeOnEscape.delete(tabId);
+      const landing = operation.closeOnEscape.get(tabId);
+      if (!landing) continue;
+      // A chat switch or a new load after the prepared document settled
+      // gives the tab to the user, even if it returns to the same URL.
+      if ((changeInfo.url && changeInfo.url !== "about:blank" && !sameDestinationLanding(landing.url, changeInfo.url))
+          || (changeInfo.status === "loading" && landing.loaded)) operation.closeOnEscape.delete(tabId);
+      else if (changeInfo.status === "complete") landing.loaded = true;
     }
   }
   if (changeInfo.status !== "loading") {
@@ -297,22 +302,38 @@ function sameDestinationLanding(opened, observed) {
   } catch { return false; }
 }
 
-async function closeCancelledDestination(operation, tabId, opened) {
+async function closeCancelledDestination(operation, tabId, landing) {
+  const deadlineAt = Date.now() + CANCELLED_DESTINATION_CLOSE_MS;
+  const stillEligible = tab => operation.closeOnEscape.get(tabId) === landing
+    && operation.tabIds.has(tabId) && operation.createdTabIds.has(tabId)
+    && operation.verifiedPaste?.tabId !== tabId && operation.unconfirmedPasteTabId !== tabId
+    && tab?.status === "complete" && !tab.pendingUrl && !tab.discarded && !tab.frozen
+    && sameDestinationLanding(landing.url, tab.url);
   try {
     const tab = await chrome.tabs.get(tabId);
-    if (!operation.closeOnEscape.has(tabId)) return;
-    if (tab.pendingUrl && !sameDestinationLanding(opened, tab.pendingUrl)) return;
-    const loading = (!tab.url || tab.url === "about:blank") && tab.pendingUrl;
-    if (loading || sameDestinationLanding(opened, tab.url)) await chrome.tabs.remove(tabId);
-  } catch { /* The tab is gone or its current chat cannot be checked. */ }
+    if (!stillEligible(tab)) return;
+    landing.loaded = true;
+    const requestId = crypto.randomUUID();
+    const request = { transferId: operation.transferId, requestId, url: tab.url, deadlineAt };
+    const send = type => sendMessageBeforeDeadline(tabId, { type, ...request }, deadlineAt, "cancelled destination",
+      null, { frameId: 0 });
+    const reply = await send("CHECK_CANCELLED_DESTINATION_CLOSE");
+    if (reply?.ok !== true || reply.transferId !== request.transferId || reply.requestId !== requestId) return;
+    const current = await chrome.tabs.get(tabId);
+    if (!stillEligible(current) || current.url !== tab.url) return;
+    // Only that live document can commit the close. Never remove from a stale
+    // browser-side snapshot, or if the browser declines the page's close.
+    await send("CLOSE_CANCELLED_DESTINATION");
+  } catch { /* Missing page, expired confirmation, or native close: no forced removal. */ }
 }
 
 function cancelTransferOperation(operation, { closeDestinations = false, waitForDestinations = false, sourceTabLost = false } = {}) {
   const newlyCancelled = !operation.controller.signal.aborted;
-  if (newlyCancelled) operation.controller.abort(createTransferCancelledError());
-  // Notify immediately, without waiting for the final navigation check.
-  const closing = closeDestinations
-    ? Promise.all([...operation.closeOnEscape].map(([id, url]) => closeCancelledDestination(operation, id, url))) : undefined;
+  if (newlyCancelled) {
+    // Escape cannot prove the state of a tab whose creation is still pending.
+    if (closeDestinations) operation.keepLateCreatedTab = true;
+    operation.controller.abort(createTransferCancelledError());
+  }
   if (waitForDestinations) {
     // Manual takeover keeps tabs open. Acknowledge only after their guards are
     // revoked; aborting the worker alone cannot stop a paste already dispatched.
@@ -337,7 +358,9 @@ function cancelTransferOperation(operation, { closeDestinations = false, waitFor
         ...(tabId === backupTabId ? { preservePasteBackup: true } : {}) }).catch(() => {});
     }
   }
-  return closing;
+  return closeDestinations ? Promise.all(newlyCancelled
+    ? [...operation.closeOnEscape].map(([id, landing]) => closeCancelledDestination(operation, id, landing))
+    : []) : undefined;
 }
 
 function checkSourceChatForWrite(operation, source) {
@@ -3033,7 +3056,7 @@ async function createDestinationTab(destination, options = {}) {
     }
     options.operation?.tabIds.add(destinationTab.id);
     options.operation?.createdTabIds.add(destinationTab.id);
-    options.operation?.closeOnEscape.set(destinationTab.id, destination.url);
+    options.operation?.closeOnEscape.set(destinationTab.id, { url: destination.url, loaded: destinationTab.status === "complete" });
     recordDestinationObservation(options.operation, "destination_open", {
       destination_prepared: true, destination_open_ms: Math.round(nowMs() - openedAt), destination_tab_status: destinationTab.status
     }, { destination, tabId: destinationTab.id });
@@ -3535,7 +3558,7 @@ async function sendMessageWhenReady(tabId, message, timeoutMs, name, trace = nul
   throw Object.assign(new Error(`Timed out connecting to ${name}.${detail}`), { diagnosticCode: "message_receiver_missing" });
 }
 
-async function sendMessageBeforeDeadline(tabId, message, deadline, name, operation = null) {
+async function sendMessageBeforeDeadline(tabId, message, deadline, name, operation = null, target = null) {
   checkTransferOperation(operation);
   const remainingMs = deadline - Date.now();
   if (remainingMs <= 0) throw createMessageTimeoutError(name);
@@ -3543,7 +3566,7 @@ async function sendMessageBeforeDeadline(tabId, message, deadline, name, operati
   let timeout = null;
   try {
     return await waitForTransferWork(Promise.race([
-      sendMessage(tabId, message),
+      target ? chrome.tabs.sendMessage(tabId, message, target) : sendMessage(tabId, message),
       new Promise((_, reject) => {
         timeout = setTimeout(() => reject(createMessageTimeoutError(name)), remainingMs);
       })

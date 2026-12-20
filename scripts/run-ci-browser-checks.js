@@ -12,6 +12,7 @@ function getBrowserChecks(extended = false, pasteRecovery = false) {
     // Keep native key delivery isolated from all other Brave processes.
     { ...check("escape-source", "Escape cancels the source transfer", 120, { CAP_CONTEXT_ESCAPE_SMOKE: "source" }), exclusive: true },
     { ...check("escape-destination", "Escape cancels the destination transfer", 120, { CAP_CONTEXT_ESCAPE_SMOKE: "destination" }), exclusive: true },
+    { ...check("escape-destination-draft", "Escape leaves an unrelated destination draft intact", 120, { CAP_CONTEXT_ESCAPE_SMOKE: "destination-draft" }), exclusive: true },
     // This fixture samples a 100ms rendered sweep. Do not run large captures
     // beside it: a starved compositor can skip every intermediate sample.
     { ...check("local-transfer", "Local transfer: quick handoff and no backend request", 90, { CAP_CONTEXT_LOCAL_TRANSFER_SMOKE: "1" }), script: "scripts/run-big-file-note-smoke.js", exclusive: true },

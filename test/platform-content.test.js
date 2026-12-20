@@ -7941,7 +7941,58 @@ clockTest("destination paste needs explicit authorization before any composer ac
   }
 });
 
-clockTest("destination Escape cancels pending delivery but leaves confirmed drafts and retention alone", async () => {
+test("only the checked live cancellation document can close itself", () => {
+  for (const scenario of ["empty", "draft", "history", "read-only", "loading", "no editor", "wrong transfer",
+    "foreign sender", "wrong token", "replaced document", "retired editor", "changed page", "away and back",
+    "started composing", "expired", "browser declined"]) {
+    const makeEditor = () => new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+    const editor = makeEditor();
+    const elements = scenario === "no editor" ? [] : [editor];
+    const page = loadPlatformContent(elements, "claude.ai", { pathname: "/new" });
+    const replacement = loadPlatformContent([makeEditor()], "claude.ai", { pathname: "/new" });
+    let closed = 0;
+    page.window.close = () => {
+      if (scenario !== "browser declined") { closed++; page.window.closed = true; }
+    };
+    replacement.window.close = () => { closed++; replacement.window.closed = true; };
+    const sender = { id: "cap-context-test" };
+    const send = (dest, message, from = sender) => {
+      let reply;
+      dest.runtimeMessageListeners[0](message, from, payload => { reply = payload; });
+      return reply;
+    };
+    const request = { transferId: "cancelled", requestId: "proof", deadlineAt: Date.now() + 1000, url: page.window.location.href };
+    for (const p of [page, replacement]) send(p, { type: "CANCEL_TRANSFER", transferId: "cancelled" });
+    if (scenario === "draft") editor.value = "User text";
+    if (scenario === "history") elements.push(new FakeElement({ text: "A real user turn", attrs: { "data-message-author-role": "user" } }));
+    if (scenario === "read-only") editor.readOnly = true;
+    if (scenario === "loading") page.document.readyState = "loading";
+    if (scenario === "wrong transfer") request.transferId = "different";
+    const proof = send(page, { type: "CHECK_CANCELLED_DESTINATION_CLOSE", ...request }, scenario === "foreign sender" ? { id: "other" } : sender);
+    const expectedProof = ["empty", "wrong token", "replaced document", "retired editor", "changed page", "away and back",
+      "started composing", "expired", "browser declined"].includes(scenario);
+    assert.equal(proof.ok, expectedProof, scenario);
+    if (scenario === "wrong token") request.requestId = "other";
+    if (scenario === "retired editor") {
+      editor.isConnected = false;
+      elements.splice(0, 1, makeEditor());
+    }
+    if (["changed page", "away and back"].includes(scenario)) page.navigate("/chat/another");
+    if (scenario === "away and back") page.navigate("/new");
+    if (scenario === "started composing") page.dispatchDocumentEvent("compositionstart", { isTrusted: true, target: editor });
+    if (scenario === "expired") request.deadlineAt = Date.now() - 1;
+    const committingPage = scenario === "replaced document" ? replacement : page;
+    const commit = send(committingPage, { type: "CLOSE_CANCELLED_DESTINATION", ...request });
+    assert.equal(commit.ok, scenario === "empty", scenario);
+    assert.equal(closed, scenario === "empty" ? 1 : 0, scenario);
+    assert.equal(send(committingPage, { type: "CLOSE_CANCELLED_DESTINATION", ...request }).ok, false,
+      "The same document cannot commit a consumed or rejected proof.");
+    page.teardownContextGeneratorInstance();
+    replacement.teardownContextGeneratorInstance();
+  }
+});
+
+clockTest("Escape stops pending delivery across all adapters and keeps unrelated or already verified drafts", async () => {
   const sourceTab = { id: 9, url: "https://chatgpt.com/c/source", windowId: 1 };
   const carry = "CONTEXT CARRY — READY TO PASTE\nUseful transfer context";
   const platformHosts = [
@@ -7950,19 +8001,30 @@ clockTest("destination Escape cancels pending delivery but leaves confirmed draf
   ];
   const confirmed = [];
   for (const [platform, hostname] of platformHosts) {
-    for (const pending of [true, false]) {
-      let destination, destinationSender, releaseSourceCheck, reachedSourceCheck;
+    for (const [origin, draftState] of [["source", "empty"], ["source", "typed"], ["destination", "empty"],
+      ["destination", "typed"], ["destination", "typed after probe"], ["destination", "confirmed"]]) {
+      const pending = draftState !== "confirmed";
+      const unrelatedDraft = "Synthetic unrelated draft";
+      let destination, destinationSender, releaseSourceCheck, reachedSourceCheck, localCloses = 0;
       const sourceCheckReached = new Promise(resolve => { reachedSourceCheck = resolve; });
       const sourceCheckRelease = new Promise(resolve => { releaseSourceCheck = resolve; });
       const messages = [], writes = [];
       const worker = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true,
         sendMessageImpl: (tabId, message) => {
-          if (tabId !== destinationSender?.tab.id || !["PASTE_CONTEXT", "CANCEL_TRANSFER"].includes(message.type)) {
-            return { ok: true };
-          }
-          return new Promise(resolve => destination.runtimeMessageListeners[0](message, { id: "cap-context-test" }, resolve));
+          if (tabId !== destinationSender?.tab.id) return { ok: true };
+          return new Promise(resolve => destination.runtimeMessageListeners[0](message, { id: "cap-context-test" }, reply => {
+            if (draftState === "typed after probe" && message.type === "CHECK_CANCELLED_DESTINATION_CLOSE") {
+              assert.equal(reply.ok, true);
+              editor.value = unrelatedDraft;
+            }
+            resolve(reply);
+          }));
         } });
-      const prepared = await worker.prepare(platform, sourceTab);
+      const source = origin === "source" ? loadPlatformContent([], "chatgpt.com", {
+        pathname: "/c/source", runtimeSendMessage: message => worker.request(message, { id: "cap-context-test", frameId: 0, tab: sourceTab })
+      }) : null;
+      const transferId = source?.beginTransferAttempt(platform, "test")?.id || "transfer-test";
+      const prepared = await worker.prepare(platform, sourceTab, null, transferId);
       assert.equal(prepared.ok, true, platform);
       const tab = worker.operations.created[0].tab;
       destinationSender = { id: "cap-context-test", frameId: 0, tab };
@@ -7983,25 +8045,31 @@ clockTest("destination Escape cancels pending delivery but leaves confirmed draf
         }
       });
       installRecoveryDialogDom(destination);
+      destination.window.close = () => { localCloses++; destination.window.closed = true; };
       const pressEscape = () => {
         const handling = [];
-        destination.dispatchDocumentEvent("keydown", { key: "Escape", isTrusted: true,
+        (source || destination).dispatchDocumentEvent("keydown", { key: "Escape", isTrusted: true,
           preventDefault() { handling.push("preventDefault"); },
           stopImmediatePropagation() { handling.push("stopImmediatePropagation"); }
         });
         return handling;
       };
-      const transfer = worker.sendTransfer(platform, tab.id, deferActivation, Date.now() + 15000, sourceTab);
+      const transfer = worker.sendTransfer(platform, tab.id, deferActivation, Date.now() + 15000, sourceTab, transferId);
       if (pending) {
         await sourceCheckReached;
-        assert.deepEqual(pressEscape(), ["preventDefault", "stopImmediatePropagation"], platform);
+        if (draftState === "typed") editor.value = unrelatedDraft;
+        const label = `${platform}, ${origin} Escape, ${draftState}`;
+        assert.deepEqual(pressEscape(), ["preventDefault", "stopImmediatePropagation"], label);
         releaseSourceCheck();
-        assert.equal((await transfer).code, "user_cancelled", platform);
+        assert.equal((await transfer).code, "user_cancelled", label);
         await new Promise(setImmediate);
-        assert.deepEqual(worker.operations.removed, [tab.id], platform);
-        assert.equal(messages.filter(message => message.type === "CANCEL_TRANSFER").length, 1, platform);
-        assert.deepEqual(writes, [], platform);
-        assert.equal(editor.value, "", platform);
+        assert.equal(localCloses, draftState === "empty" ? 1 : 0, label);
+        assert.deepEqual(worker.operations.removed, [], label);
+        assert.equal(messages.filter(message => message.type === "CANCEL_TRANSFER").length, origin === "source" ? 0 : 1, label);
+        assert.deepEqual(writes, draftState === "empty" ? [] : [unrelatedDraft], label);
+        assert.equal(editor.value, draftState === "empty" ? "" : unrelatedDraft, label);
+        assert.equal(send.clicks, 0, label);
+        source?.teardownContextGeneratorInstance();
       } else {
         const acknowledgement = await transfer;
         assert.equal(acknowledgement.ok, true, platform);

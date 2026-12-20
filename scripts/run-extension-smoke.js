@@ -39,7 +39,9 @@ const SMOKE_TIMEOUT_MS = Number(process.env.CAP_CONTEXT_SMOKE_TIMEOUT_MS || 4500
 const TOKENHARBOR_SMOKE = process.env.CAP_CONTEXT_TOKENHARBOR_SMOKE === "1";
 const EARLY_HANDOFF_STREAM_SMOKE = process.env.CAP_CONTEXT_EARLY_HANDOFF_SMOKE === "stream";
 const EARLY_HANDOFF_SMOKE = process.env.CAP_CONTEXT_EARLY_HANDOFF_SMOKE === "1" || EARLY_HANDOFF_STREAM_SMOKE;
-const ESCAPE_SMOKE = ["source", "destination"].includes(process.env.CAP_CONTEXT_ESCAPE_SMOKE) ? process.env.CAP_CONTEXT_ESCAPE_SMOKE : null;
+const ESCAPE_SMOKE = ["source", "destination", "destination-draft"].includes(process.env.CAP_CONTEXT_ESCAPE_SMOKE) ? process.env.CAP_CONTEXT_ESCAPE_SMOKE : null;
+const DESTINATION_ESCAPE_SMOKE = Boolean(ESCAPE_SMOKE && ESCAPE_SMOKE !== "source");
+const DESTINATION_DRAFT_ESCAPE_SMOKE = ESCAPE_SMOKE === "destination-draft";
 const SOURCE_RELOAD_SMOKE = process.env.CAP_CONTEXT_SOURCE_RELOAD_SMOKE === "1";
 const HANDOFF_SCREENSHOT_PATH = process.env.CAP_CONTEXT_HANDOFF_SCREENSHOT || "";
 const CLAUDE_PLACEMENT_SCREENSHOT_PATH = process.env.CAP_CONTEXT_CLAUDE_PLACEMENT_SCREENSHOT || "";
@@ -381,6 +383,18 @@ async function createSmokeExtension(tempRoot, origin) {
       `const DESTINATION_LANDING_PATHS = ${JSON.stringify(smokeLandingPaths)};`, "new-chat landing paths");
   };
   platformSource = translateLandingPaths(platformSource);
+  if (DESTINATION_ESCAPE_SMOKE) {
+    // Hold the real, already-dispatched paste at its worker permission check
+    // so trusted Escape can run while a genuinely usable composer is mounted.
+    platformSource = replaceOnce(platformSource,
+      '              notifyBackground({ type: "CHECK_TRANSFER_ACTIVE", transferId, sourceTabId }),',
+      `              notifyBackground({ type: "CHECK_TRANSFER_ACTIVE", transferId, sourceTabId }).then(reply => {
+                if (!document.documentElement.hasAttribute("data-cap-smoke-hold-paste")) return reply;
+                window.__capSmokeEscapePasteWaiting = true;
+                return new Promise(resolve => { window.__capSmokeReleaseEscapePaste = () => resolve(reply); });
+              }),`,
+      "the installed Escape fixture's paste check");
+  }
   if (DOM_ESTIMATE_SMOKE) {
     // Hold the fixture's DOM read (not its independent native count) so the
     // installed handoff can be inspected/cancelled while capture is outstanding.
@@ -609,7 +623,7 @@ function providerPlacementFixture(platform) {
   </style></head><body><form data-testid="composer">${content}</form></body></html>`;
 }
 
-function destinationFixture({ holdEditor = false } = {}) {
+function destinationFixture({ holdPaste = false } = {}) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -666,7 +680,7 @@ function destinationFixture({ holdEditor = false } = {}) {
       });
       mountGeminiComposer();
     } else if (${process.env.CAP_CONTEXT_DRAFT_TRANSFER_SMOKE === "1"}) document.querySelector("textarea").value = "My existing draft";
-    if (${holdEditor}) document.querySelector("textarea").readOnly = true;
+    if (${holdPaste}) document.documentElement.setAttribute("data-cap-smoke-hold-paste", "");
     window.__capContextSmokeStatusHistory = [];
     window.__capContextSmokeBodyReplaced = false;
     window.__capContextSmokeCueMounts = 0;
@@ -1197,7 +1211,7 @@ async function startFixtureServer() {
     if (url.pathname === "/destination") {
       state.destinationRequests++;
       response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      response.end(destinationFixture({ holdEditor: ESCAPE_SMOKE === "destination" && state.destinationRequests === 1 }));
+      response.end(destinationFixture({ holdPaste: DESTINATION_ESCAPE_SMOKE && state.destinationRequests === 1 }));
       return;
     }
     response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
@@ -1667,13 +1681,21 @@ async function verifyEscapeCancellation({ sourceSession, devToolsPort, origin, s
   const destination = await CdpSession.connect(target.webSocketDebuggerUrl);
   destinationSessions.set(target.id, destination);
   await destination.call("Runtime.enable");
-  const session = ESCAPE_SMOKE === "destination" ? destination : sourceSession;
-  if (ESCAPE_SMOKE === "destination") {
+  const session = DESTINATION_ESCAPE_SMOKE ? destination : sourceSession;
+  const draft = DESTINATION_DRAFT_ESCAPE_SMOKE ? "Unrelated draft typed into the destination" : "";
+  await waitFor(() => destination.evaluate(`document.readyState === "complete"
+    && !document.querySelector("textarea")?.readOnly && !!document.querySelector("textarea")`), "the usable destination composer");
+  if (DESTINATION_ESCAPE_SMOKE) {
     await waitFor(() => destination.getExtensionContextId()
-      && destination.evaluate("window.__capSmokeSearchingForEditor(null)", destination.getExtensionContextId()),
-    "the active destination paste waiting for its editor");
+      && destination.evaluate("window.__capSmokeEscapePasteWaiting", destination.getExtensionContextId()),
+    "the active destination paste held before its first write");
   }
   assert.equal(await destination.evaluate('document.querySelector("textarea").value'), "");
+  if (draft) {
+    await destination.evaluate('document.querySelector("textarea").focus()');
+    await destination.call("Input.insertText", { text: draft });
+    assert.equal(await destination.evaluate('document.querySelector("textarea").value'), draft);
+  }
   assert.equal(await destination.evaluate("window.__capContextSmokeSendClicks"), 0);
   await session.evaluate(`window.__capSmokeEscapeKeys = []; window.addEventListener('keydown', event => {
     window.__capSmokeEscapeKeys.push({ key: event.key, trusted: event.isTrusted, visible: document.visibilityState, focused: document.hasFocus() });
@@ -1692,18 +1714,23 @@ async function verifyEscapeCancellation({ sourceSession, devToolsPort, origin, s
     assert.equal(local.error, false);
     await sourceSession.call("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   }
-  try {
-    await waitFor(async () => !(await getTargets(devToolsPort)).some(item => item.id === target.id),
-      "the extension-created destination tab to close", SMOKE_TIMEOUT_MS, 20);
-  } catch (error) {
-    try { error.message += `\nNative Escape observations: ${JSON.stringify(await session.evaluate("window.__capSmokeEscapeKeys"))}`; } catch {}
-    throw error;
+  if (draft) {
+    await destination.call("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+    await destination.evaluate("window.__capSmokeReleaseEscapePaste()", destination.getExtensionContextId());
+  } else {
+    try {
+      await waitFor(async () => !(await getTargets(devToolsPort)).some(item => item.id === target.id),
+        "the extension-created empty destination tab to close", SMOKE_TIMEOUT_MS, 20);
+    } catch (error) {
+      try { error.message += `\nNative Escape observations: ${JSON.stringify(await session.evaluate("window.__capSmokeEscapeKeys"))}`; } catch {}
+      throw error;
+    }
+    destinationSessions.delete(target.id);
   }
-  const escapeCloseMs = Date.now() - escapeStartedAt;
-  destinationSessions.delete(target.id);
   if (ESCAPE_SMOKE === "source") await waitFor(() => state.summaryCancelled, "the worker closing the real summary socket");
   const latest = await waitFor(() => sourceSession.evaluate("chrome.storage.local.get('context-generator-last-transfer-stats-v1').then(v => v['context-generator-last-transfer-stats-v1'])", sourceSession.getExtensionContextId()).then(value => value?.failure === "Transfer cancelled." ? value : null), "the cancelled source receipt");
   assert.equal(latest.status, "failed");
+  const cancelMs = Date.now() - escapeStartedAt;
   const terminal = await waitFor(() => state.telemetryRequests.findLast(payload => payload.status === "failed"), "cancelled transfer telemetry");
   assert.equal(terminal.failure_reason, "user_cancelled");
   assert.equal(state.summaryRequests.length, 1);
@@ -1712,7 +1739,7 @@ async function verifyEscapeCancellation({ sourceSession, devToolsPort, origin, s
   await sourceSession.call("Page.bringToFront");
   await sourceSession.call("Emulation.setFocusEmulationEnabled", { enabled: true });
   const nextTurn = "Synthetic follow-up after destination cancellation.";
-  if (ESCAPE_SMOKE === "destination") {
+  if (DESTINATION_ESCAPE_SMOKE) {
     // The first summary completed before destination Escape. Add a real
     // fixture turn so the next attempt needs a new summary, not a cache hit.
     await sourceSession.evaluate(`(() => {
@@ -1724,7 +1751,7 @@ async function verifyEscapeCancellation({ sourceSession, devToolsPort, origin, s
   }
   await sourceSession.evaluate(start);
   await waitFor(() => state.summaryRequests.length === 2, "the next admitted summary request");
-  if (ESCAPE_SMOKE === "destination") assert.ok(JSON.stringify(state.summaryRequests[1]).includes(nextTurn),
+  if (DESTINATION_ESCAPE_SMOKE) assert.ok(JSON.stringify(state.summaryRequests[1]).includes(nextTurn),
     "The next request includes the added source turn in the same conversation.");
   const recovered = await waitFor(async () => {
     for (const next of (await getTargets(devToolsPort)).filter(item => item.type === "page" && item.url.startsWith(origin + "/destination") && item.id !== target.id)) {
@@ -1735,9 +1762,14 @@ async function verifyEscapeCancellation({ sourceSession, devToolsPort, origin, s
     return false;
   }, "successful delivery from the next attempt");
   assert.equal(await recovered.evaluate("window.__capContextSmokeSendClicks"), 0);
-  assert.equal((await getTargets(devToolsPort)).some(item => item.id === target.id), false);
+  assert.equal((await getTargets(devToolsPort)).some(item => item.id === target.id), Boolean(draft));
+  if (draft) {
+    assert.equal(await destination.evaluate('document.querySelector("textarea").value'), draft,
+      "Escape and the later successful transfer must not overwrite or close the unrelated draft.");
+    assert.equal(await destination.evaluate("window.__capContextSmokeSendClicks"), 0);
+  }
   assert.equal(state.destinationRequests, 2, "Cancellation must not create another recovery tab.");
-  process.stdout.write(`✓ Trusted Escape in ${ESCAPE_SMOKE}: cancellation verified in ${escapeCloseMs}ms, no write and the next transfer succeeds.\n`);
+  process.stdout.write(`✓ Trusted Escape in ${ESCAPE_SMOKE}: cancellation verified in ${cancelMs}ms; ${draft ? "original draft preserved" : "empty unused tab closed"}, no paste write, and the next transfer succeeds.\n`);
 }
 
 async function verifySourceReloadReport({ sourceSession, sourceTargetId, browserSession, devToolsPort, origin, state, destinationSessions, telemetryFixture }) {
