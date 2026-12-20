@@ -175,16 +175,14 @@ function remoteFeatureDisabled(feature, ...platforms) {
   return globalThis.CapRemoteControls?.disabled(remoteControls?.current(), feature, ...platforms) || false;
 }
 
-function remoteDisabledError(feature) {
-  return Object.assign(new Error(feature === "automaticPaste"
-    ? "Automatic paste is temporarily paused. Copy your context and paste it manually."
-    : "Context transfers are temporarily paused for this AI. Please try again later."), { code: "feature_disabled" });
+function remotePasteDisabledError() {
+  return Object.assign(new Error("Automatic paste is temporarily paused. Copy your context and paste it manually."),
+    { code: "feature_disabled" });
 }
 
-async function checkRemoteControls(feature, ...platforms) {
+async function checkRemoteAutomaticPaste(...platforms) {
   await remoteControls?.refresh();
-  if (remoteFeatureDisabled("transfers", ...platforms)) throw remoteDisabledError("transfers");
-  if (remoteFeatureDisabled(feature, ...platforms)) throw remoteDisabledError(feature);
+  if (remoteFeatureDisabled("automaticPaste", ...platforms)) throw remotePasteDisabledError();
 }
 
 function initializeRemoteControls() {
@@ -290,7 +288,6 @@ function getTransferOperation(transferId, sourceTab, deadlineAt) {
 function checkTransferOperation(operation) {
   operation?.controller.signal.throwIfAborted();
   checkTransferDeadline(operation?.deadlineAt);
-  if (operation && remoteFeatureDisabled("transfers", operation.sourcePlatform, operation.destinationId)) throw remoteDisabledError("transfers");
 }
 
 function sameDestinationLanding(opened, observed) {
@@ -1482,8 +1479,6 @@ async function handleToolbarClick(tab) {
       throw new Error("Open a supported AI chat, then click the extension icon.");
     }
 
-    await checkRemoteControls("transfers", platform);
-
     const pickerResult = await sendMessageWhenReady(
       tab.id,
       { type: "OPEN_DESTINATION_PICKER" },
@@ -1496,7 +1491,7 @@ async function handleToolbarClick(tab) {
     }
   } catch (error) {
     console.error("[Context Generator Relay]", error);
-    setToolbarMessage(tab?.id, error.code === "feature_disabled" ? error.message : getPlatformFromUrl(tab?.url)
+    setToolbarMessage(tab?.id, getPlatformFromUrl(tab?.url)
       ? "Cap Context couldn’t open here. Refresh this chat and try again."
       : "Open a Claude, ChatGPT, Gemini, Grok, or DeepSeek chat to use Cap Context.");
     await setBadge("ERR", "#b42318", 5000);
@@ -1529,7 +1524,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         delete operation.incomingPickerWarmup; // One initial document; never a later reload/reuse.
         if (!operation.controller.signal.aborted && operation.sourceTabId === tab.openerTabId && fresh.until > now
             && message.startedAt >= fresh.openedAt - 2
-            && !remoteFeatureDisabled("transfers", operation.sourcePlatform, "chatgpt")
             && !remoteFeatureDisabled("automaticPaste", operation.sourcePlatform, "chatgpt")) {
           sendResponse({ defer: true, until: fresh.until }); return false;
         }
@@ -1616,7 +1610,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     checkDestinationTransfer(message.transferId, message.sourceTabId, sender?.tab?.url)
       .then(allowed => sendResponse(allowed ? { ok: true } : { ok: false,
-        error: remoteDisabledError("automaticPaste").message, code: "feature_disabled" }))
+        error: remotePasteDisabledError().message, code: "feature_disabled" }))
       .catch(error => sendResponse({ ok: false, error: error.message, code: "user_cancelled" }));
     return true;
   }
@@ -1923,7 +1917,6 @@ function markInterruptedSummaryResponse(error) {
 
 async function summarizeWithBackend(conversation, transferId = null, deadlineAt = null, sourceTab = null, messages = null, platform = null) {
   const operation = getTransferOperation(transferId, sourceTab, deadlineAt);
-  await checkRemoteControls("transfers", getPlatformFromUrl(sourceTab?.url));
   checkTransferDeadline(deadlineAt);
   await checkTransferSource(operation);
   const inputChars = typeof conversation === "string" ? conversation.length : 0;
@@ -2615,7 +2608,7 @@ async function transferToDestinationObserved(
     operation.destinationId = destinationId;
     operation.deliveryStarted = true;
   }
-  await checkRemoteControls("automaticPaste", getPlatformFromUrl(sourceTab?.url), destinationId);
+  await checkRemoteAutomaticPaste(getPlatformFromUrl(sourceTab?.url), destinationId);
   checkTransferOperation(operation);
   if (!text?.trim()) {
     const error = new Error("Context summary text was not available.");
@@ -2694,7 +2687,7 @@ async function transferToDestinationObserved(
   // A draft or authored history is intentional user state. Keep the existing
   // destination copy dialog rather than retrying in a fresh tab.
   const pasteErrorCode = pasteResult?.diagnostics?.error_code || globalThis.CapTransferDiagnostics?.errorCode(pasteResult);
-  if (pasteResult?.code === "feature_disabled") throw remoteDisabledError("automaticPaste");
+  if (pasteResult?.code === "feature_disabled") throw remotePasteDisabledError();
   if (!pasteResult?.ok && isSignInRecovery(pasteResult?.diagnostics)) {
     throw await createSignInRecoveryError(destinationTabId, destinationId, trimmedText, transferId, trace);
   }
@@ -2992,7 +2985,6 @@ async function prepareDestination(destinationId, deadlineAt = null, sourceTab = 
     operation.preparingSourceUrl = operation.sourceUrl;
   }
   try {
-    await checkRemoteControls("transfers", getPlatformFromUrl(sourceTab?.url), destinationId);
     checkTransferOperation(operation);
     checkTransferDeadline(deadlineAt);
     const startedAt = nowMs();
@@ -3216,7 +3208,7 @@ async function pasteIntoDestinationTab(
   transferId = null,
   trace = null
 ) {
-  await checkRemoteControls("automaticPaste", trace?.operation?.sourcePlatform, destinationId);
+  await checkRemoteAutomaticPaste(trace?.operation?.sourcePlatform, destinationId);
   const operation = trace?.operation;
   const deadline = Math.min(trace?.deadlineAt || Infinity, Date.now() + (destination.messageTimeoutMs || DESTINATION_MESSAGE_TIMEOUT_MS));
   async function getDispatchTab() {

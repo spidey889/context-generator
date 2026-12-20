@@ -190,31 +190,39 @@ test("a settled backup survives when source lookup notices closure before the ta
   assert.equal(harness.operations.updated.length, 0);
 });
 
-test("source closure while controls are pending cannot start preparation or direct delivery afterward", async () => {
+test("source closure during placement or while paste settings are pending never opens or pastes late", async () => {
   for (const stage of ["prepare", "delivery"]) {
-    let release;
-    const settings = new Promise(resolve => { release = resolve; });
+    const gate = Promise.withResolvers();
     const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
     const remoteConfig = { version: 1, disabled: {} };
-    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig, remoteRefresh: () => settings });
+    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig,
+      remoteRefresh: async () => stage === "delivery" ? gate.promise : remoteConfig,
+      tabGetImpl: id => stage === "prepare" && id === sourceTab.id ? gate.promise : undefined });
     const pending = stage === "prepare" ? worker.prepare("claude", sourceTab)
       : worker.sendTransfer("claude", null, false, null, sourceTab);
     await worker.closeTab(5);
-    release(remoteConfig);
+    gate.resolve(stage === "prepare" ? sourceTab : remoteConfig);
     assert.equal((await pending).code, "user_cancelled", stage);
     assert.equal(worker.operations.created.length, 0);
     assert.equal(worker.operations.sent.filter(entry => entry.message?.type === "PASTE_CONTEXT").length, 0);
   }
 });
 
-test("remote transfer stops check both source and destination before opening a tab", async () => {
+test("old source, destination and global transfer pauses cannot block tab creation or delivery", async () => {
   const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
   for (const site of ["chatgpt", "claude", "*"]) {
-    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig: { version: 1, disabled: { transfers: [site] } } });
+    const release = Promise.withResolvers();
+    const remoteConfig = { version: 1, disabled: { transfers: [site] } };
+    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig, remoteRefresh: () => release.promise });
     const result = await worker.prepare("claude", sourceTab);
-    assert.equal(result.code, "feature_disabled", site);
-    assert.equal(worker.operations.created.length, 0);
+    assert.equal(result.ok, true, site);
+    assert.equal(worker.operations.created.length, 1);
+    assert.equal(worker.operations.created[0].options.active, false);
     assert.equal(worker.operations.fetched.length, 0);
+    release.resolve(remoteConfig);
+    assert.equal((await worker.sendTransfer("claude", result.tabId, true, null, sourceTab)).ok, true);
+    assert.equal(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 1);
+    assert.equal(worker.operations.created.length, 1);
   }
 });
 

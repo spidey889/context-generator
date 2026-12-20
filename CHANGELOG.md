@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-21
 
+- **Remove the whole-transfer emergency pause.** The picker used to wait for a remote source/destination allow before opening the selected tab.
+  A chat with visible messages now starts its destination in the background without that round trip, even if an old cache says transfers are paused.
+  New builds ignore that one setting; the legacy config field stays compatible with older installs. The independent orb, native-history and automatic-paste settings remain available.
+  A saved chat with no mounted messages still needs its native capture route, and an empty new chat still opens no tab. Focus remains at paste, not selection.
+  Offline Chromium verified one exact unsent local draft, including with a stalled settings endpoint. Destination preparation starts sooner; a cold capture or paste setting can still delay delivery.
+
 - **Keep the handoff visible from selection and stop a missed settings refresh delaying the next tab.**
   A click acknowledged the selection only after settings returned, so closing the picker could leave the original chat looking idle for seconds.
   The periodic worker alarm could arrive just before its 60-second cache expired, skip the check and leave the next click to start the fetch.

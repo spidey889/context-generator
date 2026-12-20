@@ -22,7 +22,8 @@ function harness({ storage = {}, fetchImpl = async () => json(stopped), save, ..
 test("controls accept only packaged features and sites; missing lists enable and explicit invalid lists reject", () => {
   assert.deepEqual(validate({ version: 1, disabled: {} }), defaults());
   const config = validate(stopped);
-  assert.equal(disabled(config, "transfers", "claude", "gemini"), true);
+  assert.deepEqual(config.disabled.transfers, []);
+  assert.equal(disabled(stopped, "transfers", "claude", "gemini"), false);
   assert.equal(disabled(config, "transfers", "claude"), false);
   assert.equal(disabled(config, "automaticPaste", "grok"), true);
   for (const bad of [null, [], { version: 2, disabled: {} }, { version: 1, disabled: {}, script: "anything" },
@@ -67,7 +68,7 @@ test("a minute alarm arriving just before expiry renews without stalling a still
   assert.equal(h.calls.length, 2, "no duplicate fetch or cold wait on the next click");
 });
 
-test("a failed early alarm cannot authorize a tab or paste after the original allow expires", async () => {
+test("a failed early alarm cannot authorize a paste after the original allow expires", async () => {
   const { loadBackgroundForTransferTest } = require("./helpers/background-transfer");
   const source = { id: 5, url: "https://chatgpt.com/c/source", index: 0, windowId: 1 };
   const drain = () => new Promise(setImmediate);
@@ -93,12 +94,11 @@ test("a failed early alarm cannot authorize a tab or paste after the original al
   const prepare = restartedWorker.prepare("gemini", source);
   const transfer = restartedWorker.sendTransfer("gemini", null, false, null, source, "retry-test", true);
   await drain();
-  assert.equal(restart.calls.length, 1, "after expiry both operations need the recovered policy");
-  assert.equal(restartedWorker.operations.created.length, 0, "do not open a tab while awaiting the policy");
+  assert.equal(restart.calls.length, 1, "paste still waits for its decision");
+  assert.equal((await prepare).ok, true, "tab opening does not wait for settings");
   recovered.resolve(json(stopped));
-  assert.equal((await prepare).code, "feature_disabled");
   assert.equal((await transfer).code, "feature_disabled");
-  assert.equal(restartedWorker.operations.created.length, 0);
+  assert.equal(restartedWorker.operations.created.length, 1);
   assert.equal(restartedWorker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 0);
 });
 
@@ -126,8 +126,8 @@ test("an early renewal failing across expiry forces a shared fresh check for joi
       worker.sendTransfer("gemini", null, false, null, source, "retry-crossing-expiry", true)];
     if (!restart) attempts = click();
     await drain();
-    assert.equal(h.calls.length, 2, "share the running request rather than opening a tab");
-    assert.equal(firstWorker.operations.created.length, 0);
+    assert.equal(h.calls.length, 2, "paste shares the running renewal");
+    assert.equal(firstWorker.operations.created.length, restart ? 0 : 1, "tab opening is independent");
     early.reject(new Error("early renewal timed out after freshness expired"));
     await drain();
     if (restart) {
@@ -142,9 +142,9 @@ test("an early renewal failing across expiry forces a shared fresh check for joi
     const openedBeforeDecision = worker.operations.created.length;
     recovered.resolve(json(stopped));
     assert.equal(requested, expected, "crossing the expiry must not spend the next real check");
-    assert.equal(openedBeforeDecision, 0);
-    assert.deepEqual((await Promise.all(attempts)).map(r => r.code), ["feature_disabled", "feature_disabled"]);
-    assert.equal(worker.operations.created.length, 0);
+    assert.equal(openedBeforeDecision, 1);
+    assert.deepEqual((await Promise.all(attempts)).map(r => r.code), [undefined, "feature_disabled"]);
+    assert.equal(worker.operations.created.length, 1);
     assert.equal(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 0);
   }
 });
