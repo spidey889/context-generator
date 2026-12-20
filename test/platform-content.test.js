@@ -1545,22 +1545,38 @@ clockTest("Gemini dense paste leaves the next typed character after the handoff,
   }
 });
 
+// History fixtures must preserve descendant text when production clones the scroller.
+class HistoryNode extends FakeElement {
+  get innerText() { return [this._ownText, ...(this.children || []).map(node => node.innerText)].filter(Boolean).join(" "); }
+  set innerText(text) { this._ownText = text; }
+  cloneNode(deep = false) {
+    const clone = new HistoryNode({ tag: this.localName, text: this._ownText, attrs: this.attrs });
+    if (deep) this.children.forEach(child => clone.appendChild(child.cloneNode(true)));
+    return clone;
+  }
+  remove() {
+    if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(child => child !== this);
+    this.parentElement = null;
+  }
+}
+
 clockTest("Gemini excludes native zero-state banners and disclaimers, but still protects real turns and unsent drafts", async () => {
   const text = "Complete synthetic handoff";
   const draft = "This unsent draft belongs to the user.";
   for (const tag of ["zero-state-banners", "zero-state-disclaimers"]) {
     for (const scenario of ["empty", "real-turn", "unsent-draft"]) {
       const hasRealTurn = scenario === "real-turn";
-      const scaffold = new FakeElement({ tag });
-      const notice = new FakeElement({ text: "Gemini displays a notice in the empty chat.", attrs: { class: "message-text" } });
-      const history = new FakeElement({ tag: "infinite-scroller", attrs: { class: "enable-lr26-markdown-styling", "aria-label": "Gemini" } });
-      const turn = new FakeElement({ tag: "user-query", text: "A real earlier message." });
+      const scaffold = new HistoryNode({ tag });
+      const notice = new HistoryNode({ text: "Gemini displays a notice in the empty chat.", attrs: { class: "message-text" } });
+      const history = new HistoryNode({ tag: "infinite-scroller", attrs: { class: "enable-lr26-markdown-styling", "aria-label": "Gemini" } });
+      const turn = new HistoryNode({ tag: "user-query", text: "A real earlier message." });
       const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Ask Gemini" } });
       if (scenario === "unsent-draft") editor.value = draft;
       history.appendChild(scaffold);
       scaffold.appendChild(notice);
       if (hasRealTurn) history.appendChild(turn);
-      const hooks = loadPlatformContent([notice, editor, ...(hasRealTurn ? [turn] : [])], "gemini.google.com", { pathname: "/app" });
+      assert.ok(history.cloneNode(true).innerText.includes(notice.innerText), "Welcome text is visible before cleaning.");
+      const hooks = loadPlatformContent([history, notice, editor, ...(hasRealTurn ? [turn] : [])], "gemini.google.com", { pathname: "/app" });
       assert.equal(hooks.getDetectedConversationMessageCount(), hasRealTurn ? 1 : 0, tag);
       if (scenario === "unsent-draft") {
         hooks.registerElementId("context-generator-fallback-modal", new FakeElement());
@@ -3248,6 +3264,58 @@ for (const [platform, hostname, pathname, user, assistant] of [
       assert.equal(editor.value, "", text);
       // The extra protection is for destinations; the source admission heuristic is unchanged.
       assert.equal(hooks.getDetectedConversationMessageCount(), 0, text);
+    }
+  });
+
+  clockTest(`${platform}: starter controls in a scroller are not history, but the same authored words are`, async () => {
+    const words = "New chat";
+    const prompt = "Write a practical plan for Saturday";
+    const carry = "Exact complete carry";
+    const label = { chatgpt: "ChatGPT", claude: "Claude", gemini: "Gemini", grok: "Grok", deepseek: "DeepSeek" }[platform];
+    for (const scenario of ["starter", "grouped starters", "native user", "native assistant", "short authored", "unclassified text", "existing draft", "saved chat"]) {
+      const savedPath = { chatgpt: "/c/older", claude: "/chat/older", gemini: "/app/older",
+        grok: "/c/older", deepseek: "/a/chat/s/older" }[platform];
+      const history = new HistoryNode({ tag: platform === "gemini" ? "infinite-scroller" : "section",
+        attrs: { class: "chat-history markdown", "aria-label": label, "data-test-id": "chat-history-container" } });
+      const starters = new HistoryNode({ attrs: { "data-testid": "starter-suggestions" } });
+      const firstChip = new HistoryNode({ tag: "button", text: scenario === "starter" ? "Tell me a short story" : words });
+      const secondChip = new HistoryNode({ tag: "button", text: prompt });
+      history.appendChild(starters);
+      starters.appendChild(firstChip);
+      starters.appendChild(secondChip);
+      const native = scenario.startsWith("native") || scenario === "short authored";
+      const shape = scenario === "native assistant" ? assistant : user;
+      const metadata = platform === "gemini" ? {} : platform === "chatgpt"
+        ? { "data-testid": "conversation-turn-4" } : { "data-message-id": "fixture-turn-4" };
+      const turn = native ? new HistoryNode({ ...shape, attrs: { ...shape.attrs, ...metadata },
+        text: scenario === "short authored" ? "Y" : words }) : null;
+      if (turn) history.appendChild(turn);
+      if (scenario === "unclassified text") history.appendChild(new HistoryNode({ text: "This could be existing history." }));
+      const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+      const send = new FakeElement({ tag: "button", attrs: { type: "submit", "aria-label": "Send" } });
+      const existing = "Do not overwrite my original draft";
+      if (scenario === "existing draft") editor.value = existing;
+      const writes = []; editor.onValueSet = value => writes.push(value);
+      assert.ok(history.cloneNode(true).innerText.includes(prompt));
+      const hooks = loadPlatformContent([history, firstChip, secondChip, ...(turn ? [turn] : []), editor, send],
+        hostname, { pathname: scenario === "saved chat" ? savedPath : pathname });
+      hooks.document.createElement = () => new FakeElement();
+      const modal = new FakeElement(), copy = new FakeElement({ tag: "textarea" });
+      hooks.registerElementId("context-generator-fallback-modal", modal);
+      hooks.registerElementId("context-generator-fallback-text", copy);
+      const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({ type: "PASTE_CONTEXT",
+        destination: platform, text: carry, deadlineAt: Date.now() + 10000 }, {}, resolve));
+      const allow = scenario === "starter" || scenario === "grouped starters";
+      assert.equal(reply.ok, allow, scenario);
+      assert.deepEqual(writes, allow ? [carry] : [], scenario);
+      assert.equal(editor.value, allow ? carry : scenario === "existing draft" ? existing : "", scenario);
+      assert.equal(send.clicks + firstChip.clicks + secondChip.clicks, 0, scenario);
+      if (native || scenario === "existing draft") {
+        if (native) assert.equal(reply.code, "destination_has_history", scenario);
+        else assert.equal(reply.diagnostics.error_code, "editor_has_draft", scenario);
+        assert.equal(modal.contextGeneratorDestinationCopy, true, scenario);
+        assert.equal(copy.value, carry, scenario);
+      }
     }
   });
 

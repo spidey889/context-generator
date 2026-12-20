@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-20
 
+- **Keep destination starter buttons separate from messages.** A blank chat can put starter controls inside a scroll wrapper that looks like a message, so skipping the controls themselves was not enough.
+  Drop clearly marked starter buttons from that wrapper's copied text, but keep authored turns, sign-in UI and other ambiguous text.
+  A turn with native message identity still blocks auto-paste when it repeats the exact words of a welcome label.
+  Real history and an unsent draft keep the existing manual copy path; a blank composer receives a single draft.
+  Local synthetic destination fixtures cover all five platforms without signing in, sending a message or contacting a provider.
+
 - Preserve code indentation inside expanded, numbered pasted-text card rows in Claude and ChatGPT page capture. Per-row trimming previously flattened indented bodies, and later cleanup also stripped the first line of nested code. Preserve its leading spaces even when the card is the entire user message. The ordinary panel cleanup, card ownership, native JSON capture and destination paste paths are unchanged.
 
 ## 2026-12-19

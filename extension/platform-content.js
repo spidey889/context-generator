@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-guest-account-nav-v314";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-destination-welcome-history-v315";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -250,6 +250,18 @@
   const SHORT_TURN_CONTROL_SELECTOR = "button, [role='button'], select, input, textarea";
   const AUTHORED_TURN_ROLE_SELECTOR = ["data-message-author-role", "data-role"].flatMap(attribute =>
     ["user", "human", "assistant", "model", "bot"].map(role => `[${attribute}='${role}' i]`)).join(",");
+  const PROMPT_SUGGESTION_SELECTOR = [
+    "[aria-label*='suggest' i]",
+    "[data-testid*='suggest' i]",
+    "[data-test-id*='suggest' i]",
+    "[class*='suggest' i]",
+    "[data-testid*='starter' i]",
+    "[data-test-id*='starter' i]",
+    "[class*='starter' i]",
+    "[data-testid*='example' i]",
+    "[data-test-id*='example' i]",
+    "[class*='example' i]"
+  ].join(",");
   const GENERIC_CONVERSATION_SELECTORS = [
     "[data-message-author-role]",
     "[data-testid*='conversation' i]",
@@ -523,6 +535,12 @@
   if (!currentPlatform) {
     return;
   }
+
+  const authoredTurnBoundarySelector = [AUTHORED_TURN_ROLE_SELECTOR, {
+    gemini: "user-query, model-response",
+    claude: ".font-claude-response, [data-testid='user-message' i], [data-testid='assistant-message' i]",
+    grok: "[data-testid='user-message' i], [data-testid='assistant-message' i]"
+  }[currentPlatform.id]].filter(Boolean).join(",");
 
   let isRunning = false;
   let remoteControlConfig = globalThis.CapRemoteControls?.defaults();
@@ -2471,7 +2489,7 @@
 
   function getDestinationConversationMessages() {
     return getConversationTurns({ destinationHistory: true }).filter((turn) => {
-      if (isUsefulConversationTurn(turn)) return true;
+      if (isUsefulConversationTurn(turn) || hasIdentifiedDestinationTurn(turn.element)) return true;
       // A real user can quote a welcome label. An inferred author class, an
       // assistant-shaped greeting, or the label by itself is still not history.
       if (turn.role !== "User" || !["claude", "grok", "deepseek"].includes(currentPlatform.id)) return false;
@@ -3710,11 +3728,15 @@
         // Optional account navigation on a guest chat does not block its composer.
         if (guestLanding && control.localName === "a" && control.closest("nav, header, [role='navigation'], [role='banner']")
             && !control.closest("form, dialog, [role='dialog'], [aria-modal='true']")) continue;
-        const label = control.getAttribute("aria-label") || control.innerText || control.textContent || control.value || "";
-        if (/^(?:log\s?in|sign\s?in|sign\s?up|register|create (?:an? )?account)(?:[.!]?$|\s+(?:with|to)\b)/i.test(label.trim())) return true;
+        if (isDestinationSignInControl(control)) return true;
       }
       return false;
     } catch { return undefined; } // Optional diagnosis must never affect pasting.
+  }
+
+  function isDestinationSignInControl(control) {
+    const label = control.getAttribute("aria-label") || control.innerText || control.textContent || control.value || "";
+    return /^(?:log\s?in|sign\s?in|sign\s?up|register|create (?:an? )?account)(?:[.!]?$|\s+(?:with|to)\b)/i.test(label.trim());
   }
 
   async function pasteIntoPlatform(text, destinationId, transferId = null, deadlineAt = null, sourceTabId = null) {
@@ -4812,7 +4834,7 @@
       .replace(/[^\p{L}\p{N}]+/gu, " ").trim().toLowerCase();
   }
 
-  function getCleanVisibleText(element, extraExclusion = null, renderedSource = false) {
+  function getCleanVisibleText(element, extraExclusion = null, renderedSource = false, destinationHistory = false) {
     if (!element) return "";
     // Gemini’s history scroller can match the generic markdown selector. Strip
     // welcome text from its copy while retaining any real messages beside it.
@@ -4840,6 +4862,17 @@
     }
     const clone = element.cloneNode(true);
     clone.querySelectorAll?.(exclude).forEach((node) => node.remove());
+    if (destinationHistory && !element.closest(authoredTurnBoundarySelector)) {
+      // A generic transcript wrapper can include the text of starter buttons
+      // that were already excluded as individual message candidates. Remove
+      // only known suggestion controls, never actual turns or login UI.
+      clone.querySelectorAll("button, [role='button']").forEach(control => {
+        if (isLikelyPromptSuggestionElement(control) && !control.closest(authoredTurnBoundarySelector)
+          && !control.querySelector(authoredTurnBoundarySelector)
+          && !control.closest("form, dialog, [role='dialog'], [aria-modal='true']")
+          && !isDestinationSignInControl(control)) control.remove();
+      });
+    }
     return cleanText(clone.innerText || clone.textContent || "");
   }
 
@@ -5539,7 +5572,7 @@
       if (!isConversationCandidateElement(element, platformInput)) return;
 
       const role = getConversationRole(element);
-      let text = attachCapturedPastedContent(element, role, getCleanVisibleText(element, null, renderedSource));
+      let text = attachCapturedPastedContent(element, role, getCleanVisibleText(element, null, renderedSource, destinationHistory));
       if (!text || (!includeShort && !destinationHistory && text.length < 2)) return;
       if (text.length < 3 && (includeShort || destinationHistory)) {
         // A button label can inherit the surrounding message role; it is not a turn.
@@ -5562,6 +5595,7 @@
       };
       const sourceId = getConversationTurnSourceId(element);
       if (sourceId) candidate.sourceId = sourceId;
+      if (destinationHistory && hasIdentifiedDestinationTurn(element)) candidate.identifiedDestinationTurn = true;
       candidates.push(candidate);
     });
 
@@ -5762,6 +5796,7 @@
   }
 
   function isBroadConversationWrapperCandidate(candidate, containmentMap) {
+    if (candidate.identifiedDestinationTurn) return false;
     const nestedCandidates = getNestedConversationCandidates(candidate, containmentMap);
     if (nestedCandidates.length < 2) return false;
     if (isSingleRoleClaudeMessageWrapper(candidate, nestedCandidates)) return false;
@@ -5832,7 +5867,7 @@
   }
 
   function getConversationCandidateScore(candidate, containmentMap) {
-    let score = 0;
+    let score = candidate.identifiedDestinationTurn ? 80 : 0;
     if (hasExplicitConversationRole(candidate)) score += 40;
     if (!isGenericConversationContainer(candidate.element)) score += 12;
     if (isBroadConversationWrapperCandidate(candidate, containmentMap)) score -= 35;
@@ -5910,11 +5945,18 @@
   }
 
   function isAuthoredTurnBoundary(element) {
-    if (element.matches(AUTHORED_TURN_ROLE_SELECTOR)) return true;
-    if (currentPlatform.id === "gemini") return element.matches("user-query, model-response");
-    if (currentPlatform.id === "claude" && element.matches(".font-claude-response")) return true;
-    return (currentPlatform.id === "claude" || currentPlatform.id === "grok")
-      && element.matches("[data-testid='user-message' i], [data-testid='assistant-message' i]");
+    return element.matches(authoredTurnBoundarySelector);
+  }
+
+  function hasIdentifiedDestinationTurn(element) {
+    // Some welcome nodes look like a turn and can even reuse a role marker.
+    // Require additional native history structure to keep an exact UI label
+    // (or an assistant message repeating one) without changing that fallback.
+    if (!isAuthoredTurnBoundary(element)) return false;
+    if (element.getAttribute("data-message-id")?.trim()) return true;
+    if (currentPlatform.id === "chatgpt") return Boolean(getConversationTurnSourceId(element));
+    return currentPlatform.id === "gemini" && element.matches("user-query, model-response")
+      && element.closest("infinite-scroller")?.getAttribute("data-test-id") === "chat-history-container";
   }
 
   // Capture and destination safety both require a role and nonempty text. The
@@ -5967,18 +6009,7 @@
   }
 
   function isLikelyPromptSuggestionElement(element) {
-    return Boolean(element.closest?.([
-      "[aria-label*='suggest' i]",
-      "[data-testid*='suggest' i]",
-      "[data-test-id*='suggest' i]",
-      "[class*='suggest' i]",
-      "[data-testid*='starter' i]",
-      "[data-test-id*='starter' i]",
-      "[class*='starter' i]",
-      "[data-testid*='example' i]",
-      "[data-test-id*='example' i]",
-      "[class*='example' i]"
-    ].join(",")));
+    return Boolean(element.closest?.(PROMPT_SUGGESTION_SELECTOR));
   }
 
   function findClaudeInlineToolbar(input) {
