@@ -3529,25 +3529,29 @@ async function sendMessageWhenReady(tabId, message, timeoutMs, name, trace = nul
       if (error.code === "user_cancelled") throw error;
       checkTransferOperation(trace?.operation);
       checkTransferDeadline(message.deadlineAt);
-      if (message.type === "PASTE_CONTEXT" && trace?.operation && !trace.operation.pasteCheckpoint?.reloadRelease) {
-        try { await chrome.tabs.get(tabId); }
-        catch (tabError) {
-          // A gone tab cannot retain a paste. Let the existing fresh-tab path
-          // recover; lost acknowledgements from live tabs remain unconfirmed.
-          if (/No tab with id/i.test(String(tabError?.message || ""))) {
-            throw Object.assign(new Error("The destination tab was closed."), {
-              code: "destination_open_failed", diagnosticCode: "destination_tab_closed"
-            });
-          }
+      if (message.type === "PASTE_CONTEXT") {
+        const reloadReleased = trace?.operation?.pasteCheckpoint?.reloadRelease;
+        const missingReceiver = /^(?:Could not establish connection\. )?Receiving end does not exist\.?$/.test(String(error?.message || ""));
+        let destinationClosed = false;
+        if (trace?.operation && !reloadReleased) {
+          try { await chrome.tabs.get(tabId); }
+          catch (tabError) { destinationClosed = isMissingDestinationTabError(tabError); }
+          checkTransferOperation(trace.operation);
+          checkTransferDeadline(message.deadlineAt);
         }
-      }
-      // For a live tab, only a missing receiver proves the paste never started.
-      // A lost reply or timeout may follow insertion, so never duplicate it.
-      if (message.type === "PASTE_CONTEXT" && (trace?.operation?.pasteCheckpoint?.reloadRelease
-          || !/Receiving end does not exist|Could not establish connection/.test(String(error?.message || "")))) {
-        globalThis.CapTransferDiagnostics?.update(trace?.diagnostics, { message_attempts: attempts, message_ms: Date.now() - startedAt,
-          message_reply: error.code === "message_timeout" ? "timeout" : trace?.diagnostics?.message_reply || "transport_failed" });
-        throw Object.assign(createUnconfirmedPasteError(), { diagnosticCode: error.diagnosticCode || (error.code === "message_timeout" ? "message_timeout" : "message_transport_failed") });
+        // A closed tab confirms absence now, not what its old receiver did.
+        // Recover automatically only on a native rejection before delivery.
+        if (destinationClosed && (missingReceiver || isMissingDestinationTabError(error))) {
+          throw Object.assign(new Error("The destination tab was closed."), {
+            code: "destination_open_failed", diagnosticCode: "destination_tab_closed"
+          });
+        }
+        if (destinationClosed || reloadReleased || !missingReceiver) {
+          globalThis.CapTransferDiagnostics?.update(trace?.diagnostics, { message_attempts: attempts, message_ms: Date.now() - startedAt,
+            message_reply: error.code === "message_timeout" ? "timeout" : trace?.diagnostics?.message_reply || "transport_failed" });
+          throw Object.assign(createUnconfirmedPasteError(), { diagnosticCode: destinationClosed ? "destination_tab_closed"
+            : error.diagnosticCode || (error.code === "message_timeout" ? "message_timeout" : "message_transport_failed") });
+        }
       }
       if (!isRetryableMessageError(error)) {
         throw error;
@@ -3612,6 +3616,10 @@ function createUnconfirmedPasteError() {
   const error = new Error("The paste was not confirmed. Check the destination tab before copying your context.");
   error.code = "paste_unconfirmed";
   return error;
+}
+
+function isMissingDestinationTabError(error) {
+  return /^No tab with id(?:: *\d+)?[.!]?$/i.test(String(error?.message || ""));
 }
 
 function isRetryableMessageError(error) {
