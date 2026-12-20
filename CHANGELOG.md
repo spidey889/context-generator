@@ -6,6 +6,11 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-20
 
+- **Use the Gemini race on the live route after the compatible backend is released.** Flash 3.6 and Gemini 4 Hydrogen now race by default when production reaches Gemini on a chat through 350,000 characters. The free providers stay first, and Flash-Lite remains the fallback only if both fail and funded time and quota allow.
+  Legacy extensions receive the same winning summary without the model field that would make them reject their terminal report; the existing signed proof/time still records the real winner.
+  New production receipts are explicitly bound to the production endpoint. Preview receipts still wait for their original preview if the worker is switched, including after restart.
+  The existing Hydrogen database migration and matching Edge and relay validators must be verified before this routing change goes live. Tests exercise mocked provider work and local receipt processing; no live model availability, quality or speed was measured.
+
 - **Keep the source tab active while preparing a summary (#432).** Selecting a destination still starts loading its tab in the background.
   Previously, reaching the last five seconds of an estimate or seeing the final headings in a preview could reveal the destination before a summary arrived.
   Neither signal can switch tabs now. The source handoff keeps showing progress until the complete carry is ready and paste starts.

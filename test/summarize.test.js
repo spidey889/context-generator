@@ -763,7 +763,7 @@ test("formatted generated summaries retain YAML document boundaries inside compl
   }
 });
 
-test("the summary API returns both YAML documents from a single generated answer", async t => {
+test("the summary API returns both YAML documents from the single accepted answer", async t => {
   const originalFetch = global.fetch;
   const restoreGemini = setTemporaryEnv("GEMINI_API_KEY", "test-gemini-key");
   t.after(() => { global.fetch = originalFetch; restoreGemini(); });
@@ -783,7 +783,8 @@ test("the summary API returns both YAML documents from a single generated answer
   await summarize({ method: "POST", body: { conversation: "Synthetic handoff. ".repeat(900) } }, res);
   assert.equal(res.statusCode, 200);
   assert.equal(res.payload.timing.servedBy, "gemini");
-  assert.equal(calls, 1);
+  assert.equal(calls, 2, "both Gemini candidates start");
+  assert.equal(res.payload.timing.geminiPasses, 1, "format only the accepted answer");
   assert.equal(res.payload.timing.validationReason, null);
   assert.ok(res.payload.summary.includes("The configuration has two documents.\n" + block + "\nEnd of example."));
   assert.ok(!res.payload.summary.includes("A different closing sentence."));
@@ -831,19 +832,19 @@ test("validator canonicalizes numbered provider headings without weakening secti
   headings.forEach((heading) => assert.match(normalized, new RegExp(`(?:^|\\n)[^\\n]*${heading}\\n`)));
 });
 
-test("backend sends generated summaries to native Gemini first and records Gemini usage", async () => {
+test("backend races the two native Gemini requests and records only the winning usage", async () => {
   const originalFetch = global.fetch;
   const restoreGeminiKey = setTemporaryEnv("GEMINI_API_KEY", "test-gemini-key");
   const restoreMistralKey = setTemporaryEnv("MISTRAL_API_KEY", "test-mistral-key");
   const conversation = "g".repeat(350000);
-  let capturedRequest = null;
+  const requests = [];
 
   global.fetch = async (url, options) => {
-    capturedRequest = {
+    requests.push({
       url,
       headers: options.headers,
       body: JSON.parse(options.body)
-    };
+    });
     return new Response(JSON.stringify({
       usageMetadata: {
         promptTokenCount: 900,
@@ -866,6 +867,12 @@ test("backend sends generated summaries to native Gemini first and records Gemin
     await summarize({ method: "POST", body: { conversation } }, res);
 
     assert.equal(res.statusCode, 200);
+    assert.equal(requests.length, 2);
+    const [capturedRequest, hydrogenRequest] = requests;
+    assert.match(hydrogenRequest.url, /gemini-4-hydrogen:generateContent$/);
+    assert.equal(hydrogenRequest.body.generationConfig.thinkingConfig.thinkingLevel, "LOW");
+    assert.deepEqual(hydrogenRequest.body.contents, capturedRequest.body.contents);
+    assert.equal(hydrogenRequest.body.store, false);
     assert.equal(
       capturedRequest.url,
       "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent"
@@ -896,7 +903,7 @@ test("backend sends generated summaries to native Gemini first and records Gemin
     assert.equal(res.payload.timing.inputChars, 350000);
     assert.equal(res.payload.timing.maxTokens, 7000);
     assert.equal(res.payload.timing.targetWords, 1800);
-    assert.deepEqual(res.payload.timing.modelsTried, ["gemini-3.6-flash"]);
+    assert.deepEqual(res.payload.timing.modelsTried, ["gemini-3.6-flash", "gemini-4-hydrogen"]);
     assert.deepEqual(res.payload.timing.mistralModelsTried, []);
     assert.equal(res.payload.timing.geminiPasses, 1);
     assert.equal(res.payload.timing.mistralPasses, 0);
@@ -914,7 +921,7 @@ test("backend sends generated summaries to native Gemini first and records Gemin
   }
 });
 
-test("backend falls from a rate-limited Gemini 3.6 Flash to Gemini 3.5 Flash-Lite", async () => {
+test("backend falls to Flash-Lite after both racing Gemini requests are rate-limited", async () => {
   const originalFetch = global.fetch;
   const restoreGeminiKey = setTemporaryEnv("GEMINI_API_KEY", "test-gemini-key");
   const restoreMistralKey = setTemporaryEnv("MISTRAL_API_KEY", "test-mistral-key");
@@ -923,7 +930,7 @@ test("backend falls from a rate-limited Gemini 3.6 Flash to Gemini 3.5 Flash-Lit
 
   global.fetch = async (url, options) => {
     requests.push({ url, body: JSON.parse(options.body) });
-    if (url.includes("gemini-3.6-flash")) {
+    if (!url.includes("gemini-3.5-flash-lite")) {
       return {
         ok: false,
         status: 429,
@@ -943,13 +950,14 @@ test("backend falls from a rate-limited Gemini 3.6 Flash to Gemini 3.5 Flash-Lit
     await summarize({ method: "POST", body: { conversation } }, res);
 
     assert.equal(res.statusCode, 200);
-    assert.equal(requests.length, 2);
+    assert.equal(requests.length, 3);
     assert.match(requests[0].url, /gemini-3\.6-flash:generateContent$/);
-    assert.match(requests[1].url, /gemini-3\.5-flash-lite:generateContent$/);
+    assert.match(requests[1].url, /gemini-4-hydrogen:generateContent$/);
+    assert.match(requests[2].url, /gemini-3\.5-flash-lite:generateContent$/);
     assert.equal(res.payload.timing.servedBy, "gemini");
     assert.equal(res.payload.timing.primaryModel, "gemini-3.6-flash");
     assert.equal(res.payload.timing.model, "gemini-3.5-flash-lite");
-    assert.deepEqual(res.payload.timing.modelsTried, ["gemini-3.6-flash", "gemini-3.5-flash-lite"]);
+    assert.deepEqual(res.payload.timing.modelsTried, ["gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]);
     assert.equal(res.payload.timing.fallback.attempted, true);
     assert.equal(res.payload.timing.fallback.used, true);
     assert.equal(res.payload.timing.fallback.servedBy, "gemini");
@@ -988,20 +996,24 @@ test("backend falls from empty Gemini output through Flash-Lite to the preserved
     await summarize({ method: "POST", body: { conversation } }, res);
 
     assert.equal(res.statusCode, 200);
-    assert.equal(requests.length, 3);
+    assert.equal(requests.length, 4);
     assert.match(requests[0].url, /gemini-3\.6-flash:generateContent$/);
-    assert.match(requests[1].url, /gemini-3\.5-flash-lite:generateContent$/);
-    assert.equal(requests[2].body.model, "ministral-14b-2512");
+    assert.match(requests[1].url, /gemini-4-hydrogen:generateContent$/);
+    assert.match(requests[2].url, /gemini-3\.5-flash-lite:generateContent$/);
+    assert.equal(requests[3].body.model, "ministral-14b-2512");
     assert.match(requests[0].body.systemInstruction.parts[0].text, /plain-text title/);
     assert.match(requests[1].body.systemInstruction.parts[0].text, /plain-text title/);
-    assert.match(requests[2].body.messages[0].content, /boxed header exactly as shown/);
+    assert.match(requests[2].body.systemInstruction.parts[0].text, /plain-text title/);
+    assert.match(requests[3].body.messages[0].content, /boxed header exactly as shown/);
     assert.equal(requests[0].body.generationConfig.maxOutputTokens, 6500);
     assert.equal(requests[1].body.generationConfig.maxOutputTokens, 6500);
-    assert.equal(requests[2].body.max_tokens, 1000);
+    assert.equal(requests[2].body.generationConfig.maxOutputTokens, 6500);
+    assert.equal(requests[3].body.max_tokens, 1000);
     assert.equal(res.payload.timing.servedBy, "mistral");
     assert.equal(res.payload.timing.primaryModel, "gemini-3.6-flash");
     assert.deepEqual(res.payload.timing.modelsTried, [
       "gemini-3.6-flash",
+      "gemini-4-hydrogen",
       "gemini-3.5-flash-lite",
       "ministral-14b-2512"
     ]);
@@ -1013,7 +1025,7 @@ test("backend falls from empty Gemini output through Flash-Lite to the preserved
     assert.deepEqual(res.payload.timing.failureDiagnostics, { version: 1, summary_failed_provider: "gemini", summary_failure_detail: "provider_empty" });
     assert.match(
       res.payload.timing.modelReason,
-      /gemini-3\.6-flash -> gemini-3\.5-flash-lite failed; fell back to ministral-14b-2512/
+      /gemini-3\.6-flash -> gemini-4-hydrogen -> gemini-3\.5-flash-lite failed; fell back to ministral-14b-2512/
     );
   } finally {
     restoreMistralKey();

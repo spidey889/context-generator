@@ -168,11 +168,11 @@ An ordinary request can fail before reaching a provider. Check payload bytes, ca
 
 ### Configured provider order
 
-[Model catalog](config/summary-models.json) defines candidates. [getConfiguredSummaryRoutes](api/summarize.js) filters them using server configuration and input size. For the ordinary chain through 350,000 characters, try enabled OpenRouter models (NVIDIA by default), TokenHarbor DeepSeek primary then distinct backup, Gemini Flash then Flash-Lite, and Mistral. Missing credentials, provider switches, budgets and remaining time can skip routes.
+[Model catalog](config/summary-models.json) defines candidates. [getConfiguredSummaryRoutes](api/summarize.js) filters them using server configuration and input size. For the ordinary chain through 350,000 characters, try enabled OpenRouter models (NVIDIA by default), TokenHarbor DeepSeek primary then distinct backup, Gemini Flash/Hydrogen in parallel followed by Flash-Lite on failure, and Mistral. Missing credentials, provider switches, budgets and remaining time can skip routes.
 
 Use [provider fallbacks](docs/provider-fallbacks.md) for individual switches and time slices. Never infer the serving model from the first configured route. Check the actual result and verified receipt. Keep provider credentials server-side.
 
-An explicitly enabled preview starts Gemini 3.6 Flash and Gemini 4 Hydrogen together once the Gemini stage is reached. The first complete accepted answer wins and cancels the other request; each needs its own funded reservation. Flash-Lite starts only after both fail and funded time and quota allow it. Production keeps the existing sequential chain. See the [pilot and rollout guard](docs/provider-fallbacks.md#preview-only-gemini-latency-pilot).
+When Gemini is reached after the existing free routes, eligible production requests through 350,000 original transcript characters start Gemini 3.6 Flash and Gemini 4 Hydrogen together. Each needs its own funded reservation. The first complete accepted answer wins and cancels the other request. Flash-Lite follows only if both fail and time and quota allow. Older extensions use the same race; the proof/time alias keeps their existing terminal reports compatible. Vercel previews still require the test switch and an endpoint-bound worker. See the [release order](docs/provider-fallbacks.md#gemini-race-and-release-order).
 
 ### Ordinary request budgets and retries
 
@@ -310,7 +310,7 @@ Follow [queue and delivery](extension/background.js) from `persistActiveTransfer
 | --- | --- |
 | Worker restarted mid-transfer | `restoreActiveTransferTelemetry` reloads attempt identity and receipts. Expired progress may explain an interruption. Never reconstruct a paste from reporting data. |
 | Local append failed | `outboxPending` retains the report in active storage when possible. Replay on startup or retry. Clear the marker only after the outbox write succeeds. A failure of both stores can still lose evidence. |
-| Local preview backend switched | A preview’s queue and active recovery snapshot carry its exact configured backend hostname locally. A different preview or production cannot deliver them or reuse their retry delay. Reload into the original deployment to resume within the existing limits. This marker is never sent to the relay. |
+| Local preview backend switched | Each new queue and active recovery snapshot stays bound to its production or exact preview backend, locally. A different preview or production cannot deliver them or reuse their retry delay. Reload into the original deployment to resume within the existing limits. This marker is never sent to the relay. |
 | Status advanced while a POST was in flight | Compaction keeps monotonic progress, first terminal outcome and first signed evidence. A new revision gets a new delivery ID. An old acknowledgement removes only its own revision. |
 | Relay returned 200 or 202 | Only **204** acknowledges the committed telemetry POST. Treat redirects and unexpected success responses as unconfirmed. The worker allows eight seconds and the relay allows five upstream. |
 | Reports keep retrying | Network errors, 429 and transient server failures use persisted jittered backoff from 30 s to one hour. Configuration failures start at five minutes. Check `Retry-After` and the scheduled alarm. |

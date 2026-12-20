@@ -36,7 +36,7 @@ const PROVIDER_FIRST_ANSWER_TIMEOUT_MS = 30000;
 const SUMMARY_HEARTBEAT_INTERVAL_MS = 15000;
 const SUMMARY_HEARTBEAT_CHUNK = `\n${" ".repeat(2048)}\n`;
 const [GEMINI_PRIMARY_MODEL, FLASH_LITE_FALLBACK_MODEL] = SUMMARY_MODEL_CONFIG.summary.gemini;
-const GEMINI_PREVIEW_MODEL = SUMMARY_MODEL_CONFIG.summary.geminiPreviewAlternate;
+const GEMINI_RACE_MODEL = SUMMARY_MODEL_CONFIG.summary.geminiRaceAlternate;
 const GEMINI_GENERATE_CONTENT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 const MISTRAL_CHAT_COMPLETIONS_URL = "https://api.mistral.ai/v1/chat/completions";
 const LOCAL_DIRECT_MODEL = "local-direct";
@@ -222,11 +222,18 @@ async function handler(req, res) {
   const onClose = () => { if (!res.writableEnded) controller.abort(); };
   res.once?.("close", onClose);
   if (res.destroyed || req.aborted) controller.abort();
-  const responseChannel = createLongSummaryResponse(res, {
-    stream: getHeader(req, "accept").includes("application/x-ndjson")
+  const accept = getHeader(req, "accept");
+  const acceptsBoundModels = accept.split(",").some(range => {
+    const [media, ...params] = range.split(";").map(value => value.trim().toLowerCase());
+    return ["application/x-ndjson", "application/json"].includes(media) && params.includes("cap-bound-models=1");
   });
+  const responseChannel = createLongSummaryResponse(res, { stream: accept.includes("application/x-ndjson") });
   const requestContext = {
     signal: controller.signal,
+    // Live requests include old extensions. Only an isolated preview still
+    // needs its explicit pilot setting AND an endpoint-bound worker.
+    geminiRaceEnabled: process.env.VERCEL_ENV !== "preview"
+      || (process.env.GEMINI_PARALLEL_PREVIEW_ENABLED === "true" && acceptsBoundModels),
     reserveFunded: units => reserveFundedSummaryBudget(req, units, { signal: controller.signal }),
     onDelta: responseChannel.delta,
     onStart: responseChannel.reset
@@ -238,28 +245,36 @@ async function handler(req, res) {
     await failureLog.flush();
     return sendWithFailureLog(status, payload);
   };
-  if (validation.telemetry) {
-    const send = responseChannel.send;
-    responseChannel.send = async (status, payload) => {
-      if (controller.signal.aborted) return;
-      if (status === 200 && payload.summary) {
+  const send = responseChannel.send;
+  responseChannel.send = async (status, payload) => {
+    if (controller.signal.aborted) return;
+    if (status === 200 && payload.summary) {
+      const model = payload.timing.model;
+      const legacyHydrogen = model === GEMINI_RACE_MODEL && !acceptsBoundModels;
+      if (validation.telemetry) {
         const { createSummaryProof } = await import("../supabase/functions/_shared/summary-proof.mjs");
         const secret = process.env.TELEMETRY_SIGNING_KEY;
         const proof = await createSummaryProof(validation.telemetry, secret);
         if (proof) {
           const confirmedAt = new Date().toISOString();
-          const model = payload.timing.model;
           const proofV3 = await createSummaryProof({ ...validation.telemetry, summary_confirmed_at: confirmedAt, model }, secret);
-          // Published 1.4.8 workers only forward summaryProofV2 + time. Alias the
-          // model-bound proof into that field; Edge authenticates the omitted model.
-          // Deploy the compatible Edge verifier before releasing this backend.
+          // Edge verifies the same model-bound receipt even when an older
+          // worker only queues the proof/time alias, without the model field.
           payload = { ...payload, summaryProof: proof, summaryProofV2: proofV3,
-            summaryProofV3: proofV3, summaryConfirmedAt: confirmedAt, summaryModel: model };
+            ...(!legacyHydrogen ? { summaryProofV3: proofV3 } : {}), summaryConfirmedAt: confirmedAt, summaryModel: model };
         }
       }
-      if (!controller.signal.aborted) return send(status, payload);
-    };
-  }
+      if (legacyHydrogen) {
+        // Store workers with a fixed model catalog reject the entire terminal
+        // report for an unknown timing.model. Keep the real winner in the
+        // proof without attaching a model to their queued report. Such an
+        // older production outbox remains readable after they update.
+        const { model: _newModel, ...legacyTiming } = payload.timing;
+        payload = { ...payload, timing: legacyTiming };
+      }
+    }
+    if (!controller.signal.aborted) return send(status, payload);
+  };
   try {
     controller.signal.throwIfAborted();
     return await handleSummary(validation.messages ? validation.conversation.trim() : validation.conversation, responseChannel, {
@@ -340,7 +355,8 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
     const tokenharborBackupApiKey = tokenharborEnabled ? process.env.TOKENHARBOR_BACKUP_API_KEY : undefined;
     const modelSelection = getGeneratedModelSelection(
       conversation, Boolean(geminiApiKey), Boolean(openrouterApiKey), Boolean(mistralApiKey), Boolean(tokenharborApiKey?.trim()),
-      Boolean(tokenharborBackupApiKey?.trim() && tokenharborBackupApiKey.trim() !== tokenharborApiKey?.trim())
+      Boolean(tokenharborBackupApiKey?.trim() && tokenharborBackupApiKey.trim() !== tokenharborApiKey?.trim()),
+      canRaceGemini(conversation, requestContext)
     );
     logModelSelection(modelSelection);
     const providerResult = await createSummaryWithFallback({
@@ -555,6 +571,11 @@ function getConfiguredSummaryRoutes({ geminiApiKey, mistralApiKey, openrouterApi
   return routes;
 }
 
+function canRaceGemini(conversation, context) {
+  return Boolean(context.geminiRaceEnabled && GEMINI_RACE_MODEL && context.reserveFunded
+    && Math.max(conversation.length, context.sourceInputChars ?? 0) <= LARGE_CONVERSATION_THRESHOLD);
+}
+
 async function createSummaryWithFallback({ conversation, messages, platform, profile, geminiApiKey, mistralApiKey, openrouterApiKey, tokenharborApiKey, tokenharborBackupApiKey, tokenharborEnabled = TOKENHARBOR_ENABLED, requestContext = {} }) {
   const largeInput = conversation.length > LARGE_CONVERSATION_THRESHOLD;
   const singleLarge = conversation.length > LEGACY_MAX_CONVERSATION_CHARS && conversation.length <= MAX_CONVERSATION_CHARS;
@@ -593,12 +614,9 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     const configured = routes.flatMap((route, index) => route.provider.id === item.provider.id ? [{ ...route, index }] : []);
     return configured.length ? configured : [{ ...item, skipReason: item.disabled ? "disabled" : "missing_key" }];
   });
-  // Preview only: deployment alone never changes spend or live routing.
-  const geminiIndex = GEMINI_PREVIEW_MODEL && requestContext.reserveFunded && !largeInput
-    && (requestContext.sourceInputChars ?? conversation.length) <= LARGE_CONVERSATION_THRESHOLD
-    && process.env.VERCEL_ENV === "preview" && process.env.GEMINI_PARALLEL_PREVIEW_ENABLED === "true"
+  const geminiIndex = canRaceGemini(conversation, requestContext)
     ? plannedRoutes.findIndex(route => route.provider.id === "gemini" && !route.skipReason) : -1;
-  // Keep the same time allocations. The preview's extra model only shifts
+  // Keep the same time allocations. The parallel model only shifts
   // diagnostic positions, so after the pair Lite has a separate route index.
   const routeOrder = (route, model = route.model) => (route.index ?? 0) + 1
     + (geminiIndex >= 0 && route.index != null
@@ -637,7 +655,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
   let racing = false, nextRoute = 0;
   let limitedCandidate;
   const activeSince = new Map();
-  async function runRoutes(start, end, context, pilot) {
+  async function runRoutes(start, end, context, geminiAttempt) {
     for (let plannedIndex = start; plannedIndex < end; plannedIndex++) {
       const route = plannedRoutes[plannedIndex];
       context.signal?.throwIfAborted();
@@ -647,7 +665,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         continue;
       }
       const { provider, apiKey } = route;
-      const model = pilot?.model || route.model;
+      const model = geminiAttempt?.model || route.model;
       const routeIndex = routeOrder(route, model);
       const startedAt = Date.now();
       const remainingMs = deadline - startedAt;
@@ -678,18 +696,18 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         if (provider.id === "openrouter") openrouterModelsTried.push(model);
         if (provider.id === "mistral") mistralModelsTried.push(model);
       };
-      if (!pilot) markAttempt();
+      if (!geminiAttempt) markAttempt();
       try {
         const result = await createSummaryWithProvider({
           provider, apiKey, profile, model, requestBudgetMs,
           initialMessages: provider.id === "gemini" ? geminiMessages : fallbackMessages,
           requestContext: { ...context, requestDeadline: startedAt + requestBudgetMs,
             inputChars: conversation.length, routeIndex,
-            ...(pilot ? { maxAttempts: 1, onStart() {
+            ...(geminiAttempt ? { maxAttempts: 1, onStart() {
               markAttempt();
-              if (pilot.state) pilot.state.dispatched = true;
+              if (geminiAttempt.state) geminiAttempt.state.dispatched = true;
               context.onStart?.();
-            }, ...(pilot.requireComplete ? { rejectResult: candidate => /^STOP$/i.test(candidate.finishReason)
+            }, ...(geminiAttempt.requireComplete ? { rejectResult: candidate => /^STOP$/i.test(candidate.finishReason)
               ? null : "stream_incomplete" } : {}) } : {}),
             ...(largeInput ? { maxAttempts: 1, firstAnswerTimeoutMs: PROVIDER_ATTEMPT_TIMEOUT_MS } : {}),
             ...(singleLarge ? { allowEndpointContextError: provider.id === "openrouter", rejectResult: candidate => /^(?:length|max_tokens|max_output_tokens)$/i.test(candidate.finishReason)
@@ -698,9 +716,9 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
               && apiKey === tokenharborBackupApiKey.trim() && apiKey !== tokenharborApiKey?.trim() ? "backup" : "primary" } : {}) }
         });
         context.signal?.throwIfAborted();
-        if (pilot?.state) pilot.state.accepted = true;
+        if (geminiAttempt?.state) geminiAttempt.state.accepted = true;
         timings[`${provider.id}Ms`] += result.providerMs;
-        const geminiOverlapped = pilot?.requireComplete && modelsTried.includes(GEMINI_PREVIEW_MODEL)
+        const geminiOverlapped = geminiAttempt?.requireComplete && modelsTried.includes(GEMINI_RACE_MODEL)
           && modelsTried.includes(GEMINI_PRIMARY_MODEL);
         const modelReason = racing || geminiOverlapped ? model + " won the overlapping provider requests" : earlierModels.length
           ? `${earlierModels.join(" -> ")} failed; fell back to ${model}`
@@ -710,9 +728,9 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
           failureDiagnostics: lastProviderFailure ? providerFailureDiagnostics(lastProviderFailure) : undefined,
           fallback: earlierModels.length ? createFallbackMetadata({
             attempted: true, used: true, servedBy: provider.id, model,
-            reason: geminiOverlapped ? "First complete preview Gemini result"
+            reason: geminiOverlapped ? "First complete Gemini result"
               : racing ? "Earlier provider still pending at 45 seconds"
-              : getProviderFailureReason(pilot ? failureAtDispatch : lastProviderFailure)
+              : getProviderFailureReason(geminiAttempt ? failureAtDispatch : lastProviderFailure)
           }) : createFallbackMetadata()
         };
         // A useful limited answer stays available while the peer and any
@@ -726,7 +744,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
       } catch (error) {
         requestContext.signal?.throwIfAborted();
         if (context.signal?.aborted) return;
-        if (pilot?.state) pilot.state.failed = true;
+        if (geminiAttempt?.state) geminiAttempt.state.failed = true;
         timings[`${provider.id}Ms`] += Date.now() - startedAt;
         // Only fixed diagnostics are allowed in receipts/logs, never upstream bodies.
         lastProviderFailure = error?.publicMessage ? error : createProviderError(provider,
@@ -748,7 +766,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         }
         if (error?.code === "funded_budget_unavailable") {
           fundedBudgetUnavailable = true;
-          if (pilot) {
+          if (geminiAttempt) {
             recordSkip(provider.id, model, "funded_budget_refused", routeIndex);
             skipRemaining(plannedIndex + 1, "funded_budget_refused");
           } else skipRemaining(plannedIndex, "funded_budget_refused");
@@ -815,10 +833,10 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
   if (geminiIndex >= nextRoute) {
     const earlierResult = await runRoutes(nextRoute, geminiIndex, requestContext);
     if (earlierResult) return earlierResult;
-    const pilotStartedAt = Date.now();
+    const geminiStartedAt = Date.now();
     const primary = new AbortController(), backup = new AbortController();
     const flash = { model: GEMINI_PRIMARY_MODEL };
-    const hydrogen = { model: GEMINI_PREVIEW_MODEL };
+    const hydrogen = { model: GEMINI_RACE_MODEL };
     const withSignal = controller => requestContext.signal
       ? AbortSignal.any([requestContext.signal, controller.signal]) : controller.signal;
     // Keep the streaming API/watchdog, but do not publish either candidate's
@@ -831,11 +849,11 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     // atomic reservation and uses its existing time slice, never a fresh chain.
     const second = runRoutes(geminiIndex + 1, geminiIndex + 2, {
       ...requestContext, signal: withSignal(backup), onStart: undefined, onDelta
-    }, { model: GEMINI_PREVIEW_MODEL, requireComplete: true, state: hydrogen });
+    }, { model: GEMINI_RACE_MODEL, requireComplete: true, state: hydrogen });
     let winner = await Promise.race([first.then(value => value || second), second.then(value => value || first)]);
     requestContext.signal?.throwIfAborted();
     if (winner) {
-      const hydrogenWon = winner.model === GEMINI_PREVIEW_MODEL;
+      const hydrogenWon = winner.model === GEMINI_RACE_MODEL;
       const peer = hydrogenWon ? flash : hydrogen;
       // A failed attempt stays a failure. A reservation that did not dispatch
       // is not an attempt, and only this local receipt needs the peer outcome.
@@ -844,10 +862,10 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
       (hydrogenWon ? primary : backup).abort();
     } else if (!fundedBudgetUnavailable) {
       // Flash-Lite retains its existing sequential fallback, never a third
-      // in-flight lane. One attempt per Gemini model in this preview.
+      // in-flight lane. One attempt per Gemini model in this path.
       winner = await runRoutes(geminiIndex + 1, geminiIndex + 2, requestContext, {});
     }
-    timings.geminiMs = Date.now() - pilotStartedAt;
+    timings.geminiMs = Date.now() - geminiStartedAt;
     if (winner) return { ...winner, geminiMs: timings.geminiMs };
     nextRoute = geminiIndex + 2;
   }
@@ -1213,15 +1231,17 @@ function getLocalDirectModelSelection(conversation) {
   };
 }
 
-function getGeneratedModelSelection(conversation, geminiConfigured, openrouterConfigured = false, mistralConfigured = true, tokenharborConfigured = false, tokenharborBackupConfigured = false) {
+function getGeneratedModelSelection(conversation, geminiConfigured, openrouterConfigured = false, mistralConfigured = true,
+    tokenharborConfigured = false, tokenharborBackupConfigured = false, geminiRaceEnabled = false) {
   const models = getConfiguredSummaryRoutes({
     geminiApiKey: geminiConfigured, openrouterApiKey: openrouterConfigured,
     mistralApiKey: mistralConfigured, tokenharborApiKey: tokenharborConfigured,
     tokenharborBackupApiKey: tokenharborBackupConfigured ? "configured-backup" : undefined
   }).map(route => route.model);
+  const steps = models.map(model => model === GEMINI_PRIMARY_MODEL && geminiRaceEnabled ? `(${model} + ${GEMINI_RACE_MODEL})` : model);
   return {
     model: models[0] || LOCAL_DIRECT_MODEL,
-    reason: `generated summaries try ${[...models, LOCAL_DIRECT_MODEL].join(" -> ")}`,
+    reason: `generated summaries try ${[...steps, LOCAL_DIRECT_MODEL].join(" -> ")}`,
     inputChars: String(conversation || "").length,
     thresholdChars: null,
     override: false
@@ -1577,7 +1597,7 @@ function createTimeoutError() {
 }
 
 function getProviderRequestBudgetMs(model) {
-  return [GEMINI_PRIMARY_MODEL, FLASH_LITE_FALLBACK_MODEL, MISTRAL_PRIMARY_MODEL, TOKENHARBOR_BACKUP_MODEL,
+  return [GEMINI_PRIMARY_MODEL, GEMINI_RACE_MODEL, FLASH_LITE_FALLBACK_MODEL, MISTRAL_PRIMARY_MODEL, TOKENHARBOR_BACKUP_MODEL,
     ...TOKENHARBOR_MODELS.map((route) => route.model), ...OPENROUTER_MODELS.map((route) => route.model)].includes(model) ? PROVIDER_ATTEMPT_TIMEOUT_MS : 15000;
 }
 

@@ -743,7 +743,7 @@ test("streaming summary stays pending through previews and preserves the final r
     assert.equal(options.redirect, "error");
     assert.ok(manifest.host_permissions.includes(new URL(url).origin + "/*"));
     assert.ok(manifest.host_permissions.every(host => !host.includes("context-generator-git-")));
-    assert.equal(options.headers.Accept, "application/x-ndjson");
+    assert.equal(options.headers.Accept, "application/x-ndjson; cap-bound-models=1");
     return new Response(new ReadableStream({ start(stream) {
       controller = stream;
       stream.enqueue(encoder.encode(`${JSON.stringify({ type: "reset" })}\n${JSON.stringify({ type: "delta", text: "Unused preview" })}\n`));

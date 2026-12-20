@@ -782,6 +782,46 @@ test("a queued preview receipt waits through endpoint switches and worker restar
   assert.deepEqual(shared.local[OUTBOX], []);
 });
 
+test("a production Hydrogen receipt is marked locally, survives restart and does not go to a preview", async () => {
+  const shared = profile(), proof = "e".repeat(64), confirmedAt = new Date(NOW).toISOString();
+  const production = "https://context-generator-five.vercel.app";
+  const first = worker(async (url, options) => {
+    if (url === production + "/api/telemetry") return rejection(503, "temporary");
+    assert.equal(url, production + "/api/summarize");
+    assert.equal(options.headers.Accept, "application/x-ndjson; cap-bound-models=1");
+    return { ok: true, status: 200, json: async () => ({
+      summary: "PRIVATE_SYNTHETIC_SUMMARY", summaryProofV3: proof, summaryConfirmedAt: confirmedAt,
+      summaryModel: "gemini-4-hydrogen" }) };
+  }, shared, NOW, "40.0.1");
+  await first.settled();
+  assert.equal((await first.ack(event(1, { lastStage: "summary_request_started" }))).ok, true);
+  assert.equal((await first.evaluate(`summarizeWithBackend("PRIVATE_SYNTHETIC_TRANSCRIPT", "${id(1)}")`)).summary, "PRIVATE_SYNTHETIC_SUMMARY");
+  assert.equal((await first.ack(event(1, { lastStage: "completed", status: "succeeded", reportedModel: "gemini-4-hydrogen" }))).ok, true);
+  await first.settled();
+  assert.equal(shared.local[OUTBOX][0].deliveryScope, "production");
+  assert.equal(shared.local[OUTBOX][0].payload.summary_proof, proof);
+  const preview = worker(() => assert.fail("a preview must not send the production receipt"), shared, NOW + 1000, "40.0.1", null, {
+    summary: "https://cap-receipt-test.vercel.app/api/summarize", telemetry: "https://cap-receipt-test.vercel.app/api/telemetry"
+  });
+  await preview.settled();
+  assert.equal(shared.local[OUTBOX][0].payload.summary_proof, proof);
+  const deliveries = [];
+  const restarted = worker((url, options) => {
+    assert.equal(url, production + "/api/telemetry");
+    deliveries.push(JSON.parse(options.body));
+    return success();
+  }, shared, NOW + 60000, "40.0.1");
+  await restarted.settled();
+  assert.equal(deliveries.length, 1);
+  assert.equal(deliveries[0].summary_proof, proof);
+  assert.equal(deliveries[0].model, "gemini-4-hydrogen");
+  assert.equal(deliveries[0].reported_model, "gemini-4-hydrogen");
+  assert.equal(deliveries[0].status, "succeeded");
+  assert.equal(deliveries[0].deliveryScope, undefined, "issuing deployment is local metadata only");
+  assert.doesNotMatch(JSON.stringify(deliveries[0]), /PRIVATE_SYNTHETIC/);
+  assert.deepEqual(shared.local[OUTBOX], []);
+});
+
 test("the issuing preview retains its fallback receipt when queue writes fail and the endpoint changes", async () => {
   const endpoints = { summary: "https://cap-recovery-preview.vercel.app/api/summarize",
     telemetry: "https://cap-recovery-preview.vercel.app/api/telemetry" };
@@ -817,6 +857,33 @@ test("the issuing preview retains its fallback receipt when queue writes fail an
   assert.equal(posts[0].status, "started", "proof alone must still never imply the paste was successful");
   assert.equal(posts[0].last_stage, "summary_completed");
   assert.doesNotMatch(JSON.stringify(posts[0]), /PRIVATE_SYNTHETIC|vercel\.app/);
+  assert.deepEqual(shared.local[OUTBOX], []);
+});
+
+test("a legacy terminal revision does not erase the production binding of a queued proof", async () => {
+  const proof = "d".repeat(64);
+  const receipt = payload(1, { last_stage: "summary_completed", summary_proof: proof,
+    summary_confirmed_at: new Date(NOW).toISOString(), model: "gemini-4-hydrogen" });
+  const shared = profile({ [OUTBOX]: [
+    { payload: receipt, deliveryId: id(2), deliveryScope: "production" },
+    { payload: payload(1, { status: "succeeded", last_stage: "completed" }), deliveryId: id(3) }
+  ] });
+  const preview = worker(() => assert.fail("preview cannot deliver production revisions"), shared, NOW, "40.0.1", null, {
+    summary: "https://cap-legacy-test.vercel.app/api/summarize", telemetry: "https://cap-legacy-test.vercel.app/api/telemetry"
+  });
+  await preview.settled();
+  assert.equal(shared.local[OUTBOX].length, 1);
+  assert.equal(shared.local[OUTBOX][0].deliveryScope, "production");
+  const delivered = [];
+  const production = worker((url, options) => {
+    assert.equal(url, "https://context-generator-five.vercel.app/api/telemetry");
+    delivered.push(JSON.parse(options.body)); return success();
+  }, shared, NOW + 1000, "40.0.1");
+  await production.settled();
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].summary_proof, proof);
+  assert.equal(delivered[0].model, "gemini-4-hydrogen");
+  assert.equal(delivered[0].status, "succeeded");
   assert.deepEqual(shared.local[OUTBOX], []);
 });
 

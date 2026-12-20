@@ -186,7 +186,7 @@ test("expired accounting results cannot start a paid provider attempt", async t 
   };
   const res = response();
   await handler(request(), res);
-  assert.equal(reservations, 1);
+  assert.equal(reservations, 2, "each concurrent reservation independently expires before dispatch");
   assert.equal(providerRequests, 0);
   assert.equal(res.code, 200);
   assert.equal(res.body.timing.model, "local-direct");
@@ -236,8 +236,8 @@ test("no-Origin published-client request keeps exact local fallback when paid ac
   assert.ok(res.body.summary.includes(conversation.trim().split("\n").map(line => `> ${line}`).join("\n")));
 });
 
-clockTest("every paid retry reserves prompt bytes plus maximum output before fetch; denial stops the chain", async t => {
-  isolate(t, { GEMINI_API_KEY: "test-google", MISTRAL_API_KEY: "test-mistral" });
+clockTest("each paid retry in a sequential preview reserves prompt bytes plus maximum output before fetch; denial stops the chain", async t => {
+  isolate(t, { VERCEL_ENV: "preview", GEMINI_PARALLEL_PREVIEW_ENABLED: "false", GEMINI_API_KEY: "test-google", MISTRAL_API_KEY: "test-mistral" });
   const reservations = [], bodies = [], order = [];
   global.fetch = async (url, options) => {
     if (url === STORE) {
@@ -286,8 +286,8 @@ test("Mistral is reserved too; zero-price OpenRouter succeeds without funded acc
 });
 
 for (const phase of ["headers", "body"]) {
-  test(`caller disconnect aborts a real stalled provider ${phase} read without retry, fallback or response`, async t => {
-    const nativeFetch = isolate(t, { GEMINI_API_KEY: "test-google", MISTRAL_API_KEY: "test-mistral" });
+  test(`caller disconnect aborts a real stalled sequential-preview provider ${phase} read without retry, fallback or response`, async t => {
+    const nativeFetch = isolate(t, { VERCEL_ENV: "preview", GEMINI_PARALLEL_PREVIEW_ENABLED: "false", GEMINI_API_KEY: "test-google", MISTRAL_API_KEY: "test-mistral" });
     const req = request(), res = response();
     let signal, calls = 0;
     const server = http.createServer((_req, upstream) => {
@@ -356,8 +356,8 @@ test("finished response close does not abort a successful funded summary", async
   assert.equal(signal.aborted, false);
 });
 
-clockTest("disconnect during retry delay cancels the timer and no second reservation is made", async t => {
-  isolate(t, { GEMINI_API_KEY: "test-google" });
+clockTest("disconnect during a sequential preview retry delay cancels the timer and no second reservation is made", async t => {
+  isolate(t, { VERCEL_ENV: "preview", GEMINI_PARALLEL_PREVIEW_ENABLED: "false", GEMINI_API_KEY: "test-google" });
   const res = response();
   let calls = 0;
   global.fetch = async (url) => {

@@ -57,7 +57,7 @@ for (const [label, flashLiteWorks] of [
   });
 }
 
-test("paused Mistral is bypassed and Flash-Lite serves after primary failure", async () => {
+test("paused Mistral is bypassed and Flash-Lite serves after both racing Gemini models fail", async () => {
   const originalFetch = global.fetch;
   const names = ["MISTRAL_ENABLED", "MISTRAL_API_KEY", "GEMINI_API_KEY"];
   const saved = names.map((name) => process.env[name]);
@@ -68,7 +68,7 @@ test("paused Mistral is bypassed and Flash-Lite serves after primary failure", a
   global.fetch = async (url) => {
     const model = url.split("/models/")[1].split(":")[0];
     requests.push(model);
-    if (model === "gemini-3.6-flash") return { ok: false, status: 429, json: async () => ({ error: { code: "rate_limit_exceeded" } }) };
+    if (model !== "gemini-3.5-flash-lite") return { ok: false, status: 429, json: async () => ({ error: { code: "rate_limit_exceeded" } }) };
     return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "Build passed." }] }, finishReason: "STOP" }] }));
   };
   let payload;
@@ -78,7 +78,7 @@ test("paused Mistral is bypassed and Flash-Lite serves after primary failure", a
       origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "content-type": "application/json",
       "x-cap-context-client": "cap-context-extension/1", "x-forwarded-for": "192.0.2.202"
     } }, res));
-    assert.deepEqual(requests, ["gemini-3.6-flash", "gemini-3.5-flash-lite"]);
+    assert.deepEqual(requests, ["gemini-3.6-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"]);
     assert.equal(payload.timing.model, "gemini-3.5-flash-lite");
   } finally {
     global.fetch = originalFetch;

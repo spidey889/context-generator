@@ -283,8 +283,7 @@ test("server receipts cover remote success and emergency carry, and missing keys
     assert.equal(edge.calls[1].args.p_model, expectedModel, "persist final fallback model, not the failed primary");
   }
   // Fail the default configured chain so every default runtime route appears
-  // in diagnostics. The parallel preview route and its receipt have their own
-  // timed handler test; they must not appear during an immediate default failure.
+  // in diagnostics. Both parallel routes are represented when they dispatch.
   process.env.GEMINI_API_KEY = "test-gemini-key";
   process.env.TOKENHARBOR_API_KEY = "test-tokenharbor-key";
   process.env.OPENROUTER_ENABLED = "true";
@@ -294,11 +293,11 @@ test("server receipts cover remote success and emergency carry, and missing keys
   await withFundedBudget(() => summarize(req, allRoutes));
   assert.equal(allRoutes.code, 200);
   const { LEGACY_RECEIPT_MODELS } = await proofHelpers();
-  const previewModel = require("../config/summary-models.json").summary.geminiPreviewAlternate;
+  const raceModel = require("../config/summary-models.json").summary.geminiRaceAlternate;
   assert.deepEqual(new Set([...allRoutes.body.timing.modelsTried, "local-direct"]),
-    new Set(LEGACY_RECEIPT_MODELS.filter(model => ![previewModel, "inclusionai/ling-3.1-flash",
+    new Set(LEGACY_RECEIPT_MODELS.filter(model => !["inclusionai/ling-3.1-flash",
       "claude-haiku-5.5:free", "dots-studio/dots-3-note-preview:free"].includes(model))));
-  assert.ok(LEGACY_RECEIPT_MODELS.includes(previewModel), "preview receipts must also be recognized");
+  assert.ok(LEGACY_RECEIPT_MODELS.includes(raceModel), "Hydrogen receipts must also be recognized");
   delete process.env.TELEMETRY_SIGNING_KEY;
   const res = response();
   await summarize(req, res);
