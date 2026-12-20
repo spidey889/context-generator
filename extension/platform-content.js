@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-instant-handoff-v332";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-picker-tab-v333";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1716,11 +1716,12 @@
     };
   }
 
-  function prepareDestinationTab(destinationId, trace = null) {
+  function prepareDestinationTab(destinationId, trace = null, pickerClick = false) {
     markTransferTrace(trace, "tab open start", { destination: destinationId });
     return notifyBackground({
       type: "PREPARE_DESTINATION",
       destination: destinationId,
+      ...(pickerClick ? { pickerClick: true } : {}),
       transferId: trace?.id || null,
       deadlineAt: trace?.deadlineAt
     }).then((response) => {
@@ -8725,7 +8726,7 @@
         if (isRunning || !isDestinationSheetOpen()) return;
         const origin = event.detail > 0 && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
           ? { centerX: event.clientX, centerY: event.clientY } : null;
-        startDestinationTransfer(option.id, button, origin);
+        startDestinationTransfer(option.id, button, origin, event.isTrusted);
       });
 
       grid.appendChild(button);
@@ -9586,7 +9587,7 @@
     }
   }
 
-  async function startDestinationTransfer(destinationId, selectedTile = null, pressOrigin = null) {
+  async function startDestinationTransfer(destinationId, selectedTile = null, pressOrigin = null, pickerClick = false) {
     const trace = beginTransferAttempt(destinationId, "destination tile");
     if (!trace) return;
     markTransferTrace(trace, "destination click", { destination: destinationId });
@@ -9630,7 +9631,8 @@
       // Only DOM capture needs this count to authorize navigation. In the native
       // case start the background tab before scanning the page for diagnostics.
       const renderedTurns = useNativeCapture ? null : getDetectedConversationMessageCount();
-      const preparedDestinationPromise = useNativeCapture || renderedTurns > 0 ? prepareDestinationTab(destinationId, trace) : null;
+      const preparedDestinationPromise = useNativeCapture || renderedTurns > 0
+        ? prepareDestinationTab(destinationId, trace, pickerClick) : null;
       updateTransferDiagnostics(trace, { source_saved: hasSavedConversation,
         speed_enabled: jsonCaptureEnabled(), json_attempted: useNativeCapture,
         initial_rendered_turns: renderedTurns ?? getDetectedConversationMessageCount() });

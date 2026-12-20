@@ -6,6 +6,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-21
 
+- **Open the actual destination sooner after a picker click.** A second browser lookup for the source tab could keep the handoff at “Ready to paste” even when its draft was ready and the destination had not opened.
+  A trusted selection can use the fresh route and placement Chrome already supplied. The new tab opens in the background; safety checks, paste timing, the progress card, and protection for existing drafts are unchanged.
+  When the worker cannot rely on fresh placement or settings, it takes the existing guarded path instead.
+
 - **Keep the handoff visible from selection and stop a missed settings refresh delaying the next tab.**
   A click acknowledged the selection only after settings returned, so closing the picker could leave the original chat looking idle for seconds.
   The periodic worker alarm could arrive just before its 60-second cache expired, skip the check and leave the next click to start the fetch.
