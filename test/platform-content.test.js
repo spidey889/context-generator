@@ -99,6 +99,34 @@ clockTest("a picker reopened during a late fade restores its readable entrance o
   }
 });
 
+test("large pickers skip optional history warmup but still read the whole source on selection", async () => {
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      startPickerJsonCapture,", "      startPickerJsonCapture, takePickerJsonCapture,"));
+  for (const count of [12, 160, 161, 280]) {
+    const turns = Array.from({ length: count }, (_, i) => new FakeElement({
+      text: `Visible synthetic message ${i} with enough content to be a turn.`,
+      attrs: { "data-message-author-role": i % 2 ? "assistant" : "user" }
+    }));
+    const hooks = loadPlatformContent(turns, "chatgpt.com", { pathname: "/c/kept", initialScript });
+    const capture = { text: turns.map(turn => turn.textContent).join("\n"), messageTurnCount: turns.length };
+    let reads = 0;
+    hooks.window.__capCaptureChatGptJson = async path => {
+      assert.equal(path, "/c/kept");
+      reads++;
+      return capture;
+    };
+    try {
+      hooks.startPickerJsonCapture();
+      await new Promise(setImmediate);
+      assert.equal(reads, count <= 160 ? 1 : 0, "only small rendered histories can prefetch");
+      hooks.beginTransferAttempt("claude", "destination tile");
+      assert.equal(await hooks.takePickerJsonCapture("/c/kept"), capture, "selection keeps the complete native history");
+      assert.equal(reads, 1, "never read twice or block a selected capture");
+    } finally {
+      hooks.teardownContextGeneratorInstance();
+    }
+  }
+});
+
 // Run the tile, page and worker handlers with the clock frozen. Release only
 // prerequisites; the native create must happen while optional work is still held.
 test("destination picker opens one authorized background tab without waiting on stale page startup", async t => {
@@ -6837,6 +6865,7 @@ test("slow paste offers one passive source copy for the original ready handoff o
 
 test("handoff copy confirms in the source Zen notice before revocation replies and ignores double clicks", async () => {
   const copied = [], messages = [];
+  const clipboard = Promise.withResolvers();
   let acknowledge, finishPaste;
   const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
     "      runContextFlow, scrapeConversationText,"));
@@ -6844,7 +6873,7 @@ test("handoff copy confirms in the source Zen notice before revocation replies a
 Keep whitespace.";
   const transcript = "Synthetic source message. ".repeat(500);
   const hooks = loadPlatformContent([], "claude.ai", { initialScript, visibilityState: "hidden",
-    clipboardWrite: text => { copied.push(text); return Promise.resolve(); },
+    clipboardWrite: text => { copied.push(text); return clipboard.promise; },
     runtimeSendMessage: message => {
       messages.push(message);
       if (message.type === "SUMMARIZE_WITH_BACKEND") return Promise.resolve({ ok: true, summary: carry });
@@ -6868,6 +6897,8 @@ Keep whitespace.";
   const pending = click();
   assert.deepEqual(copied, [carry], "Clipboard must start before yielding the click's user activation.");
   await click();
+  assert.equal(hooks.document.getElementById("context-generator-error-overlay"), null, "no confirmation before clipboard success");
+  clipboard.resolve();
   await new Promise(setImmediate);
   try {
     assert.equal(trace.completed, true, "Do not wait for the worker before releasing the handoff.");
@@ -6877,6 +6908,7 @@ Keep whitespace.";
     assert.equal(notice.dataset.contextGeneratorCopyGlass, "true");
     assert.equal(notice.getAttribute("role"), "status");
     assert.equal(notice.getAttribute("aria-hidden"), "false");
+    assert.equal(notice.style.opacity, "0.86", "the confirmed label is readable before its first animation frame");
     assert.equal(hooks.document.getElementById("context-generator-error-title").textContent, "Copied.");
     assert.match(hooks.document.getElementById("context-generator-error-text").textContent, /paste.*new chat/i);
     assert.equal(hooks.document.getElementById("context-generator-fallback-modal"), null);

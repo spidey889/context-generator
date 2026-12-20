@@ -16,6 +16,9 @@ const code = new vm.Script(
   + source.match(/  const SOURCE_JSON_RETRY_DELAY_MS = .+;/)[0] + "\n"
   + source.match(/  const DOM_CAPTURE_MIN_ALLOWANCE_MS = .+;/)[0] + "\n"
   + source.match(/  const DOM_CAPTURE_MAX_ALLOWANCE_MS = .+;/)[0] + "\n"
+  + source.match(/  const MAX_PICKER_PREFETCH_CANDIDATES = .+;/)[0] + "\n"
+  + sliceBetween("  const GENERIC_CONVERSATION_SELECTORS = [", "  const FALLBACK_CONVERSATION_ROOT_SELECTORS = [")
+  + sliceBetween("  function getConversationCandidateSelector(", "  function getConversationTurns(")
   + sliceBetween("  function remoteFeatureDisabled(", "  function removeRemoteDisabledOrb(")
   + sliceBetween("  function updateTransferDiagnostics(", "  function markCaptureDone(")
   + sliceBetween("  function stopSourceDestinationProgress(", "  function prepareDestinationTab(")
@@ -27,7 +30,7 @@ const code = new vm.Script(
 
 // Share browser/lifecycle plumbing between picker fixtures. Keep capture, draft,
 // navigation and transfer assertions real; do not silently stub unknown helpers.
-function loadTransferFlow(overrides) {
+function loadTransferFlow({ document, currentPlatform, ...overrides } = {}) {
   const context = vm.createContext({
     CapTransferDiagnostics: require("../../extension/transfer-diagnostics.js"),
     CapRemoteControls: require("../../extension/remote-controls.js"),
@@ -40,7 +43,8 @@ function loadTransferFlow(overrides) {
     activeTransferTrace: null, activeCopyNotice: null, isRunning: false, runningResetTimer: null,
     pickerJsonCapture: null, pendingJsonCapture: Promise.resolve(), instanceActive: true,
     chatGptDebugSequence: 0,
-    document: { getElementById: () => null },
+    document: { getElementById: () => null, querySelectorAll: () => [], ...document },
+    currentPlatform: { conversationSelectors: [], ...currentPlatform },
     startHandoffCapturePresentation() {},
     getConversationTurns: () => [],
     isSourceReplyInProgress: () => false,
