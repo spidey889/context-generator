@@ -8,7 +8,7 @@ const check = (id, name, seconds, env = {}) => ({ id, name, timeoutMs: seconds *
 
 function getBrowserChecks(extended = false, pasteRecovery = false) {
   const regular = [
-    // Native key delivery remains serial, as in the original gate.
+    // Keep native key delivery isolated from all other Brave processes.
     { ...check("escape-source", "Escape cancels the source transfer", 120, { CAP_CONTEXT_ESCAPE_SMOKE: "source" }), exclusive: true },
     { ...check("escape-destination", "Escape cancels the destination transfer", 120, { CAP_CONTEXT_ESCAPE_SMOKE: "destination" }), exclusive: true },
     check("dom-telemetry", "DOM transfer, placement and local telemetry database", 180, { CAP_CONTEXT_TELEMETRY_SMOKE: "1" }),
