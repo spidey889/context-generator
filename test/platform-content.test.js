@@ -2904,13 +2904,24 @@ clockTest("Claude and ChatGPT attach expanded pasted content to the owning user 
     }
   ];
 
-  for (const testCase of cases) {
+  for (const testCase of cases.flatMap(example => [example, { ...example, cardOnly: true }])) {
     const virtualRowTexts = Array.from({ length: 6 }, (_, index) => (
       `${testCase.platformName}-PASTE-ROW-${index}-${String(index).repeat(300)}`
     ));
-    const fullPayload = virtualRowTexts.join("\n");
+    // These are literal rendered rows of a pasted code sample, not UI chrome.
+    virtualRowTexts[0] = "    # nested method: " + virtualRowTexts[0];
+    virtualRowTexts[1] = "if ready:  # " + virtualRowTexts[1];
+    virtualRowTexts[2] = "    keep_indent()  # " + virtualRowTexts[2];
+    virtualRowTexts[3] = "";
+    virtualRowTexts[4] = "next_step()  # " + virtualRowTexts[4];
+    if (testCase.cardOnly) {
+      // A blank first row is ordinary panel padding. Keep the first *code* row indented.
+      virtualRowTexts[0] = "";
+      virtualRowTexts[1] = "    " + virtualRowTexts[1];
+    }
+    const fullPayload = virtualRowTexts.join("\n").replace(/^\n/u, "");
     const cardPreview = testCase.cardPreview;
-    const targetText = testCase.cardIsStandalone
+    const targetText = testCase.cardOnly ? cardPreview : testCase.cardIsStandalone
       ? "Target user message before the paste."
       : `Target user message before the paste.\n${cardPreview}`;
     const precedingUser = new FakeElement({
@@ -3079,8 +3090,9 @@ clockTest("Claude and ChatGPT attach expanded pasted content to the owning user 
     const payloadIndex = transcript.indexOf(fullPayload);
     const assistantIndex = transcript.indexOf("Assistant response after the pasted content.");
 
-    assert.ok(earlierIndex >= 0 && earlierIndex < targetIndex);
-    assert.ok(targetIndex < payloadIndex && payloadIndex < assistantIndex);
+    assert.ok(earlierIndex >= 0 && earlierIndex < payloadIndex && payloadIndex < assistantIndex);
+    if (!testCase.cardOnly) assert.ok(earlierIndex < targetIndex && targetIndex < payloadIndex);
+    else assert.ok(transcript.includes("User: " + fullPayload), "a card alone keeps its author and first-line indentation");
     assert.equal(transcript.split(fullPayload).length - 1, 1);
     assert.equal(transcript.includes(cardPreview), false);
     assert.ok(transcript.length > 1200);

@@ -4,6 +4,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-20
+
+- Preserve code indentation inside expanded, numbered pasted-text card rows in Claude and ChatGPT page capture. Per-row trimming previously flattened indented bodies, and later cleanup also stripped the first line of nested code. Preserve its leading spaces even when the card is the entire user message. The ordinary panel cleanup, card ownership, native JSON capture and destination paste paths are unchanged.
+
 ## 2026-12-19
 
 - **Keep full recovery controls reachable in a short window (#249).** At high zoom, the centered panel could place Close above the page and Copy Context below it.

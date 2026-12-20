@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-recovery-viewport-v312";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-pasted-card-indent-v313";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -2974,8 +2974,9 @@
   function getPastedContentRowText(row) {
     return [row, ...Array.from(row.querySelectorAll?.(PASTED_CONTENT_PAYLOAD_SELECTOR) || [])]
       .filter((element) => !element.matches?.("button, [role='button']"))
-      .map((element) => cleanText(getElementText(element)))
-      .filter(Boolean)
+      // Leading whitespace belongs to the code or list row. Join first; do not trim every line.
+      .map((element) => getElementText(element))
+      .filter((text) => text.trim())
       .sort((first, second) => second.length - first.length)[0] || "";
   }
 
@@ -3034,8 +3035,16 @@
       .join("|");
   }
 
+  // Already-read source text may begin with literal code from a card.
+  // Keep that first-line indent when attaching it and when joining scroll windows.
+  function keepCapturedFirstIndent(value) {
+    const clean = cleanText(value);
+    const indent = /^[ \t]+(?=\S)/u.exec(value);
+    return indent && clean ? indent[0] + clean : clean;
+  }
+
   function joinPastedContentRows(rows) {
-    return cleanText(
+    return keepCapturedFirstIndent(
       Array.from(rows.entries())
         .sort(([firstIndex], [secondIndex]) => {
           const firstNumber = Number(firstIndex);
@@ -3047,6 +3056,7 @@
         })
         .map(([, text]) => text)
         .join("\n")
+        .replace(/^[\r\n]+/u, "") // Ignore blank panel padding before preserving the first code line.
     );
   }
 
@@ -5049,7 +5059,7 @@
     const usefulTurns = messageTurns
       .filter(isUsefulConversationTurn)
       .map((turn) => {
-        const comparable = { role: turn.role, text: cleanText(turn.text) };
+        const comparable = { role: turn.role, text: keepCapturedFirstIndent(turn.text) };
         if (turn.sourceId) comparable.sourceId = turn.sourceId;
         return comparable;
       });
@@ -5079,7 +5089,7 @@
 
   function collectRenderedConversationTurns(collectedTurns, renderedTurns = getRenderedConversationSnapshot().turns) {
     const normalizedTurns = renderedTurns.map((turn) => {
-      const normalized = { role: turn.role, text: cleanText(turn.text) };
+      const normalized = { role: turn.role, text: keepCapturedFirstIndent(turn.text) };
       if (turn.sourceId) normalized.sourceId = turn.sourceId;
       return normalized;
     });
@@ -5357,7 +5367,7 @@
   function getRenderedConversationSnapshot() {
     const turns = getConversationTurns({ includeShort: true, renderedSource: true })
       .filter(isUsefulConversationTurn)
-      .map((turn) => ({ ...turn, text: cleanText(turn.text) }));
+      .map((turn) => ({ ...turn, text: keepCapturedFirstIndent(turn.text) }));
 
     return {
       turns,
@@ -5619,7 +5629,7 @@
         if (entry.previewText && ownerText.includes(entry.previewText)) {
           ownerText = cleanText(ownerText.replace(entry.previewText, ""));
         }
-        owner.text = cleanText([ownerText, entry.fullText].filter(Boolean).join("\n\n"));
+        owner.text = keepCapturedFirstIndent([ownerText, entry.fullText].filter(Boolean).join("\n\n"));
         return;
       }
 
@@ -5672,7 +5682,7 @@
           text = cleanText(text.replace(previewText, ""));
         }
         if (!text.includes(fullText)) {
-          text = cleanText([text, fullText].filter(Boolean).join("\n\n"));
+          text = keepCapturedFirstIndent([text, fullText].filter(Boolean).join("\n\n"));
         }
       });
     return text;
