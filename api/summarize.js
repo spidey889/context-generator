@@ -1637,7 +1637,7 @@ function stripContextCarryFooter(text) {
 }
 
 function normalizeContextCarrySections(text) {
-  const parsed = parseContextCarrySections(text);
+  const parsed = parseContextCarrySections(text, { preserveFencedSeparators: true });
   if (!hasEveryRequiredSectionOnceInOrder(parsed)) return "";
 
   return CONTEXT_CARRY_SECTIONS
@@ -1651,7 +1651,51 @@ function normalizeContextCarrySections(text) {
     .trim();
 }
 
-function parseContextCarrySections(text) {
+// Only dash-only lines change treatment. The validator, provider's section
+// headings, unsupported directives and trusted final instruction are untouched.
+function getFencedSeparatorLines(lines) {
+  const literal = new Set();
+  const listIndents = [0]; // Content column of each enclosing list item.
+  const fencePattern = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+  const itemPrefix = /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?! )/;
+  let open = null;
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
+    if (!line.trim()) continue;
+    const indent = line.search(/[^ ]/);
+
+    if (open && indent >= open.base) {
+      const fence = fencePattern.exec(line.slice(open.base));
+      if (fence && fence[1][0] === open.marker[0] && fence[1].length >= open.marker.length && !fence[2].trim()) {
+        for (const i of open.separators) literal.add(i);
+        open = null;
+      } else if (isContextCarryFooterSeparator(line)) {
+        open.separators.push(index);
+      }
+      continue; // Never interpret a list or another opener inside literal code.
+    }
+    // Leaving the list before a closing fence makes that candidate unmatched.
+    open = null;
+    while (indent < listIndents.at(-1)) listIndents.pop();
+    let base = listIndents.at(-1);
+    let content = line.slice(base);
+    // A spaced thematic break is not a chain of list items.
+    if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,})$/.test(content)) continue;
+    let item;
+    while ((item = itemPrefix.exec(content))) {
+      base += item[0].length;
+      listIndents.push(base);
+      content = content.slice(item[0].length);
+    }
+    const fence = fencePattern.exec(content);
+    if (fence && !(fence[1][0] === "`" && fence[2].includes("`"))) {
+      open = { marker: fence[1], base, separators: [] };
+    }
+  }
+  return literal; // Unmatched fences never reclassify separator lines.
+}
+
+function parseContextCarrySections(text, { preserveFencedSeparators = false } = {}) {
   const sections = new Map();
   const introLines = [];
   const order = [];
@@ -1667,8 +1711,11 @@ function parseContextCarrySections(text) {
     currentLines = [];
   };
 
-  text.split(/\r?\n/).forEach((line) => {
-    if (isContextCarryFooterLine(line) || isUnsupportedInstructionLine(line) || isContextCarryFooterSeparator(line)) return;
+  const lines = text.split(/\r?\n/);
+  const literal = preserveFencedSeparators && text.includes("---") ? getFencedSeparatorLines(lines) : null;
+  lines.forEach((line, index) => {
+    if (isContextCarryFooterLine(line) || isUnsupportedInstructionLine(line)
+        || (isContextCarryFooterSeparator(line) && !literal?.has(index))) return;
 
     const headingMatch = getContextCarrySectionMatch(line);
     if (headingMatch) {
