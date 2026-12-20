@@ -159,7 +159,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 - **Avoid a second edit request after a confirmed native paste.** A single paste could fill the same composer twice if it handled the full-text synthetic `beforeinput` sent after the native write.
   Check for the browser's own input event in the same composer and a successful readback before omitting only that extra event.
-  Keep the existing `input` and `change` notifications, silent fallbacks, ownership checks and Copy Summary.
+  Claude’s native text command can complete silently. A complete visible readback there also suppresses the extra edit request (#273).
+  The original exact comparison missed a complete multiline carry when Windows CRLF line endings rendered as LF. Match only that conversion, never partial words, punctuation differences or general whitespace normalization.
+  Keep the existing `input` and `change` notifications, no-write fallbacks, ownership checks and the original Copy Summary.
+  In a synthetic Chromium-style worker-to-Claude flow, the CRLF mismatch produced two copies from one transfer. The same controlled editor now retains a single complete multiline draft without Send; the real-site frequency is unknown.
   The offline regression uses both native command paths across the five adapters and exercises the silent fallback notifications. An installed Firefox fixture reproduces one unsent draft with the fix; the live site that triggered the report is unverified.
 
 - **Do not wait for the local remote-settings cache before a paste (#179).** A synthetic DeepSeek transfer timed out without reaching its editor when a local settings save stalled after an allow was already validated.

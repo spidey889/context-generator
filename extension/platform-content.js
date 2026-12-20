@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-authored-destination-welcome-v308";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-claude-native-crlf-v309";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -4521,7 +4521,10 @@
     // An editor may consume beforeinput as a request for a second insertion.
     // Claude's native insertText can complete without a trusted input event;
     // use exact visible readback, not the command result or a partial match.
-    const exactClaudeNativeWrite = destination.id === "claude" && hasText && editorVerificationCache?.actualText === text;
+    // Rich editors can render a Windows CRLF as one LF. All other characters must still match.
+    const nativeReadback = editorVerificationCache?.actualText;
+    const exactClaudeNativeWrite = destination.id === "claude" && hasText && (nativeReadback === text
+      || (nativeReadback?.length < text.length && text.includes("\r\n") && nativeReadback === text.replace(/\r\n/g, "\n")));
     let target = element;
     if (!hasText) {
       if (!prepareRetry(denseGemini)) return false;

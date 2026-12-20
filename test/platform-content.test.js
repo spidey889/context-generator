@@ -7143,8 +7143,10 @@ clockTest("a verified native paste does not ask the same editor to insert the ca
 });
 
 clockTest("Claude notifies a confirmed silent native insertion without requesting a second edit", async () => {
-  const carry = "First line of an unsent carry.\nOriginal second line.";
-  for (const mode of ["silent", "silent-false-return", "trusted", "no native write", "existing draft"]) {
+  const plain = "First line of an unsent carry.\nOriginal second line.";
+  for (const mode of ["silent", "silent-false-return", "silent CRLF", "changed punctuation", "trusted", "no native write", "existing draft"]) {
+    const carry = mode === "silent CRLF" ? plain.replace("\n", "\r\n") : plain;
+    const rendered = mode === "changed punctuation" ? plain.replace(".", "!") : plain;
     const draft = mode === "existing draft" ? "My unsent draft." : "";
     const editor = new FakeElement({ text: draft, attrs: { contenteditable: "true", class: "tiptap ProseMirror", role: "textbox" } });
     editor.isContentEditable = true;
@@ -7152,7 +7154,7 @@ clockTest("Claude notifies a confirmed silent native insertion without requestin
     const sourceTab = { id: 8, url: "https://claude.ai/chat/synthetic", windowId: 1 };
     const tab = { id: 41, url: "https://claude.ai/new", windowId: 1 };
     let dst, deliveries = 0, commands = 0, writes = 0, model = draft;
-    const events = [];
+    const events = [], clipboard = [];
     const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab: tab, useRealTimers: true,
       sendMessageImpl: (_id, message) => {
         if (message.type !== "PASTE_CONTEXT") return { ok: true };
@@ -7160,7 +7162,9 @@ clockTest("Claude notifies a confirmed silent native insertion without requestin
         return new Promise(resolve => dst.runtimeMessageListeners[0](message, {}, resolve));
       } });
     dst = loadPlatformContent([editor, send], "claude.ai", { pathname: "/new", userAgent: "Chrome",
+      clipboardWrite: async text => clipboard.push(text),
       runtimeSendMessage: msg => worker.request(msg, { id: "cap-context-test", frameId: 0, tab }) });
+    const notice = registerPasteBackupNotice(dst);
     installRecoveryDialogDom(dst);
     editor.focus = () => { dst.document.activeElement = editor; };
     dst.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
@@ -7168,7 +7172,7 @@ clockTest("Claude notifies a confirmed silent native insertion without requestin
     dst.document.execCommand = (command, _ui, data) => {
       assert.equal(command, "insertText"); commands++;
       if (mode === "no native write") return false;
-      writes++; editor.textContent = data;
+      writes++; editor.textContent = mode === "changed punctuation" ? data.replace(".", "!") : data.replace(/\r\n/g, "\n");
       if (mode === "trusted") dst.dispatchDocumentEvent("input", { target: editor, isTrusted: true });
       return mode !== "silent-false-return";
     };
@@ -7191,11 +7195,17 @@ clockTest("Claude notifies a confirmed silent native insertion without requestin
       assert.deepEqual(events, [], mode);
     } else {
       assert.equal(result.ok, true, mode);
-      assert.equal(editor.textContent, carry, mode);
-      assert.equal(model, carry, mode);
+      assert.equal(editor.textContent, rendered, mode);
+      assert.equal(model, rendered, mode);
       assert.equal(writes, mode === "no native write" ? 0 : 1, mode);
       assert.equal(commands, mode === "no native write" ? 2 : 1, mode);
-      assert.deepEqual(events, mode === "no native write" ? ["beforeinput", "input", "change"] : ["input", "change"], mode);
+      assert.deepEqual(events, ["no native write", "changed punctuation"].includes(mode) ? ["beforeinput", "input", "change"] : ["input", "change"], mode);
+    }
+    if (mode === "silent CRLF") {
+      await notice["copy-again"].onclick();
+      assert.deepEqual(clipboard, [carry], "Copy Summary preserves the original line endings");
+      assert.equal(editor.textContent, rendered);
+      assert.equal(send.clicks, 0);
     }
     dst.teardownContextGeneratorInstance();
   }
