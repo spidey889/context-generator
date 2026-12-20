@@ -6,6 +6,11 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-20
 
+- **Use the Gemini race on the live route after the compatible backend is released.** Flash 3.6 and Gemini 4 Hydrogen now race by default when production reaches Gemini on a chat through 350,000 characters. The free providers stay first, and Flash-Lite remains the fallback only if both fail and funded time and quota allow.
+  Legacy extensions receive the same winning summary without the model field that would make them reject their terminal report; the existing signed proof/time still records the real winner.
+  New production receipts are explicitly bound to the production endpoint. Preview receipts still wait for their original preview if the worker is switched, including after restart.
+  The existing Hydrogen database migration and matching Edge and relay validators must be verified before this routing change goes live. Tests exercise mocked provider work and local receipt processing; no live model availability, quality or speed was measured.
+
 - **Preview a two-model Gemini race without changing production routing.** An enabled preview starts Gemini 3.6 Flash and Gemini 4 Hydrogen together, each with its own funded reservation. The first complete accepted result cancels the other request and no partial output is shown. Flash-Lite remains a sequential fallback if both fail and quota permits. Both initial requests may still be billed. Google routes regular 3.5 Flash to 3.6, so it would not be independent. Offline tests use fake timing and responses, not live Gemini speed or quality measurements.
   Latest Run distinguishes a cancelled peer from a genuine failure. A preview’s signed receipts now wait for their original configured backend if the extension is switched to production or another preview. Offline restarts verify that a receipt reaches only its issuing preview, including when a failed local queue write requires recovery from active storage.
 

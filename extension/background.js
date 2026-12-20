@@ -514,19 +514,23 @@ function configuredTelemetryScope() {
   try {
     const backend = new URL(SUMMARY_BACKEND_URL);
     if (SUMMARY_BACKEND_URL !== `${backend.origin}/api/summarize` || TELEMETRY_ENDPOINT_URL !== `${backend.origin}/api/telemetry`) return null;
-    if (backend.origin === "https://context-generator-five.vercel.app") return "";
+    if (backend.origin === "https://context-generator-five.vercel.app") return "production";
     const approvedProtocol = backend.hostname === "127.0.0.1" ? "http:" : "https:";
     if (previewTelemetryScope(backend.host) && backend.protocol === approvedProtocol) return backend.host;
   } catch {}
   return null;
 }
 
+function supportedTelemetryScope(scope) {
+  return scope === "production" || previewTelemetryScope(scope);
+}
+
 function storedTelemetryScope(entry, payload = entry.payload) {
-  if (entry.deliveryScope !== undefined) return previewTelemetryScope(entry.deliveryScope) ? entry.deliveryScope : null;
+  if (entry.deliveryScope !== undefined) return supportedTelemetryScope(entry.deliveryScope) ? entry.deliveryScope : null;
   // Never guess an issuing deployment for a Hydrogen receipt queued by an
   // earlier preview build with no binding. Normal expiry/capacity still apply.
   return [payload?.model, payload?.reported_model, entry.model, entry.event?.reportedModel]
-    .includes("gemini-4-hydrogen") ? null : "";
+    .includes("gemini-4-hydrogen") ? null : "production";
 }
 
 function telemetryEntryIsCurrent(entry) {
@@ -534,7 +538,7 @@ function telemetryEntryIsCurrent(entry) {
 }
 
 function activeTelemetryStorageId(attemptId) {
-  return TELEMETRY_DELIVERY_SCOPE ? `${TELEMETRY_DELIVERY_SCOPE}:${attemptId}` : attemptId;
+  return previewTelemetryScope(TELEMETRY_DELIVERY_SCOPE) ? `${TELEMETRY_DELIVERY_SCOPE}:${attemptId}` : attemptId;
 }
 
 async function clearUnconsentedTelemetry() {
@@ -799,7 +803,7 @@ async function restoreActiveTransferTelemetry() {
     const scope = entry && storedTelemetryScope(entry);
     if (!event || (entry.deliveryScope !== undefined && scope === null)) continue;
     const attemptId = event.attemptId;
-    if (key !== (scope ? `${scope}:${attemptId}` : attemptId)) continue;
+    if (key !== (previewTelemetryScope(scope) ? `${scope}:${attemptId}` : attemptId)) continue;
     if (!Number.isFinite(entry.expiresAt) || entry.expiresAt <= Date.now()) {
       if (telemetryEntryIsCurrent(entry)) await recordActiveTelemetryDrop(event, entry, true);
       continue;
@@ -807,7 +811,7 @@ async function restoreActiveTransferTelemetry() {
     const confirmation = sanitizeSummaryConfirmation(entry);
     retained[key] = { event, tabId: Number.isInteger(entry.tabId) ? entry.tabId : null, expiresAt: entry.expiresAt,
       ...(entry.outboxPending === true ? { outboxPending: true } : {}),
-      ...(scope ? { deliveryScope: scope } : {}), ...(confirmation || {}) };
+      ...(entry.deliveryScope !== undefined ? { deliveryScope: scope } : {}), ...(confirmation || {}) };
     if (!telemetryEntryIsCurrent(entry)) continue;
     current[attemptId] = retained[key];
     activeTransferTelemetry.set(attemptId, event);
@@ -1146,7 +1150,7 @@ async function compactTelemetryOutbox(entries) {
   for (const entry of entries) {
     const payload = sanitizeStoredTelemetryPayload(entry?.payload);
     if (!entry?.deliveryId || typeof entry.deliveryId !== "string" || !payload
-      || (entry.deliveryScope !== undefined && !previewTelemetryScope(entry.deliveryScope))) {
+      || (entry.deliveryScope !== undefined && !supportedTelemetryScope(entry.deliveryScope))) {
       await recordTelemetryDiagnostic("quarantined_local", entry?.payload);
       continue;
     }
@@ -1156,13 +1160,18 @@ async function compactTelemetryOutbox(entries) {
       continue;
     }
     const scope = storedTelemetryScope(entry, payload);
-    const revision = { deliveryId: entry.deliveryId, payload, queuedAt, ...(scope ? { deliveryScope: scope } : {}) };
+    const revision = { deliveryId: entry.deliveryId, payload, queuedAt,
+      ...(entry.deliveryScope !== undefined ? { deliveryScope: scope } : {}) };
     const previousIndex = retained.findIndex(item => item.payload.attempt_id === payload.attempt_id
       && storedTelemetryScope(item) === scope);
     if (previousIndex !== -1 && samePayloadIdentity(retained[previousIndex].payload, payload)) {
       const previous = retained[previousIndex];
+      // Composing a previously bound proof with an older production
+      // terminal revision must not yield an unbound Hydrogen receipt.
+      const deliveryScope = revision.deliveryScope ?? previous.deliveryScope;
       retained[previousIndex] = {
-        ...revision, payload: mergeTelemetryPayloads(previous.payload, payload), queuedAt: Math.min(previous.queuedAt, queuedAt)
+        ...revision, ...(deliveryScope ? { deliveryScope } : {}),
+        payload: mergeTelemetryPayloads(previous.payload, payload), queuedAt: Math.min(previous.queuedAt, queuedAt)
       };
     } else retained.push(revision);
   }
@@ -1371,7 +1380,7 @@ async function recordTelemetryDiagnostic(reason, payload, result = {}) {
 
 function currentTelemetryRetry(diagnostics) {
   const retry = diagnostics.retry;
-  return retry && (retry.deliveryScope ?? "") === TELEMETRY_DELIVERY_SCOPE ? retry : null;
+  return retry && (retry.deliveryScope ?? "production") === TELEMETRY_DELIVERY_SCOPE ? retry : null;
 }
 
 async function scheduleTelemetryRetry(result) {
@@ -2336,7 +2345,9 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
       headers: {
         ...localPreviewAuthHeaders(SUMMARY_BACKEND_URL),
         "Content-Type": "application/json",
-        "Accept": "application/x-ndjson",
+        // Existing backends still recognize NDJSON; newer ones can return
+        // model metadata once this worker can bind its receipt to the issuer.
+        "Accept": "application/x-ndjson; cap-bound-models=1",
         "X-Cap-Context-Client": SUMMARY_CLIENT_HEADER
       },
       body: requestBody,

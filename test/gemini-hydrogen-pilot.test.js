@@ -32,7 +32,7 @@ async function advanceGeminiClock(t, milliseconds) {
 }
 
 function fixture(t, {
-  environment = "preview", flag = "true", legacyFlag, streaming = true, finish = {},
+  environment = "production", flag = null, legacyFlag, boundModels = true, streaming = true, finish = {},
   denyReservation = 0, callRoutes = {}, free = false, mistral = false,
   telemetry = false, reserveDelay = {}, transcript = { conversation: CONVERSATION }
 } = {}) {
@@ -153,7 +153,7 @@ function fixture(t, {
     method: "POST", body: { ...transcript, ...(telemetry ? { telemetry: transfer } : {}) }, headers: {
       Origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
       "content-type": "application/json", "x-cap-context-client": "cap-context-extension/1",
-      "x-forwarded-for": "192.0.2." + ++ip, ...(streaming ? { accept: "application/x-ndjson" } : {})
+      "x-forwarded-for": "192.0.2." + ++ip, accept: `${streaming ? "application/x-ndjson" : "application/json"}${boundModels ? "; cap-bound-models=1" : ""}`
     }
   }, res);
   return {
@@ -174,14 +174,33 @@ function fixture(t, {
   };
 }
 
-for (const [name, environment, flag, legacyFlag] of [
-  ["normal rollout", "production", "false"],
-  ["preview switch missing", "preview", null],
-  ["retired delayed-pilot flag", "preview", null, "true"],
-  ["production even if flag is true", "production", "true"]
+test("production races both Gemini models without a flag, including the legacy worker response", { timeout: 5000 }, async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const f = fixture(t, { environment: "production", flag: null, boundModels: false, telemetry: true, callRoutes: {
+    [FLASH]: { ms: 5000, text: FLASH_ANSWER }, [HYDROGEN]: { ms: 500, text: HYDROGEN_ANSWER }
+  } });
+  await advanceGeminiClock(t, 6000);
+  await f.request;
+  const data = f.result([FLASH, HYDROGEN], undefined, HYDROGEN_ANSWER);
+  assert.deepEqual(f.calls.map(c => c.time), [0, 0]);
+  assert.equal(f.reservations.length, 2);
+  assert.deepEqual(f.aborted, [FLASH]);
+  assert.deepEqual(data.timing.geminiRacePeer, { model: FLASH, outcome: "cancelled" });
+  assert.equal(data.summaryModel, HYDROGEN);
+  assert.equal(data.summaryProofV3, undefined, "pre-scope worker must queue proof/time without a model");
+  const receipt = { ...f.transfer, last_stage: "summary_completed", summary_proof: data.summaryProofV2,
+    summary_confirmed_at: data.summaryConfirmedAt };
+  const { verifySummaryReceipt } = await import("../supabase/functions/_shared/summary-proof.mjs");
+  assert.deepEqual(await verifySummaryReceipt(receipt, SIGNING_KEY), { model: HYDROGEN });
+});
+
+for (const [name, flag, legacyFlag, boundModels] of [
+  ["preview switch missing", null, undefined, true],
+  ["retired delayed-pilot flag", null, "true", true],
+  ["preview without a bound-receipt worker", "true", undefined, false]
 ]) {
-  clockTest(name + " keeps the existing two Gemini calls sequential", { tickMs: 100 }, async t => {
-    const f = fixture(t, { environment, flag, legacyFlag, streaming: false, callRoutes: {
+  clockTest(name + " keeps an isolated preview sequential", { tickMs: 100 }, async t => {
+    const f = fixture(t, { environment: "preview", flag, legacyFlag, boundModels, streaming: false, callRoutes: {
       [FLASH]: { ms: 22000, status: 429 }, [LITE]: { ms: 800, text: FLASH_ANSWER }
     } });
     await f.request;
@@ -191,6 +210,15 @@ for (const [name, environment, flag, legacyFlag] of [
     assert.deepEqual(f.calls.map(call => call.time), [0, 22000]);
   });
 }
+
+clockTest("an explicitly enabled preview can race when the client binds receipts", { tickMs: 100 }, async t => {
+  const f = fixture(t, { environment: "preview", flag: "true", streaming: false, callRoutes: {
+    [FLASH]: { ms: 500, text: FLASH_ANSWER }, [HYDROGEN]: { ms: 200, text: HYDROGEN_ANSWER }
+  } });
+  await f.request;
+  const data = f.result([FLASH, HYDROGEN], HYDROGEN, HYDROGEN_ANSWER);
+  assert.deepEqual(data.timing.geminiRacePeer, { model: FLASH, outcome: "cancelled" });
+});
 
 for (const winner of [FLASH, HYDROGEN]) {
   test(winner + " can win the simultaneous pair and sign only the accepted result", { timeout: 5000 }, async t => {
@@ -250,6 +278,17 @@ for (const kind of ["429", "temporary", "malformed", "refusal", "token cap"]) {
     assert.equal(f.reservations.length, 2, "no retry or third model");
   });
 }
+
+clockTest("unavailable Hydrogen entitlement does not stop the funded Flash peer", { tickMs: 100 }, async t => {
+  const f = fixture(t, { streaming: false, callRoutes: {
+    [FLASH]: { ms: 900, text: FLASH_ANSWER }, [HYDROGEN]: { ms: 100, status: 403 }
+  } });
+  await f.request;
+  const data = f.result([FLASH, HYDROGEN], FLASH, FLASH_ANSWER);
+  assert.deepEqual(data.timing.geminiRacePeer, { model: HYDROGEN, outcome: "failed" });
+  assert.deepEqual(f.calls.map(c => c.time), [0, 0]);
+  assert.equal(f.reservations.length, 2, "no third request after the entitled peer succeeds");
+});
 
 for (const [denied, winner] of [[1, HYDROGEN], [2, FLASH]]) {
   clockTest("one denied reservation still allows a valid peer", { tickMs: 100 }, async t => {
@@ -333,7 +372,7 @@ clockTest("silent legacy request keeps the ordinary absolute chain deadline", { 
   assert.deepEqual(f.aborted, [FLASH, HYDROGEN, LITE, MISTRAL]);
 });
 
-clockTest("free success avoids all Gemini work even with the preview on", { tickMs: 100 }, async t => {
+clockTest("free success avoids all Gemini work even when the production race is available", { tickMs: 100 }, async t => {
   const f = fixture(t, { free: true, callRoutes: { [NVIDIA]: { ms: 2000, text: FLASH_ANSWER } } });
   await f.request;
   f.result([NVIDIA], NVIDIA, FLASH_ANSWER);
@@ -351,6 +390,17 @@ clockTest("the two Gemini models start together only after free routes fail", { 
   assert.equal(f.reservations.length, 2);
 });
 
+clockTest("the exact 350,000-character boundary qualifies and the race has no production switch", { tickMs: 100 }, async t => {
+  const f = fixture(t, { environment: "production", flag: "false", streaming: false,
+    transcript: { conversation: "x".repeat(350000) }, callRoutes: {
+      [FLASH]: { ms: 1000, text: FLASH_ANSWER }, [HYDROGEN]: { ms: 1500, text: HYDROGEN_ANSWER }
+    } });
+  await f.request;
+  assert.equal(f.result([FLASH, HYDROGEN], FLASH, FLASH_ANSWER).timing.inputChars, 350000);
+  assert.deepEqual(f.calls.map(c => c.time), [0, 0]);
+  assert.equal(f.reservations.length, 2);
+});
+
 clockTest("inputs above 350,000 characters keep the free-only path", { tickMs: 100 }, async t => {
   const f = fixture(t, { free: true, streaming: false, transcript: { conversation: "x".repeat(350001) }, callRoutes: {
     [NVIDIA]: { ms: 1000, status: 429 }, [DEEPSEEK]: { ms: 1000, text: HYDROGEN_ANSWER }
@@ -360,7 +410,7 @@ clockTest("inputs above 350,000 characters keep the free-only path", { tickMs: 1
   assert.deepEqual(f.reservations, []);
 });
 
-clockTest("trailing structured text cannot bypass the preview's input cutoff", { tickMs: 100 }, async t => {
+clockTest("trailing structured text cannot bypass the race's input cutoff", { tickMs: 100 }, async t => {
   const f = fixture(t, { streaming: false, transcript: {
     platform: "ChatGPT", messages: [{ role: "user", text: CONVERSATION + " ".repeat(350001 - CONVERSATION.length) }]
   }, callRoutes: { [FLASH]: { ms: 22000, status: 429 }, [LITE]: { ms: 100, text: FLASH_ANSWER } } });
