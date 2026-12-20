@@ -3207,6 +3207,45 @@ for (const [platform, hostname, pathname, user, assistant] of [
   });
 }
 
+for (const [destination, host, pathname, marker, assistantMarker] of [
+  ["claude", "claude.ai", "/new", { "data-testid": "user-message" }, { class: "font-claude-response" }],
+  ["grok", "grok.com", "/", { "data-testid": "user-message" }, { "data-testid": "assistant-message" }],
+  ["deepseek", "chat.deepseek.com", "/a/chat", { "data-role": "user" }, { "data-role": "assistant" }]
+]) {
+  clockTest(`${destination}: a user message mentioning a welcome label protects the destination`, async () => {
+    const carry = "Exact fixture carry to keep";
+    const text = "If I open a new chat, the export fails with code E42.";
+    for (const [name, turn, blocked] of [
+      ["authored mention", new FakeElement({ attrs: marker, text }), true],
+      ["standalone label", new FakeElement({ attrs: marker, text: "New chat!" }), false],
+      ["quoted label only", new FakeElement({ attrs: marker, text: "“New chat”" }), false],
+      ["two welcome labels", new FakeElement({ attrs: marker, text: "New chat · Ask anything" }), false],
+      ["assistant-shaped welcome", new FakeElement({ attrs: assistantMarker, text: "Welcome! Start chatting by choosing a topic." }), false],
+      ["not an authored boundary", new FakeElement({ attrs: { "data-testid": "user-message-helper" }, text }), false]
+    ]) {
+      const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+      const send = new FakeElement({ tag: "button", attrs: { type: "submit", "aria-label": "Send" } });
+      const writes = []; editor.onValueSet = value => writes.push(value);
+      const hooks = loadPlatformContent([turn, editor, send], host, { pathname });
+      hooks.document.createElement = () => new FakeElement();
+      const modal = new FakeElement(), manual = new FakeElement({ tag: "textarea" });
+      hooks.registerElementId("context-generator-fallback-modal", modal);
+      hooks.registerElementId("context-generator-fallback-text", manual);
+      const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+        type: "PASTE_CONTEXT", destination, text: carry, deadlineAt: Date.now() + 10000
+      }, {}, resolve));
+      assert.equal(reply.ok, !blocked, name);
+      assert.deepEqual(writes, blocked ? [] : [carry], name);
+      assert.equal(send.clicks, 0, name);
+      if (blocked) {
+        assert.equal(reply.code, "destination_has_history", name);
+        assert.equal(modal.contextGeneratorDestinationCopy, true, name);
+        assert.equal(manual.value, carry, name);
+      }
+    }
+  });
+}
+
 clockTest("destination ownership rejects saved chats and navigation during focus", async () => {
   for (const [hostname, destination, otherPath] of [
     ["claude.ai", "claude", "/chat/other"], ["chatgpt.com", "chatgpt", "/c/other"],
