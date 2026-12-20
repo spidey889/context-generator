@@ -8,6 +8,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 - Add opt-in destination removal observations for #351 and #382. Fixed codes distinguish successful extension cleanup, window closure and unexplained removal without recording tab identifiers or attributing intent. The additive SQL validator update preserves access and existing rows.
 
+- **Keep one paste when a destination closes without a reply (#382).** A browser tab could disappear after receiving the draft but before confirming it to Cap Context.
+  Previously the missing tab was treated as proof that the receiver never wrote, so a prepared-tab failure could open a replacement and write again.
+  Keep the result unconfirmed when the draft may have been written, and show that the destination closed while preserving the exact summary in the original source’s Copy Context dialog.
+  A native rejection proving no receiver got the paste, or a tab already missing before dispatch, still allows the existing one safe replacement; a transient lookup failure is not called a tab closure.
+  Synthetic DeepSeek-to-ChatGPT transfers cover a lost reply from the prepared or replacement tab and verify one write, exact manual Copy and no Send. These fixtures do not identify what closed either tab in the user reports.
+
 - The source handoff card now opens from the chosen destination in one short motion instead of traveling from the whole picker with staggered text. Its look, copy action and transfer timing are unchanged. Reduced motion skips the animation.
 
 - Restrict telemetry versions to three numeric manifest components and the published `40` exception. The relay and Edge previously allowed free-form text in version suffixes and rejected `40`.

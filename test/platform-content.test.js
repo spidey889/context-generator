@@ -5709,6 +5709,72 @@ for (const scenario of ["normal", "one clear", "repeated clear", "synchronous re
   });
 }
 
+clockTest("DeepSeek source keeps exact copy if ChatGPT closes after writing but before the worker gets its reply", async () => {
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const sourceTab = { id: 9, url: "https://chat.deepseek.com/a/chat/s/source", windowId: 1 };
+  const transcript = "Synthetic DeepSeek conversation. ".repeat(400);
+  const carry = "Exact synthetic summary, including Unicode: λ and π.";
+  for (const useReplacement of [false, true]) {
+    const writes = [], sent = [], copied = [], pages = [];
+    let firstDeliveryTab, result;
+    const worker = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true, sendMessageImpl: (tabId, message) => {
+      if (message.type !== "PASTE_CONTEXT") return { ok: true };
+      firstDeliveryTab ??= tabId;
+      const target = worker.operations.created.find(({ tab }) => tab.id === tabId).tab;
+      const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+      const send = new FakeElement({ tag: "button", text: "Send", attrs: { "data-testid": "send-button" } });
+      sent.push(send);
+      editor.onValueSet = value => writes.push([tabId, value]);
+      const page = loadPlatformContent([editor, send], "chatgpt.com", { runtimeSendMessage: message =>
+        worker.request(message, { id: "cap-context-test", frameId: 0, url: target.url, tab: target }) });
+      pages.push(page);
+      registerPasteBackupNotice(page);
+      return new Promise((resolve, reject) => page.runtimeMessageListeners[0](message, {}, async reply => {
+        if (tabId !== firstDeliveryTab) return resolve(reply);
+        // The content script wrote the native draft and replied, but the browser
+        // removed its tab before delivering the worker acknowledgement.
+        await worker.closeTab(tabId);
+        reject(new Error("The message port closed before a response was received."));
+      }));
+    } });
+    const source = loadPlatformContent([], "chat.deepseek.com", { initialScript, pathname: "/a/chat/s/source",
+      runtimeSendMessage: async message => {
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
+        if (message.type === "TRANSFER_TO_DESTINATION") return result = await worker.request(message, { tab: sourceTab });
+        return { ok: true };
+      }, clipboardWrite: async value => copied.push(value) });
+    installRecoveryDialogDom(source);
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } }); overlay.classList = { remove() {} };
+    source.registerElementId("context-generator-overlay", overlay);
+    const trace = source.beginTransferAttempt("chatgpt", "destination tile");
+    const prepared = await worker.prepare("chatgpt", sourceTab, trace.deadlineAt, trace.id);
+    assert.equal(prepared.ok, true);
+    if (useReplacement) await worker.closeTab(prepared.tabId);
+    source.markCaptureDone(trace, transcript);
+    try {
+      await source.runContextFlow("chatgpt", Promise.resolve(prepared), transcript, trace);
+      assert.deepEqual(writes, [[firstDeliveryTab, carry]], "no second editor receives the verified carry");
+      assert.equal(result.ok, false);
+      assert.equal(result.code, "paste_unconfirmed");
+      assert.equal(result.diagnostics.error_code, "destination_tab_closed");
+      assert.equal(worker.operations.created.length, useReplacement ? 2 : 1);
+      assert.deepEqual(worker.operations.removed, [], "extension cleanup did not close either tab");
+      assert.equal(worker.operations.fetched.length, 0);
+      assert.ok(sent.every(button => button.clicks === 0), "not even the synthetic Send button is clicked");
+      assert.equal(source.document.getElementById("context-generator-fallback-title").textContent, "Destination tab closed");
+      assert.match(source.document.getElementById("context-generator-fallback-desc").textContent, /closed before we could confirm/);
+      assert.equal(source.document.getElementById("context-generator-fallback-text").value, carry);
+      source.document.getElementById("context-generator-fallback-copy").click();
+      await new Promise(setImmediate);
+      assert.deepEqual(copied, [carry]);
+    } finally {
+      source.teardownContextGeneratorInstance();
+      for (const page of pages) page.teardownContextGeneratorInstance();
+    }
+  }
+});
+
 clockTest("accepted draft clipping is private, with identical paste and Copy Summary behavior", async () => {
   const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
     "      runContextFlow, scrapeConversationText,"));
