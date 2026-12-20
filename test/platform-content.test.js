@@ -5517,16 +5517,12 @@ clockTest("late retention sees an invisible carry and offers copy instead of rew
   assert.equal(copyText.value, carry);
 });
 
-for (const scenario of ["normal", "one clear", "repeated clear", "synchronous recovery clear", "late first clear",
-  "late synchronous recovery clear", "late second clear", "user edits", "chat changes"]) {
+for (const scenario of ["normal", "one clear", "repeated clear", "synchronous recovery clear", "late second clear", "user edits", "chat changes"]) {
   clockTest(`Claude recovery after an accepted draft clears: ${scenario}`, async () => {
     const carry = "A complete synthetic summary. Keep all its words.";
     const sourceTab = { id: 9, url: "https://chatgpt.com/c/source", windowId: 1 };
     const transcript = "Synthetic source conversation. ".repeat(400);
     const writes = [], copies = [], replies = [], sends = [];
-    const failedActivationRewrite = scenario === "late synchronous recovery clear";
-    const lateFirstClear = failedActivationRewrite || scenario === "late first clear";
-    let firstClearAt;
     const pages = new Map();
     let worker, result;
     function destinationPage(id) {
@@ -5541,40 +5537,23 @@ for (const scenario of ["normal", "one clear", "repeated clear", "synchronous re
         } });
       const backup = registerPasteBackupNotice(page);
       const modal = new FakeElement(), copyText = new FakeElement({ tag: "textarea" });
-      if (lateFirstClear) installRecoveryDialogDom(page);
-      else {
-        page.registerElementId("context-generator-fallback-modal", modal);
-        page.registerElementId("context-generator-fallback-text", copyText);
-      }
+      page.registerElementId("context-generator-fallback-modal", modal); page.registerElementId("context-generator-fallback-text", copyText);
       editor.focus = () => { page.document.activeElement = editor; };
       page.window.getSelection = () => ({ removeAllRanges() {}, addRange() {}, selectAllChildren() {} });
       page.document.createRange = () => ({ selectNodeContents() {} });
-      const textContent = Object.getOwnPropertyDescriptor(FakeElement.prototype, "textContent");
-      const setDraft = value => textContent.set.call(editor, value);
-      if (failedActivationRewrite) {
-        Object.defineProperty(editor, "textContent", {
-          get: () => textContent.get.call(editor),
-          set: text => {
-            if (text !== carry) return setDraft(text);
-            writes.push({ id, text, method: "DOM", at: Date.now() });
-            setDraft(""); // The same synchronous clear applies to direct DOM fallbacks.
-          }
-        });
-      }
       page.document.execCommand = (_command, _ui, text) => {
-        writes.push({ id, text, method: "native", at: Date.now() }); setDraft(text);
-        if ((scenario === "synchronous recovery clear" || failedActivationRewrite) && writes.length > 1) {
-          setDraft("");
+        writes.push({ id, text, at: Date.now() }); editor.textContent = editor.innerText = text;
+        if (scenario === "synchronous recovery clear" && writes.length > 1) {
+          editor.textContent = editor.innerText = "";
           return true;
         }
         page.dispatchDocumentEvent("input", { target: editor, isTrusted: true });
         if (scenario === "repeated clear" || (scenario !== "normal" && writes.length === 1)
             || (scenario === "late second clear" && writes.length === 2)) {
-          const late = lateFirstClear || (scenario === "late second clear" && writes.length === 2);
+          const late = scenario === "late second clear" && writes.length === 2;
           setTimeout(() => {
-            if (writes.length === 1) firstClearAt = Date.now();
             if (scenario === "user edits") page.dispatchDocumentEvent("beforeinput", { target: editor, isTrusted: true });
-            setDraft(scenario === "user edits" ? "My own question" : "");
+            editor.textContent = editor.innerText = scenario === "user edits" ? "My own question" : "";
           }, late ? 750 : 80);
         }
         return true;
@@ -5610,27 +5589,14 @@ for (const scenario of ["normal", "one clear", "repeated clear", "synchronous re
     const target = pages.get(prepared.tabId);
     const stopped = ["repeated clear", "synchronous recovery clear", "chat changes"].includes(scenario);
     assert.equal(result.ok, !stopped);
-    assert.equal(writes.length, lateFirstClear || ["one clear", "repeated clear", "synchronous recovery clear", "late second clear"].includes(scenario)
-      ? 2 : 1, writes.map(write => write.method).join(", "));
+    assert.equal(writes.length, ["one clear", "repeated clear", "synchronous recovery clear", "late second clear"].includes(scenario) ? 2 : 1);
     assert.equal(replies.length, 1); assert.equal(worker.operations.created.length, 1);
-    if (lateFirstClear) {
-      assert.ok(replies[0].ok && replies[0].at < firstClearAt && firstClearAt < writes[1].at,
-        "the first draft survives verification; the only rewrite follows its late clear");
-      assert.equal(writes[1].method, "native");
-    }
     assert.ok(writes.every(write => write.text === carry && write.id === prepared.tabId));
     assert.ok(sends.every(button => button.clicks === 0));
     if (scenario === "normal") assert.ok(replies[0].at - writes[0].at <= 600, "no extra wait on a healthy editor");
     if (stopped) {
       assert.equal(result.code, "paste_unconfirmed"); assert.equal(sourceCopy.value, carry);
       assert.equal(target.editor.innerText, "");
-    } else if (failedActivationRewrite) {
-      const doc = target.page.document;
-      assert.equal(target.editor.innerText, "");
-      assert.equal(doc.getElementById("context-generator-fallback-text").value, carry);
-      doc.getElementById("context-generator-fallback-copy").click();
-      await new Promise(setImmediate);
-      assert.deepEqual(copies, [carry], "the recovery button copies the exact summary");
     } else if (scenario === "late second clear") {
       assert.equal(target.editor.innerText, ""); assert.equal(target.copyText.value, carry);
       assert.equal(target.modal.style.display, "flex");

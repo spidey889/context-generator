@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-claude-activation-single-write-v319";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-revert-claude-activation-v320";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -4356,8 +4356,7 @@
           if (!await checkRecovery(true) || verifiedInputBecameInert()) return;
           reason = "paste_not_retained";
           writeEntered = true;
-          // Claude's one-rewrite budget includes native and DOM fallbacks.
-          if (pending.guard.insert(input, destination.id === "claude") !== false) {
+          if (pending.guard.insert(input) !== false) {
             writeEntered = false;
             const verifyMs = Math.min(destination.pasteVerifyTimeoutMs || PASTE_VERIFY_TIMEOUT_MS,
               Math.max(0, recoveryDeadlineAt - Date.now()));
