@@ -1088,16 +1088,36 @@ test("manual takeover after worker state loss latches cancellation without claim
   assert.deepEqual(harness.operations.removed, []);
 });
 
-for (const result of ["missing", "unknown", "rejected", "timeout"]) test(`manual takeover handles ${result} cancellation acknowledgement without closing tabs`, async () => {
+for (const result of ["missing", "unknown", "rejected"]) test(`manual takeover handles ${result} cancellation acknowledgement without closing tabs`, async () => {
   const sourceTab = { id: 9, windowId: 1, index: 0 };
   const harness = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true, sendMessageImpl: (_tabId, message) => {
     if (message.type !== "CANCEL_TRANSFER") return { ok: true };
-    if (result === "timeout") return new Promise(() => {});
     if (result === "rejected") return { ok: false };
     throw new Error(result === "missing" ? "Could not establish connection. Receiving end does not exist." : "Message port closed");
   } });
   await harness.prepare("chatgpt", sourceTab);
   assert.equal((await harness.cancel(9, {}, { preserveDestination: true })).ok, result === "missing");
+  assert.deepEqual(harness.operations.removed, []);
+});
+
+test("manual takeover handles timeout cancellation acknowledgement without closing tabs", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const sourceTab = { id: 9, windowId: 1, index: 0 };
+  const sent = Promise.withResolvers();
+  const harness = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true, sendMessageImpl: (_tabId, message) => {
+    if (message.type !== "CANCEL_TRANSFER") return { ok: true };
+    sent.resolve();
+    return new Promise(() => {});
+  } });
+  await harness.prepare("chatgpt", sourceTab);
+  let settled = false;
+  const stopping = harness.cancel(9, {}, { preserveDestination: true }).then(value => { settled = true; return value; });
+  await sent.promise;
+  t.mock.timers.tick(2999);
+  await new Promise(setImmediate);
+  assert.equal(settled, false, "A missing reply must not end takeover before the full acknowledgement window.");
+  t.mock.timers.tick(1);
+  assert.equal((await stopping).ok, false);
   assert.deepEqual(harness.operations.removed, []);
 });
 
