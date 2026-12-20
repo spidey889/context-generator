@@ -1707,20 +1707,34 @@ async function verifyEscapeCancellation({ sourceSession, devToolsPort, origin, s
   const terminal = await waitFor(() => state.telemetryRequests.findLast(payload => payload.status === "failed"), "cancelled transfer telemetry");
   assert.equal(terminal.failure_reason, "user_cancelled");
   assert.equal(state.summaryRequests.length, 1);
-  // A second real transfer must succeed without recreating the cancelled tab.
-  // This also catches late callbacks resetting a newer attempt's lock.
+  // A second real transfer in the same chat must succeed without recreating
+  // the cancelled tab. This catches callbacks resetting a newer attempt's lock.
   await sourceSession.call("Page.bringToFront");
   await sourceSession.call("Emulation.setFocusEmulationEnabled", { enabled: true });
+  const nextTurn = "Synthetic follow-up after destination cancellation.";
+  if (ESCAPE_SMOKE === "destination") {
+    // The first summary completed before destination Escape. Add a real
+    // fixture turn so the next attempt needs a new summary, not a cache hit.
+    await sourceSession.evaluate(`(() => {
+      const turn = document.createElement("article");
+      turn.dataset.messageAuthorRole = "user";
+      turn.textContent = ${JSON.stringify(nextTurn)};
+      document.querySelector("main").append(turn);
+    })()`);
+  }
   await sourceSession.evaluate(start);
   await waitFor(() => state.summaryRequests.length === 2, "the next admitted summary request");
-  await waitFor(async () => {
+  if (ESCAPE_SMOKE === "destination") assert.ok(JSON.stringify(state.summaryRequests[1]).includes(nextTurn),
+    "The next request includes the added source turn in the same conversation.");
+  const recovered = await waitFor(async () => {
     for (const next of (await getTargets(devToolsPort)).filter(item => item.type === "page" && item.url.startsWith(origin + "/destination") && item.id !== target.id)) {
       let nextSession = destinationSessions.get(next.id);
       if (!nextSession) { nextSession = await CdpSession.connect(next.webSocketDebuggerUrl); destinationSessions.set(next.id, nextSession); await nextSession.call("Runtime.enable"); }
-      if (await nextSession.evaluate('document.querySelector("textarea")?.value') === SUMMARY_TEXT) return true;
+      if (await nextSession.evaluate('document.querySelector("textarea")?.value') === SUMMARY_TEXT) return nextSession;
     }
     return false;
   }, "successful delivery from the next attempt");
+  assert.equal(await recovered.evaluate("window.__capContextSmokeSendClicks"), 0);
   assert.equal((await getTargets(devToolsPort)).some(item => item.id === target.id), false);
   assert.equal(state.destinationRequests, 2, "Cancellation must not create another recovery tab.");
   process.stdout.write(`✓ Trusted Escape in ${ESCAPE_SMOKE}: cancellation verified in ${escapeCloseMs}ms, no write and the next transfer succeeds.\n`);
