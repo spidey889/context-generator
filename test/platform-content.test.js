@@ -7648,9 +7648,11 @@ clockTest("a verified native paste does not ask the same editor to insert the ca
 
 clockTest("Claude notifies a confirmed silent native insertion without requesting a second edit", async () => {
   const plain = "First line of an unsent carry.\nOriginal second line.";
-  for (const mode of ["silent", "silent-false-return", "silent CRLF", "changed punctuation", "trusted", "no native write", "existing draft"]) {
-    const carry = mode === "silent CRLF" ? plain.replace("\n", "\r\n") : plain;
-    const rendered = mode === "changed punctuation" ? plain.replace(".", "!") : plain;
+  for (const mode of ["silent", "silent-false-return", "silent CRLF", "silent paragraph spacing", "changed paragraph indentation", "changed punctuation", "trusted", "no native write", "existing draft"]) {
+    const carry = mode === "silent CRLF" ? plain.replace("\n", "\r\n")
+      : mode.includes("paragraph") ? "First line.\n  Two leading spaces.\n\nLast line." : plain;
+    const rendered = mode === "changed punctuation" ? plain.replace(".", "!")
+      : mode === "changed paragraph indentation" ? carry.replace("  Two", " Two") : carry.replace(/\r\n/g, "\n");
     const draft = mode === "existing draft" ? "My unsent draft." : "";
     const editor = new FakeElement({ text: draft, attrs: { contenteditable: "true", class: "tiptap ProseMirror", role: "textbox" } });
     editor.isContentEditable = true;
@@ -7676,7 +7678,15 @@ clockTest("Claude notifies a confirmed silent native insertion without requestin
     dst.document.execCommand = (command, _ui, data) => {
       assert.equal(command, "insertText"); commands++;
       if (mode === "no native write") return false;
-      writes++; editor.textContent = mode === "changed punctuation" ? data.replace(".", "!") : data.replace(/\r\n/g, "\n");
+      writes++; editor.textContent = rendered;
+      if (mode.includes("paragraph")) {
+        // Chromium renders a native multiline write in a ProseMirror-shaped
+        // paragraph composer with extra visual line breaks, not extra text.
+        editor.childNodes = rendered.split("\n").map(line => ({ localName: "p",
+          textContent: line.replace(/^  /, "\u00a0 "),
+          childNodes: [line ? { nodeType: 3 } : { localName: "br" }] }));
+        editor.innerText = rendered.replace(/\n/g, "\n\n");
+      }
       if (mode === "trusted") dst.dispatchDocumentEvent("input", { target: editor, isTrusted: true });
       return mode !== "silent-false-return";
     };
@@ -7703,11 +7713,12 @@ clockTest("Claude notifies a confirmed silent native insertion without requestin
       assert.equal(model, rendered, mode);
       assert.equal(writes, mode === "no native write" ? 0 : 1, mode);
       assert.equal(commands, mode === "no native write" ? 2 : 1, mode);
-      assert.deepEqual(events, ["no native write", "changed punctuation"].includes(mode) ? ["beforeinput", "input", "change"] : ["input", "change"], mode);
+      assert.deepEqual(events, ["no native write", "changed punctuation", "changed paragraph indentation"].includes(mode) ? ["beforeinput", "input", "change"] : ["input", "change"], mode);
     }
-    if (mode === "silent CRLF") {
+    if (mode === "silent CRLF" || mode === "silent paragraph spacing") {
+      notice["copy-again"].replaceChildren = () => {};
       await notice["copy-again"].onclick();
-      assert.deepEqual(clipboard, [carry], "Copy Summary preserves the original line endings");
+      assert.deepEqual(clipboard, [carry], "Copy Summary preserves the exact input, not its browser rendering");
       assert.equal(editor.textContent, rendered);
       assert.equal(send.clicks, 0);
     }

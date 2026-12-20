@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-20
 
+- **Avoid repeating a complete multiline paste in Claude (#347).** In offline Chromium, a native paste could fill a Claude-style paragraph editor while the extension did not observe its input event.
+  The browser rendered extra line breaks around the paragraphs. The old exact-text check missed the complete write and sent a full-text edit request, which the fixture editor appended.
+  Count this silent write as complete only when every plain paragraph reconstructs its original line and the complete text is visible. Do not substitute the existing partial-match threshold.
+  Keep the normal input/change notifications, automatic retry rules, existing draft protection and the exact Copy Summary.
+  The same synthetic picker-to-worker-to-editor path tests one exact draft after the fix, with no Send. It does not establish the cause or frequency of the live Claude report.
+
 - **Keep one paste when a destination closes without a reply (#382).** A browser tab could disappear after receiving the draft but before confirming it to Cap Context.
   Previously the missing tab was treated as proof that the receiver never wrote, so a prepared-tab failure could open a replacement and write again.
   Keep the result unconfirmed when the draft may have been written, and show that the destination closed while preserving the exact summary in the original source’s Copy Context dialog.
