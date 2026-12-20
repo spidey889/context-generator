@@ -102,6 +102,82 @@ test("a failed early alarm cannot authorize a tab or paste after the original al
   assert.equal(restartedWorker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 0);
 });
 
+test("an early renewal failing across expiry forces a shared fresh check for joined and restarted workers", async () => {
+  const { loadBackgroundForTransferTest } = require("./helpers/background-transfer");
+  const source = { id: 5, url: "https://chatgpt.com/c/source", index: 0, windowId: 1 };
+  const drain = () => new Promise(setImmediate);
+  for (const restart of [false, true]) {
+    const early = Promise.withResolvers();
+    const recovered = Promise.withResolvers();
+    const h = harness({ fetchImpl: () => {
+      if (h.calls.length === 1) return json(defaults());
+      if (h.calls.length === 2) return early.promise;
+      return recovered.promise;
+    } });
+    await h.client.refresh();
+    h.advance(INTERVAL_MS - 1000);
+    const firstWorker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: h.client });
+    firstWorker.lifecycle.alarm({ name: controls.ALARM });
+    await drain();
+    assert.equal(h.calls.length, 2);
+    h.advance(1000);
+    let active = h, worker = firstWorker, attempts;
+    const click = () => [worker.prepare("gemini", source),
+      worker.sendTransfer("gemini", null, false, null, source, "retry-crossing-expiry", true)];
+    if (!restart) attempts = click();
+    await drain();
+    assert.equal(h.calls.length, 2, "share the running request rather than opening a tab");
+    assert.equal(firstWorker.operations.created.length, 0);
+    early.reject(new Error("early renewal timed out after freshness expired"));
+    await drain();
+    if (restart) {
+      active = harness({ storage: h.storage, fetchImpl: () => recovered.promise });
+      active.advance(INTERVAL_MS);
+      worker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: active.client });
+      attempts = click();
+      await drain();
+    }
+    const expected = restart ? 1 : 3;
+    const requested = active.calls.length;
+    const openedBeforeDecision = worker.operations.created.length;
+    recovered.resolve(json(stopped));
+    assert.equal(requested, expected, "crossing the expiry must not spend the next real check");
+    assert.equal(openedBeforeDecision, 0);
+    assert.deepEqual((await Promise.all(attempts)).map(r => r.code), ["feature_disabled", "feature_disabled"]);
+    assert.equal(worker.operations.created.length, 0);
+    assert.equal(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 0);
+  }
+});
+
+test("a due failure after a crossed renewal restores the offline throttle and retains a known stop", async () => {
+  const early = Promise.withResolvers();
+  const h = harness({ fetchImpl: () => {
+    if (h.calls.length === 1) return json(stopped);
+    if (h.calls.length === 2) return early.promise;
+    throw new Error("still offline");
+  } });
+  await h.client.refresh();
+  h.advance(INTERVAL_MS - 1000);
+  const renewal = h.client.refresh({ proactive: true });
+  await new Promise(setImmediate);
+  h.advance(1001);
+  const click = h.client.refresh();
+  await new Promise(setImmediate);
+  early.reject(new Error("renewal failed past expiry"));
+  await renewal;
+  assert.deepEqual(await click, validate(stopped));
+  assert.equal(h.calls.length, 3, "one due attempt follows the failed early renewal");
+  await new Promise(setImmediate);
+  const restart = harness({ storage: h.storage, fetchImpl: () => assert.fail("ordinary failure must retain its retry throttle") });
+  restart.advance(INTERVAL_MS + 1);
+  for (const client of [h.client, restart.client]) {
+    assert.deepEqual(await client.refresh(), validate(stopped));
+    assert.deepEqual(await client.refresh({ proactive: true }), validate(stopped));
+  }
+  assert.equal(h.calls.length, 3);
+  assert.equal(restart.calls.length, 0);
+});
+
 test("stalled cache saves never block a newer pause and write only the latest waiting snapshot", async () => {
   const writes = [];
   let next = defaults();

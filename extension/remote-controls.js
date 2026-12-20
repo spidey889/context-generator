@@ -32,7 +32,7 @@
 
   function create({ chrome, endpoint, headers = () => ({}), fetchImpl = (...args) => fetch(...args),
     now = Date.now, timeoutMs = 3000 } = {}) {
-    let config = defaults(), checkedAt = 0, failedAt = 0, inflight = null;
+    let config = defaults(), checkedAt = 0, failedAt = 0, failedEarly = false, inflight = null;
     let saving = false, queuedSave = null;
     // Storage is a restart cache and a notification channel, not a prerequisite
     // for using validated settings. One write at a time prevents late saves
@@ -56,7 +56,12 @@
       if (saved) {
         config = saved;
         checkedAt = Number.isFinite(state.checkedAt) ? state.checkedAt : 0;
-        failedAt = Number.isFinite(state.failedAt) ? state.failedAt : 0;
+        // Refresh rather than applying an ambiguous failure throttle from an
+        // older snapshot. Its known stop, if any, still stays in effect.
+        if (typeof state.failedEarly === "boolean" && Number.isFinite(state.failedAt)) {
+          failedAt = state.failedAt;
+          failedEarly = state.failedEarly;
+        }
       }
     }).catch(() => {});
 
@@ -64,16 +69,20 @@
       await ready;
       const time = now();
       const age = time - checkedAt;
-      const fresh = checkedAt && age >= 0 && age < INTERVAL_MS;
+      const fresh = Boolean(checkedAt) && age >= 0 && age < INTERVAL_MS;
       // A renewal of a still-valid decision must not stall a click.
       if (fresh && (!proactive || age < INTERVAL_MS - RENEW_AHEAD_MS)) return config;
-      if (inflight) return inflight;
+      if (inflight) {
+        // A due click can join an early renewal that then fails. Recheck
+        // freshness rather than granting that click the expired decision.
+        await inflight;
+        return refresh({ proactive });
+      }
       // Keep the offline retry throttle separate from successful freshness.
       // A failed early renewal suppresses more warmups, but never spends the
       // next real check once that decision expires.
       const failureAge = time - failedAt;
-      const earlyFailure = checkedAt && failedAt >= checkedAt && failedAt - checkedAt < INTERVAL_MS;
-      if (failedAt && failureAge >= 0 && failureAge < INTERVAL_MS && (fresh || !earlyFailure)) return config;
+      if (failedAt && failureAge >= 0 && failureAge < INTERVAL_MS && (fresh || !failedEarly)) return config;
       inflight = (async () => {
         const controller = new AbortController();
         let timer, reader;
@@ -110,15 +119,19 @@
           config = next;
           checkedAt = now();
           failedAt = 0;
+          failedEarly = false;
         } catch {
           // Offline, invalid and missing configurations retain the last good
           // stop indefinitely. A first install without a cached stop stays usable.
           failedAt = now();
+          // Use the state at request start, even if the timeout arrives on the
+          // other side of the original freshness deadline.
+          failedEarly = fresh;
         } finally {
           clearTimeout(timer);
           controller.abort();
           if (reader) void reader.cancel().catch(() => {});
-          saveInBackground({ config, checkedAt, failedAt });
+          saveInBackground({ config, checkedAt, failedAt, failedEarly });
         }
         return config;
       })();
