@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-claude-readback-gemini-receipt-v327";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-focus-when-paste-starts-v328";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -668,8 +668,6 @@
   let inlinePathnamePollTimer = null;
   let pendingFloatingButtonReasons = new Set();
   let floatingButtonMonitoringDisabled = false;
-  let destinationWaitingStatus = null;
-  const endedDestinationProgressIds = new Set();
   let handoffCountdownTimer = null;
   let handoffCountdownHideTimer = null;
   let handoffActivityProgressFrame = null;
@@ -809,7 +807,6 @@
 
   function teardownContextGeneratorInstance({ preserveSharedUi = false } = {}) {
     if (!instanceActive) return;
-    if (!preserveSharedUi) stopSourceDestinationProgress(activeTransferTrace);
     stopDomCaptureSizeCheck(activeTransferTrace);
     editorVerificationCache = null;
     instanceActive = false;
@@ -950,13 +947,7 @@
       return false;
     }
     if (message?.type === "SUMMARY_NEAR_END") {
-      const trace = activeTransferTrace;
-      if (trace?.id === message.transferId && trace.onSummaryNearEnd) {
-        try {
-          checkTransferDeadline(trace);
-          trace.onSummaryNearEnd("stream");
-        } catch {}
-      }
+      // An older worker can report stream headings, but they cannot start paste.
       sendResponse({ ok: true });
       return false;
     }
@@ -982,50 +973,11 @@
       return false;
     }
 
-    if (message?.type === "CHECK_TRANSFER_PROGRESS_READY" || message?.type === "SHOW_TRANSFER_PROGRESS") {
-      if (endedDestinationProgressIds.has(message.transferId)) {
-        sendResponse({ ok: false, code: "early_reveal_stopped" });
-        return false;
-      }
-      const landingPaths = DESTINATION_LANDING_PATHS[currentPlatform.id] || [];
-      if (message.destination !== currentPlatform.id || message.phase !== "polishing"
-          || !message.transferId || !Number.isFinite(message.deadlineAt) || message.deadlineAt <= Date.now()
-          || !landingPaths.includes(window.location.pathname.replace(/\/+$/, "") || "/")
-          || getDestinationConversationMessages().length > 0) {
-        sendResponse({ ok: false });
-        return false;
-      }
-      // A receiver can exist before navigation and composer hydration finish.
-      // Readiness checks never mount UI, focus the editor or reload the page.
-      // A hidden chat may mount/enable its composer only after native focus.
-      // The waiting cue needs the loaded page; actual paste still requires a
-      // usable composer and protects any draft restored by that activation.
-      if (!document.body || document.readyState !== "complete") {
-        sendResponse({ ok: false, code: "destination_loading" });
-        return false;
-      }
-      if (message.type === "CHECK_TRANSFER_PROGRESS_READY"
-          || (destinationWaitingStatus?.transferId === message.transferId
-            && document.getElementById(DESTINATION_STATUS_ID) === destinationWaitingStatus.node)) {
-        sendResponse({ ok: true });
-        return false;
-      }
-      finishDestinationWaitingStatus(destinationWaitingStatus?.transferId);
-      const finish = showDestinationPasteStatus("Polishing your summary…\nIt will be pasted here when it’s ready.");
-      if (!finish) {
-        sendResponse({ ok: false });
-        return false;
-      }
-      const waiting = { transferId: message.transferId, finish, timer: null,
-        node: document.getElementById(DESTINATION_STATUS_ID) };
-      destinationWaitingStatus = waiting;
-      waiting.timer = setTimeout(() => finishDestinationWaitingStatus(message.transferId), message.deadlineAt - Date.now());
-      sendResponse({ ok: true });
-      return false;
-    }
-    if (message?.type === "FINISH_TRANSFER_PROGRESS") {
-      endDestinationWaitingStatus(message.transferId, message.failed === true ? false : null);
-      sendResponse({ ok: true });
+    // Do not mount a summary cue on the destination, even if an old worker
+    // sends its former progress messages during an extension update.
+    if (message?.type === "CHECK_TRANSFER_PROGRESS_READY" || message?.type === "SHOW_TRANSFER_PROGRESS"
+        || message?.type === "FINISH_TRANSFER_PROGRESS") {
+      sendResponse({ ok: false });
       return false;
     }
 
@@ -1033,7 +985,6 @@
       const allowed = message.destination === currentPlatform.id && !cancelledTransferIds.has(message.transferId)
         && observeDestinationAuthPrompt() === true && typeof message.text === "string" && Boolean(message.text.trim());
       if (allowed) {
-        endDestinationWaitingStatus(message.transferId);
         showSignInRecoveryNotice(message.text, currentPlatform.name,
           { transferId: message.transferId, destination: message.destination });
       }
@@ -1047,7 +998,6 @@
         && DESTINATION_LANDING_PATHS[currentPlatform.id]?.includes(window.location.pathname.replace(/\/+$/, "") || "/")
         && typeof message.text === "string" && Boolean(message.text.trim());
       if (allowed) {
-        endDestinationWaitingStatus(message.transferId);
         document.getElementById(DESTINATION_STATUS_ID)?.remove();
         showFallbackModal(message.text, currentPlatform.name, false, false, false,
           { destinationCopy: true, pasteFailed: true, recovery: { transferId: message.transferId, destination: message.destination } });
@@ -1108,8 +1058,6 @@
         addOwnedEventListener(window, "pagehide", releaseSearch);
       }
       const pasteStartedAt = getNow();
-      endDestinationWaitingStatus(message.transferId);
-      finishDestinationWaitingStatus(destinationWaitingStatus?.transferId);
       const finishStatus = showDestinationPasteStatus() || (() => {});
       const identifyBackupChat = location => getPasteLandingIdentity(location, currentPlatform.id);
       const backupChat = identifyBackupChat(window.location);
@@ -1206,7 +1154,7 @@
     const stillOwned = () => instanceActive && Boolean(transferId) && !cancelledTransferIds.has(transferId)
       && Number.isFinite(deadlineAt) && Date.now() < deadlineAt && window.location.href === url
       && document.visibilityState !== "prerender"
-      && !isRunning && !activePasteGuards.size && !destinationWaitingStatus && noticeSlotFree();
+      && !isRunning && !activePasteGuards.size && noticeSlotFree();
     if (!stillOwned()) return { ok: false, retry: window.location.href === url
       && window.performance?.timeOrigin <= previousTimeOrigin };
     const clock = window.performance;
@@ -1234,23 +1182,6 @@
     } finally {
       route.dispose();
     }
-  }
-
-  function finishDestinationWaitingStatus(transferId, result = null) {
-    if (!destinationWaitingStatus || destinationWaitingStatus.transferId !== transferId) return;
-    const waiting = destinationWaitingStatus;
-    destinationWaitingStatus = null;
-    clearTimeout(waiting.timer);
-    waiting.finish(result);
-  }
-
-  function endDestinationWaitingStatus(transferId, result = null) {
-    if (!transferId) return;
-    // A queued status message can arrive after cancellation or real paste.
-    // Retain a small attempt latch so it cannot recreate the polishing cue.
-    endedDestinationProgressIds.add(transferId);
-    if (endedDestinationProgressIds.size > 16) endedDestinationProgressIds.delete(endedDestinationProgressIds.values().next().value);
-    finishDestinationWaitingStatus(transferId, result);
   }
 
   function showDestinationPasteStatus(text = "Pasting your context....") {
@@ -1378,7 +1309,6 @@
       setHandoffProgress,
       completeHandoffForDestinationReveal,
       completeLocalHandoff,
-      createEarlyDestinationReveal,
       startHandoffCountdown,
       stopHandoffCountdown
     });
@@ -1436,16 +1366,12 @@
         releaseDestinationSheetBackdrop();
       }
       transferStage = "summary";
-      const earlyReveal = localDirect || remoteFeatureDisabled("automaticPaste", currentPlatform.id, destinationId)
-        ? null : createEarlyDestinationReveal(transferTrace, destinationPrepPromise);
       try {
-        summary = await summarizeWithBackend(conversationText, transferTrace, earlyReveal?.onNearEnd);
+        summary = await summarizeWithBackend(conversationText, transferTrace);
       } finally {
-        earlyReveal?.stop();
         if (activeTransferTrace === transferTrace) stopHandoffCountdown();
       }
-      // Serialize an already-started reveal with paste so a late status message
-      // cannot replace the real paste cue or focus the tab after delivery.
+      // Only a finished summary or complete eligible carry can begin delivery.
       checkTransferDeadline(transferTrace);
       markTransferTrace(transferTrace, "summary available", { chars: summary.length });
       if (!localDirect) setHandoffProgress("summary", "done");
@@ -1454,7 +1380,6 @@
         // attempting to inject it into a composer can freeze or overwrite a draft.
         checkTransferDeadline(transferTrace);
         if (!instanceActive || activeTransferTrace !== transferTrace || transferTrace.completed || transferTrace.manualCopy) return;
-        stopSourceDestinationProgress(transferTrace);
         transferTrace.copyBoxShown = showFallbackModal(summary, getPlatform(destinationId)?.name || "the destination", false, false, false,
           { recovery: { transferId: transferTrace.id, destination: destinationId }, largeTranscript: true }) === true;
         markTransferTrace(transferTrace, transferTrace.copyBoxShown ? "copy box shown" : "failed: Local recovery could not be shown.");
@@ -1466,7 +1391,6 @@
       const localPresentation = localDirect ? completeLocalHandoff(transferTrace, destinationPrepPromise) : null;
       // Preparation/cancellation may settle while the same tab promise is awaited below.
       localPresentation?.catch(() => {});
-      await earlyReveal?.wait();
       checkTransferDeadline(transferTrace);
       transferStage = "destination";
       const preparedDestination = destinationPrepPromise ? await destinationPrepPromise : null;
@@ -1512,18 +1436,16 @@
       if (!requiresFocusedPaste) {
         await completeHandoffForDestinationReveal(transferTrace, true);
         checkTransferDeadline(transferTrace);
-        if (transferTrace.earlyDestinationTabId !== pasteResponse?.timing?.tabId) {
-          markTransferTrace(transferTrace, "final tab activate start");
-          await notifyBackground({
-            type: "ACTIVATE_DESTINATION_TAB",
-            destination: destinationId,
-            transferId: transferTrace.id,
-            deadlineAt: transferTrace.deadlineAt,
-            tabId: pasteResponse?.timing?.tabId || null
-          });
-          checkTransferDeadline(transferTrace);
-          markTransferTrace(transferTrace, "final tab activate done");
-        }
+        markTransferTrace(transferTrace, "final tab activate start");
+        await notifyBackground({
+          type: "ACTIVATE_DESTINATION_TAB",
+          destination: destinationId,
+          transferId: transferTrace.id,
+          deadlineAt: transferTrace.deadlineAt,
+          tabId: pasteResponse?.timing?.tabId || null
+        });
+        checkTransferDeadline(transferTrace);
+        markTransferTrace(transferTrace, "final tab activate done");
       }
       markTransferTrace(transferTrace, "transfer complete");
       finishTransferTrace(transferTrace);
@@ -1625,7 +1547,7 @@
     showErrorOverlay(error || "Transfer failed. Please try again.");
   }
 
-  async function summarizeWithBackend(conversationText, trace = null, onNearEnd = null) {
+  async function summarizeWithBackend(conversationText, trace = null) {
     checkTransferDeadline(trace);
     if (conversationText.length > MAX_TRANSFER_CONVERSATION_CHARS) {
       const error = new Error(OVERSIZED_CONVERSATION_ERROR_MESSAGE);
@@ -1646,11 +1568,10 @@
       setHandoffProgress("summary", "active", null, conversationText.length);
       try {
         if (trace) {
-          trace.onSummaryNearEnd = onNearEnd;
-          trace.onlineSummaryOwner = getPasteLandingIdentity(window.location, currentPlatform.id);
+              trace.onlineSummaryOwner = getPasteLandingIdentity(window.location, currentPlatform.id);
         }
         if (trace && largeConversation) trace.largeSummaryPending = true;
-        if (!largeConversation) startHandoffCountdown(getHandoffSummaryLineDuration(conversationText.length), onNearEnd);
+        if (!largeConversation) startHandoffCountdown(getHandoffSummaryLineDuration(conversationText.length));
         announceHandoffStage("Preparing your summary.");
         const response = await notifyBackground({
           type: "SUMMARIZE_WITH_BACKEND",
@@ -1684,7 +1605,7 @@
           trace.manualRecoveryReason = reason === "conversation_too_large" ? "summary_failed" : reason;
         }
       } finally {
-        if (trace) { delete trace.onSummaryNearEnd; delete trace.largeSummaryPending; delete trace.onlineSummaryOwner; }
+        if (trace) { delete trace.largeSummaryPending; delete trace.onlineSummaryOwner; }
       }
     }
     checkTransferDeadline(trace);
@@ -1773,54 +1694,6 @@
     };
   }
 
-  function createEarlyDestinationReveal(trace, preparedDestinationPromise) {
-    let pending = true;
-    let work = null;
-    let stopping = null;
-    return {
-      onNearEnd(reason = "countdown") {
-        if (!pending || work) return;
-        work = (async () => {
-          const prepared = await preparedDestinationPromise;
-          if (!pending || !instanceActive || trace.completed || trace.cancelled || trace.expired || !Number.isInteger(prepared?.tabId)) return;
-          checkTransferDeadline(trace);
-          trace.earlyProgressTabId = prepared.tabId;
-          const response = await notifyBackground({
-            type: "REVEAL_DESTINATION_PROGRESS", destination: trace.destinationId,
-            tabId: prepared.tabId, transferId: trace.id, deadlineAt: trace.deadlineAt
-          });
-          checkTransferDeadline(trace);
-          if (response?.ok === true && response.revealed !== false && instanceActive && !trace.completed && !trace.cancelled && !trace.expired) {
-            trace.earlyDestinationTabId = prepared.tabId;
-            markTransferTrace(trace, "destination revealed near summary end", { tabId: prepared.tabId, trigger: reason });
-          }
-        })().catch(error => {
-          // Presentation cannot replace the transfer or its recovery path.
-          // Tab closure remains cancellation.
-          stopSourceDestinationProgress(trace);
-          if (error?.code === "user_cancelled") cancelSourceTransfer(trace.id, trace);
-        });
-      },
-      stop() {
-        pending = false;
-        if (!stopping && Number.isInteger(trace.earlyProgressTabId) && !Number.isInteger(trace.earlyDestinationTabId)) {
-          // A ready/failed summary must not wait for or be followed by a late
-          // optional switch. The worker cancels only the reveal's work token.
-          stopping = stopSourceDestinationProgress(trace);
-        }
-      },
-      wait() { return Promise.all([work, stopping]); }
-    };
-  }
-
-  function stopSourceDestinationProgress(trace, failed = false) {
-    if (!Number.isInteger(trace?.earlyProgressTabId)) return Promise.resolve();
-    if (trace.earlyProgressEndPromise && !failed) return trace.earlyProgressEndPromise;
-    trace.earlyProgressEndPromise = notifyBackground({ type: "END_DESTINATION_PROGRESS",
-      transferId: trace.id, tabId: trace.earlyProgressTabId, failed }).catch(() => {});
-    return trace.earlyProgressEndPromise;
-  }
-
   function prepareDestinationTab(destinationId, trace = null) {
     markTransferTrace(trace, "tab open start", { destination: destinationId });
     return notifyBackground({
@@ -1889,7 +1762,7 @@
 
   function cancelLocalTransfer(transferId, { notifyWorker = false, preservePasteBackup = false } = {}) {
     if (!transferId) return;
-    const ownsStatus = activePasteGuards.has(transferId) || destinationWaitingStatus?.transferId === transferId;
+    const ownsStatus = activePasteGuards.has(transferId);
     // Latch before cancelling guards: a queued paste can arrive after Escape
     // while the worker is still waking up to revoke the remote operation.
     // An explicit cancellation always wins over a delayed source-loss notice.
@@ -1903,7 +1776,6 @@
     }
     const recovery = document.getElementById("context-generator-fallback-modal")?.contextGeneratorPasteRecovery;
     if (!preservePasteBackup && recovery?.transferId === transferId) recovery.dismiss();
-    endDestinationWaitingStatus(transferId);
     if (ownsStatus) document.getElementById(DESTINATION_STATUS_ID)?.remove();
     cancelSourceTransfer(transferId, activeTransferTrace, { notifyWorker });
   }
@@ -1918,7 +1790,6 @@
       if (guard !== pendingPasteRecheck?.guard) ids.add(id);
     }
     if (activeTransferTrace && !activeTransferTrace.completed) ids.add(activeTransferTrace.id);
-    if (destinationWaitingStatus) ids.add(destinationWaitingStatus.transferId);
     if (!ids.size) return;
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -1978,12 +1849,10 @@
     activeTransferTrace = trace;
     // Capture, including DOM fallback, belongs to the chat selected before any
     // animation, scroll or attachment await. A later return cannot revive it.
-    // Stop pending presentation on navigation without awaiting the summary.
     trace.sourceGuard = createConversationGuard("The conversation changed during capture. Return to the source chat and try again.",
       undefined, nextLocation => {
         trace.sourceChatChanged = true;
         trace.pendingSourceCopy?.revoke();
-        stopSourceDestinationProgress(trace);
         if (trace === activeTransferTrace && trace.onlineSummaryOwner
             && trace.onlineSummaryOwner !== getPasteLandingIdentity(nextLocation, currentPlatform.id)) {
           // No paste has started. Release only the departed chat's summary
@@ -3325,9 +3194,6 @@
     stopPendingSourceCopy(trace);
     trace.sourceGuard?.dispose();
     trace.completed = true;
-    if (telemetryFailureReason && Number.isInteger(trace.earlyProgressTabId)) {
-      stopSourceDestinationProgress(trace, !trace.copyBoxShown && !(trace.sourceChatChanged && trace.onlineSummaryOwner));
-    }
     const totalMs = Math.round(getNow() - trace.startedAt);
     const captureFailed = trace.captureHadInvalidText === true;
     const failed = captureFailed || trace.marks.some((mark) => mark.label.startsWith("failed:"));
@@ -11135,24 +11001,19 @@
     }
   }
 
-  function startHandoffCountdown(durationMs, onNearEnd = null) {
+  function startHandoffCountdown(durationMs) {
     stopHandoffCountdown();
     const countdown = document.getElementById(HANDOFF_COUNTDOWN_ID);
     if (!countdown) return;
 
     const startMs = durationMs;
     const startedAt = getNow();
-    let revealed = false;
     countdown.setAttribute("aria-label", "Estimated time remaining");
     countdown.style.display = "inline-flex";
     countdown.style.opacity = "1";
 
     const updateCountdown = () => {
       const remainingMs = startMs - (getNow() - startedAt);
-      if (!revealed && remainingMs <= 5000) {
-        revealed = true;
-        onNearEnd?.();
-      }
       if (remainingMs <= 0) {
         hideHandoffCountdown(countdown);
         return;

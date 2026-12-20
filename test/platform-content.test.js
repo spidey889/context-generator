@@ -4410,7 +4410,6 @@ test("large local recovery offers the full transcript before destination waits a
       currentPlatform: { id: "chatgpt" }, remoteFeatureDisabled: () => false,
       startTransferTelemetry() {}, checkTransferDeadline: attempt => attempt.sourceGuard?.check(),
       isHandoffOverlayVisible: () => true,
-      createEarlyDestinationReveal: () => ({ stop() {}, wait() { throw new Error("Manual recovery must not wait for a destination reveal"); } }),
       summarizeWithBackend: hooks.summarizeWithBackend, stopHandoffCountdown() {}, setHandoffProgress() {},
       markTransferTrace: (attempt, label, detail) => attempt.marks.push({ label, detail }),
       stopSourceDestinationProgress() {}, getPlatform: () => ({ name: "Gemini" }),
@@ -4515,7 +4514,7 @@ test("a large local recovery cannot reopen a copy box over a newer source attemp
     MIN_BACKEND_CONVERSATION_CHARS: 10000, activeTransferTrace: trace, instanceActive: true,
     currentPlatform: { id: "chatgpt" }, remoteFeatureDisabled: () => false,
     startTransferTelemetry() {}, checkTransferDeadline() {}, isHandoffOverlayVisible: () => true,
-    createEarlyDestinationReveal: () => ({ stop() {} }), stopHandoffCountdown() {},
+    stopHandoffCountdown() {},
     summarizeWithBackend: async () => {
       context.activeTransferTrace = { id: "new-source-attempt" };
       return "Exact full local carry";
@@ -4652,233 +4651,63 @@ test("direct text carry works offline and preserves code, Unicode, roles and bla
   assert.equal(hooks.buildLatestTransferStats(trace, 1).summary.fallback.used, false);
 });
 
-clockTest("the countdown requests one early reveal with five seconds remaining", (t) => {
-  const hooks = loadPlatformContent([]);
-  hooks.window.performance.now = () => Date.now();
-  const countdown = new FakeElement();
-  hooks.registerElementId("context-generator-handoff-countdown", countdown);
-  let calls = 0;
-  hooks.startHandoffCountdown(20000, () => calls++);
-  t.mock.timers.tick(14750);
-  assert.equal(calls, 0);
-  t.mock.timers.tick(250);
-  assert.equal(calls, 1);
-  t.mock.timers.tick(2750);
-  assert.equal(calls, 1);
-  hooks.stopHandoffCountdown();
-});
-
-test("early reveal uses the prepared tab once and never carries conversation text", async () => {
-  const messages = [];
-  const hooks = loadPlatformContent([], "chatgpt.com", { runtimeSendMessage: async message => {
-    messages.push(message);
-    return { ok: true };
-  } });
-  const trace = hooks.createTransferTrace("claude", "test");
-  trace.destinationId = "claude";
-  trace.deadlineAt = Date.now() + 10000;
-  const reveal = hooks.createEarlyDestinationReveal(trace, Promise.resolve({ tabId: 41 }));
-  reveal.onNearEnd();
-  reveal.onNearEnd();
-  await reveal.wait();
-  reveal.stop();
-  assert.equal(messages.length, 1);
-  assert.equal(messages[0].type, "REVEAL_DESTINATION_PROGRESS");
-  assert.equal(messages[0].tabId, 41);
-  assert.equal(Object.hasOwn(messages[0], "text"), false);
-  assert.equal(Object.hasOwn(messages[0], "conversation"), false);
-  assert.equal(trace.earlyDestinationTabId, 41);
-});
-
-test("summary completion, cancellation and teardown cannot trigger a delayed reveal", async () => {
-  for (const reason of ["summary", "completed", "cancelled", "expired", "teardown"]) {
+clockTest("the summary countdown is source-only until the final result arrives", async t => {
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  for (const disposition of ["complete", "cancel", "fail"]) {
+    const result = Promise.withResolvers(), started = Promise.withResolvers();
     const messages = [];
-    const hooks = loadPlatformContent([], "chatgpt.com", { runtimeSendMessage: async message => {
-      messages.push(message);
-      return { ok: true };
-    } });
-    const trace = hooks.createTransferTrace("claude", "test");
-    let prepare;
-    const reveal = hooks.createEarlyDestinationReveal(trace, new Promise(resolve => { prepare = resolve; }));
-    reveal.onNearEnd();
-    if (reason === "summary") reveal.stop();
-    else if (reason === "teardown") hooks.teardownContextGeneratorInstance();
-    else trace[reason] = true;
-    prepare({ tabId: 41 });
-    await reveal.wait();
-    assert.equal(messages.length, 0, reason);
+    const h = loadPlatformContent([], "chatgpt.com", { initialScript, visibilityState: "hidden",
+      runtimeSendMessage: async message => {
+        messages.push(message);
+        if (message.type === "SUMMARIZE_WITH_BACKEND") {
+          started.resolve();
+          return result.promise;
+        }
+        if (message.type === "TRANSFER_TO_DESTINATION") return { ok: true, timing: { tabId: 41 }, userSent: true };
+        return { ok: true };
+      } });
+    h.window.performance.now = () => Date.now();
+    const countdown = new FakeElement(), overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} };
+    overlay.style.display = "block";
+    h.registerElementId("context-generator-handoff-countdown", countdown);
+    h.registerElementId("context-generator-overlay", overlay);
+    installRecoveryDialogDom(h);
+    const trace = h.beginTransferAttempt("claude", "destination tile");
+    const text = "Synthetic source conversation. ".repeat(420);
+    const flow = h.runContextFlow("claude", Promise.resolve({ tabId: 41 }), text, trace);
+    await started.promise;
+    h.runtimeMessageListeners[0]({ type: "SUMMARY_NEAR_END", transferId: trace.id }, {}, () => {});
+    const fullCountdown = Number(countdown.textContent.match(/~(\d+)s/)?.[1]);
+    assert.ok(fullCountdown >= 5, disposition);
+    t.mock.timers.tick((fullCountdown - 4) * 1000);
+    assert.match(countdown.textContent, /~[1-5]s/, disposition);
+    const delivery = () => messages.filter(x => /^(ACTIVATE_DESTINATION_TAB|REVEAL_DESTINATION_PROGRESS|TRANSFER_TO_DESTINATION)$/.test(x.type));
+    assert.deepEqual(delivery(), [], disposition);
+    if (disposition === "cancel") h.runtimeMessageListeners[0]({ type: "CANCEL_TRANSFER", transferId: trace.id }, {}, () => {});
+    result.resolve(disposition === "fail" ? { ok: false, code: "request_too_large" } : { ok: true, summary: "Exact fixture summary" });
+    await flow;
+    if (disposition === "complete") {
+      assert.deepEqual(delivery().map(x => [x.type, x.preparedTabId, x.text]), [["TRANSFER_TO_DESTINATION", 41, "Exact fixture summary"]]);
+    } else assert.deepEqual(delivery(), [], disposition);
+    h.teardownContextGeneratorInstance();
   }
 });
 
-test("source navigation and teardown stop an already-pending reveal", async () => {
-  for (const reason of ["navigation", "teardown"]) {
-    const messages = [];
-    let finish;
-    const hooks = loadPlatformContent([], "chatgpt.com", { runtimeSendMessage: async message => {
-      messages.push(message);
-      if (message.type === "REVEAL_DESTINATION_PROGRESS") return new Promise(resolve => { finish = resolve; });
-      if (message.type === "END_DESTINATION_PROGRESS") finish({ ok: true, revealed: false });
-      return { ok: true };
-    } });
-    const trace = hooks.beginTransferAttempt("claude", "test");
-    const reveal = hooks.createEarlyDestinationReveal(trace, Promise.resolve({ tabId: 41 }));
-    try {
-      reveal.onNearEnd();
-      await new Promise(setImmediate);
-      if (reason === "navigation") { hooks.navigate("/c/other"); hooks.navigate("/"); }
-      else hooks.teardownContextGeneratorInstance();
-      await new Promise(setImmediate);
-      assert.equal(messages.filter(message => message.type === "END_DESTINATION_PROGRESS").length, 1, reason);
-      await reveal.wait();
-      assert.equal(trace.earlyDestinationTabId, undefined);
-    } finally {
-      finish?.({ ok: true, revealed: false });
-      hooks.teardownContextGeneratorInstance();
-    }
-  }
-});
-
-test("stopping an in-flight reveal settles promptly and ignores a late completed-transfer acknowledgement", async () => {
-  for (const completed of [false, true]) {
-    const messages = [];
-    let finish;
-    const hooks = loadPlatformContent([], "chatgpt.com", { runtimeSendMessage: async message => {
-      messages.push(message);
-      if (message.type === "REVEAL_DESTINATION_PROGRESS") return new Promise(resolve => { finish = resolve; });
-      if (message.type === "END_DESTINATION_PROGRESS") finish({ ok: true, revealed: completed });
-      return { ok: true };
-    } });
-    const trace = hooks.createTransferTrace("claude", "test");
-    const reveal = hooks.createEarlyDestinationReveal(trace, Promise.resolve({ tabId: 41 }));
-    reveal.onNearEnd();
-    await new Promise(setImmediate);
-    trace.completed = completed;
-    reveal.stop();
-    reveal.stop();
-    await reveal.wait();
-    assert.equal(messages.filter(message => message.type === "END_DESTINATION_PROGRESS").length, 1);
-    assert.equal(trace.earlyDestinationTabId, undefined);
-    assert.equal(trace.marks.some(mark => mark.label === "destination revealed near countdown end"), false);
-  }
-});
-
-clockTest("waiting destination cues require page load but allow a composer that wakes after focus", () => {
-  const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
-  const hooks = loadPlatformContent([input]);
-  hooks.document.createElement = () => {
-    const node = new FakeElement();
-    node.remove = () => { node.isConnected = false; };
-    return node;
-  };
-  hooks.document.getElementById = id => hooks.document.documentElement.children.find(node => node.id === id && node.isConnected) || null;
-  hooks.document.body = null;
-  let result;
-  const message = { type: "SHOW_TRANSFER_PROGRESS", phase: "polishing", destination: "chatgpt",
-    transferId: "mount-test", deadlineAt: Date.now() + 10000 };
-  const send = message => hooks.runtimeMessageListeners[0](message, {}, response => { result = response; });
-  send(message);
-  assert.equal(result.code, "destination_loading");
-  assert.equal(hooks.document.getElementById("context-generator-destination-status"), null);
-  hooks.document.body = new FakeElement({ tag: "body" });
-  hooks.document.readyState = "interactive";
-  send(message);
-  assert.equal(result.code, "destination_loading");
-  hooks.document.readyState = "complete";
-  input.disabled = true;
-  send({ ...message, type: "CHECK_TRANSFER_PROGRESS_READY" });
-  assert.equal(result.ok, true);
-  assert.equal(hooks.document.getElementById("context-generator-destination-status"), null);
-  send(message);
-  assert.equal(result.ok, true);
-  const cue = hooks.document.getElementById("context-generator-destination-status");
-  assert.ok(cue);
-  assert.equal(cue.textContent, "Polishing your summary…\nIt will be pasted here when it’s ready.");
-  assert.equal(input.disabled, true, "The waiting cue never changes or focuses the composer.");
-  assert.equal(input.value, "");
-  hooks.document.body = new FakeElement({ tag: "body" });
-  const timers = hooks.getOwnedLifecycleResourceCounts().timeouts;
-  send(message);
-  assert.equal(result.ok, true);
-  assert.equal(hooks.getOwnedLifecycleResourceCounts().timeouts, timers);
-  assert.equal(hooks.document.getElementById(cue.id), cue);
-  hooks.runtimeMessageListeners[0]({ type: "CANCEL_TRANSFER", transferId: "mount-test" }, {}, () => {});
-  assert.equal(cue.isConnected, false);
-});
-
-test("stream near-end hints reveal only the current pending summary and ignore late or unrelated messages", async () => {
-  let finishSummary, requestStarted;
-  const started = new Promise(resolve => { requestStarted = resolve; });
-  const messages = [];
-  const hooks = loadPlatformContent([], "chatgpt.com", { runtimeSendMessage: message => {
-    messages.push(message);
-    if (message.type === "SUMMARIZE_WITH_BACKEND") {
-      requestStarted();
-      return new Promise(resolve => { finishSummary = resolve; });
-    }
-    return Promise.resolve({ ok: true });
-  } });
-  const trace = hooks.createTransferTrace("claude", "test");
-  trace.destinationId = "claude";
-  hooks.startTransferDeadline(trace);
-  const reveal = hooks.createEarlyDestinationReveal(trace, Promise.resolve({ tabId: 41 }));
-  const pending = hooks.summarizeWithBackend("x".repeat(10000), trace, reveal.onNearEnd);
-  await started;
-  const hint = transferId => hooks.runtimeMessageListeners[0]({ type: "SUMMARY_NEAR_END", transferId }, {}, () => {});
-  hint("another-attempt");
-  await new Promise(setImmediate);
-  assert.equal(messages.some(message => message.type === "REVEAL_DESTINATION_PROGRESS"), false);
-  hint(trace.id); hint(trace.id);
-  await reveal.wait();
-  assert.equal(messages.filter(message => message.type === "REVEAL_DESTINATION_PROGRESS").length, 1);
-  finishSummary({ ok: true, summary: "Accepted complete carry" });
-  await pending;
-  reveal.stop();
-  hint(trace.id);
-  assert.equal(trace.onSummaryNearEnd, undefined);
-  assert.equal(messages.filter(message => message.type === "REVEAL_DESTINATION_PROGRESS").length, 1);
-});
-
-clockTest("waiting destination cues expire and ignore cancellation of another attempt", async () => {
+test("a legacy polishing message cannot mount a destination cue or touch the draft", () => {
   const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
   input.value = "My waiting draft";
-  const hooks = loadPlatformContent([input]);
-  hooks.document.createElement = () => {
-    const node = new FakeElement();
-    node.remove = () => { node.isConnected = false; };
-    return node;
-  };
-  hooks.document.getElementById = id => hooks.document.documentElement.children.find(node => node.id === id && node.isConnected) || null;
-  const listener = hooks.runtimeMessageListeners[0];
-  const message = { type: "SHOW_TRANSFER_PROGRESS", phase: "polishing", destination: "chatgpt",
-    transferId: "waiting-test", deadlineAt: Date.now() + 1000 };
-  let result;
-  listener(message, {}, response => { result = response; });
-  assert.equal(result.ok, true);
-  const cue = hooks.document.getElementById("context-generator-destination-status");
-  assert.equal(cue.textContent, "Polishing your summary…\nIt will be pasted here when it’s ready.");
-  assert.equal(input.value, "My waiting draft");
-  listener({ type: "CANCEL_TRANSFER", transferId: "another-attempt" }, {}, () => {});
-  assert.equal(cue.isConnected, true);
-  await hooks.delay(1100);
-  assert.equal(cue.isConnected, false);
-  assert.equal(input.value, "My waiting draft");
-});
-
-test("a late status message cannot recreate a cancelled or finished waiting cue", () => {
-  for (const type of ["CANCEL_TRANSFER", "FINISH_TRANSFER_PROGRESS"]) {
-    const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
-    const hooks = loadPlatformContent([input]);
-    const listener = hooks.runtimeMessageListeners[0];
-    listener({ type, transferId: "late-status" }, {}, () => {});
-    for (const statusType of ["CHECK_TRANSFER_PROGRESS_READY", "SHOW_TRANSFER_PROGRESS"]) {
-      let response;
-      listener({ type: statusType, phase: "polishing", destination: "chatgpt", transferId: "late-status",
-        deadlineAt: Date.now() + 10000 }, {}, result => { response = result; });
-      assert.equal(response.code, "early_reveal_stopped");
-    }
-    assert.equal(hooks.document.getElementById("context-generator-destination-status"), null);
-    assert.equal(input.value, "");
+  const h = loadPlatformContent([input], "chatgpt.com");
+  for (const type of ["CHECK_TRANSFER_PROGRESS_READY", "SHOW_TRANSFER_PROGRESS", "FINISH_TRANSFER_PROGRESS"]) {
+    let reply;
+    h.runtimeMessageListeners[0]({ type, phase: "polishing", destination: "chatgpt",
+      transferId: "stale-preview", deadlineAt: Date.now() + 10000 }, {}, value => { reply = value; });
+    assert.equal(reply.ok, false);
+    assert.equal(input.value, "My waiting draft");
+    assert.equal(h.document.getElementById("context-generator-destination-status"), null);
   }
+  h.teardownContextGeneratorInstance();
 });
 
 clockTest("ChatGPT cannot release a paste for reload once a write has begun", async () => {
@@ -6692,8 +6521,8 @@ clockTest("changing source chat during an online summary frees the new chat with
     "      runContextFlow, scrapeConversationText,"));
   const transcript = "Synthetic source conversation. ".repeat(450);
   for (const lateReply of [{ ok: true, summary: "Old A" }, { ok: false, code: "summary_failed" }]) {
-    const pendingA = Promise.withResolvers(), pendingB = Promise.withResolvers(), revealA = Promise.withResolvers();
-    const requests = [], pastes = [], cancellations = [], reveals = [], ends = [], focus = [];
+    const pendingA = Promise.withResolvers(), pendingB = Promise.withResolvers();
+    const requests = [], pastes = [], cancellations = [], focus = [];
     const h = loadPlatformContent([], "claude.ai", { initialScript, pathname: "/chat/A", visibilityState: "hidden",
       runtimeSendMessage: async message => {
         if (message.type === "SUMMARIZE_WITH_BACKEND") {
@@ -6701,9 +6530,7 @@ clockTest("changing source chat during an online summary frees the new chat with
           return requests.length === 1 ? pendingA.promise : pendingB.promise;
         }
         if (message.type === "CANCEL_TRANSFER") cancellations.push(message);
-        if (message.type === "REVEAL_DESTINATION_PROGRESS") { reveals.push(message); return revealA.promise; }
-        if (message.type === "END_DESTINATION_PROGRESS") ends.push(message);
-        if (message.type === "ACTIVATE_DESTINATION_TAB") focus.push(message);
+        if (["ACTIVATE_DESTINATION_TAB", "REVEAL_DESTINATION_PROGRESS"].includes(message.type)) focus.push(message);
         if (message.type === "TRANSFER_TO_DESTINATION") {
           pastes.push([message.transferId, message.text]); return { ok: true, userSent: true, timing: { tabId: 42 } };
         }
@@ -6726,7 +6553,7 @@ clockTest("changing source chat during an online summary frees the new chat with
     h.navigate("/chat/A"); assert.equal(h.beginTransferAttempt("grok", "destination tile"), null);
     h.runtimeMessageListeners[0]({ type: "SUMMARY_NEAR_END", transferId: a.id }, { id: "cap-context-test" }, () => {});
     await new Promise(setImmediate);
-    assert.deepEqual(reveals.map(m => [m.transferId, m.tabId]), [[a.id, 41]]);
+    assert.deepEqual(focus, [], "preview headings cannot change focus");
     h.navigate("/chat/B");
     assert.deepEqual(requests, [a.id], "a route change does not start new remote work");
     const b = h.beginTransferAttempt("grok", "destination tile");
@@ -6734,9 +6561,7 @@ clockTest("changing source chat during an online summary frees the new chat with
     assert.deepEqual(cancellations.map(m => [m.transferId, m.preserveDestination]), [[a.id, true]], "never close another tab");
     const flowB = start(b, "B", 42);
     await new Promise(setImmediate);
-    revealA.resolve({ ok: true, revealed: true }); pendingA.resolve(lateReply); await flowA;
-    assert.deepEqual(ends.map(m => [m.transferId, m.tabId, m.failed]), [[a.id, 41, false]], "silent cleanup belongs only to A");
-    assert.equal(a.earlyDestinationTabId, undefined);
+    pendingA.resolve(lateReply); await flowA;
     assert.deepEqual(focus, [], "a late A response cannot bring its old tab forward");
     assert.equal(h.beginTransferAttempt("grok", "destination tile"), null, "old completion cannot clear B's running lock");
     assert.equal(b.cancelled, undefined);

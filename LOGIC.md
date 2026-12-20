@@ -191,7 +191,7 @@ With both gateways and all three funded routes available, the funded routes get 
 **Which layer retries?**
 
 - Provider HTTP 500, 502, 503, 504 and 529 or equivalent transient error envelopes can qualify for the 450 ms retry. Authentication, billing and rate limits advance instead. OpenRouter 401/402 skips remaining candidates on that account.
-- Through 2M, the worker separately retries an interrupted ordinary response body once under the original overall deadline. It discards partial output and near-end hints. An initial fetch error, HTTP rejection or invalid result does not qualify. The 2–3M ordinary route does not replay a lost body or advance to another provider after answer text is exposed.
+- Through 2M, the worker separately retries an interrupted ordinary response body once under the original overall deadline. Partial output never starts a paste or changes tab focus. An initial fetch error, HTTP rejection or invalid result does not qualify. The 2–3M ordinary route does not replay a lost body or advance to another provider after answer text is exposed.
 - The cache and in-flight sharing key includes the complete serialized model input. Native turn boundaries can distinguish identical flattened text. Keep at most eight cached results. One caller can cancel without aborting other waiters. The last waiter aborts unused work. A cache hit carries timing, never another attempt's signed proof.
 
 **Configuration traps.** `OPENROUTER_MAIN_API_KEY` can override `OPENROUTER_API_KEY` for ordinary calls only. The historical `OPENROUTER_DOTS_ENABLED` flag now controls the default NVIDIA candidate. Only the exact configured NVIDIA model allows OpenRouter data collection. A replacement defaults to deny. Check the [privacy disclosure](PRIVACY.md) before changing routing or collection.
@@ -240,7 +240,7 @@ A coded `script_inject` delivery event records the browser's first bundled-scrip
 
 | Observation | Expected behavior |
 | --- | --- |
-| Prepared tab usable | Recheck platform and new-chat route. Focus Claude, ChatGPT, Gemini and Grok before paste. DeepSeek can paste inactive. Short local transfers require focus. |
+| Prepared tab usable | Keep the prepared tab inactive while the summary is pending. Only the complete carry starts paste. Recheck platform and new-chat route, then focus Claude, ChatGPT, Gemini and Grok before writing. DeepSeek can paste inactive and reveal after acknowledgement. Short local transfers require focus. |
 | A blank destination is navigating to an existing chat before dispatch | Leave the tab alone: no paste, new tab, or destination copy UI. The original source chat offers **Chat changed. Copy summary instead.** A known same-chat landing redirect waits for commit under the original deadline. A stable destination uses the existing tab read with no added wait. |
 | Chromium has discarded or frozen an owned DeepSeek paste tab | When the summary is ready, wake that same tab before writing. Recheck the exact landing and source; if the tab stays asleep, preserve manual copy. Healthy background tabs do not wait. |
 | Already has a conversation | Refuse to paste even if a submitted turn is only one or two characters, provided a platform message boundary identifies it. Do not count controls, placeholders, suggestions or blank text as history. Offer the existing copy dialog in that tab without opening a replacement, and retain source copy recovery if destination presentation fails. The source capture heuristic is unchanged. |

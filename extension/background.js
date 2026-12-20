@@ -1728,25 +1728,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message?.type === "REVEAL_DESTINATION_PROGRESS") {
-    revealDestinationProgress(message.tabId, message.destination, message.deadlineAt, message.transferId, sender?.tab)
-      .then(revealed => sendResponse({ ok: true, revealed }))
-      .catch(error => sendResponse({ ok: false, error: error.message, code: error.code || "destination_open_failed" }));
-    return true;
-  }
-  if (message?.type === "END_DESTINATION_PROGRESS") {
-    const operation = transferOperations.get(message.transferId);
-    if (operation && operation.sourceTabId === sender?.tab?.id && operation.tabIds.has(message.tabId)
-        && message.tabId !== operation.sourceTabId) {
-      // Stop only presentation work. The real transfer may already have its
-      // summary and must retain its normal cancellation/deadline token.
-      operation.earlyRevealStopped = true;
-      operation.earlyRevealController?.abort(Object.assign(new Error("Early reveal stopped."), { code: "early_reveal_stopped" }));
-      chrome.tabs.sendMessage(message.tabId, { type: "FINISH_TRANSFER_PROGRESS", transferId: message.transferId,
-        failed: message.failed === true })
-        .catch(() => {});
-    }
-    sendResponse({ ok: true });
+  // Already-open pages can still send this request after an extension update.
+  // Only a real paste may activate its destination; preview timing has no authority.
+  if (message?.type === "REVEAL_DESTINATION_PROGRESS" || message?.type === "END_DESTINATION_PROGRESS") {
+    sendResponse({ ok: true, revealed: false });
     return false;
   }
 
@@ -1778,7 +1763,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return false;
 });
 
-async function readSummaryResponse(response, checkDeadline, onNearEnd = () => {}, debug = {}) {
+async function readSummaryResponse(response, checkDeadline, debug = {}) {
   // Older deployments return ordinary JSON. The new stream still has exactly
   // one authoritative final result; previews never become pasted context.
   debug.phase = "response_body";
@@ -1795,7 +1780,6 @@ async function readSummaryResponse(response, checkDeadline, onNearEnd = () => {}
   const reader = response.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let buffer = "", result, eof = false;
-  let tail = "", hasKeyContext = false, nearEnd = false;
   const consume = () => {
     let newline;
     while ((newline = buffer.indexOf("\n")) !== -1) {
@@ -1807,20 +1791,10 @@ async function readSummaryResponse(response, checkDeadline, onNearEnd = () => {}
       debug.events++;
       debug.phase = "stream_event_validation";
       if (result || !["reset", "delta", "result"].includes(event.type)) throw new Error("Invalid summary stream");
-      if (event.type === "reset") {
-        tail = ""; hasKeyContext = false; nearEnd = false;
-        onNearEnd(false);
-      }
       if (event.type === "delta" && typeof event.text === "string") {
         // A capacity refusal cannot start a second route after actual output,
         // even if a later reset discarded its preview.
         if (event.text.trim()) debug.summaryOutputStarted = true;
-        // Keep only a bounded suffix for split headings. This is a presentation
-        // hint, never summary acceptance, and retries discard the old attempt.
-        const text = tail + event.text;
-        hasKeyContext ||= /(?:^|\n)📦 KEY CONTEXT\s*(?:\n|$)/u.test(text);
-        nearEnd ||= hasKeyContext && /(?:^|\n)🔁 NEXT STEP\s*(?:\n|$)/u.test(text);
-        tail = text.slice(-256);
       }
       if (event.type === "result") {
         if (!event.data || typeof event.data !== "object") throw new Error("Invalid summary stream result");
@@ -1846,8 +1820,6 @@ async function readSummaryResponse(response, checkDeadline, onNearEnd = () => {}
       debug.phase = "stream_utf8_decode";
       buffer += eof ? decoder.decode() : decoder.decode(chunk.value, { stream: true });
       consume();
-      // A buffered final result needs immediate delivery, not another switch.
-      if (!result && nearEnd) { debug.phase = "near_end_callback"; onNearEnd(true); }
     }
     debug.phase = "stream_completion_validation";
     if (buffer.trim() || !result) throw new Error("Summary stream ended before completion");
@@ -1885,7 +1857,6 @@ function makeSummaryResponseFailure(debug, error, attempt, requestSignal, reques
     : phase === "stream_event_validation" ? "stream_event_invalid"
     : phase === "stream_completion_validation" ? "stream_completion_invalid"
     : phase === "summary_validation" ? "summary_invalid"
-    : phase === "near_end_callback" ? "callback_failed"
     : phase === "stream_read" || (phase === "response_body" && error?.summaryResponseInterrupted) ? "body_read_failed" : "unexpected_exception";
   const record = { attempt, phase, reason,
     error_type: contract.summaryResponseFailureSchema.error_type.values.includes(error?.name) ? error.name : "other",
@@ -1961,13 +1932,9 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
 
   let entry = summaryInflight.get(cacheKey);
   if (!entry) {
-    entry = { controller: new AbortController(), waiters: 0, settled: false, nearEnd: false, progressListeners: new Set() };
+    entry = { controller: new AbortController(), waiters: 0, settled: false };
     const ownedEntry = entry;
-    entry.promise = fetchSummaryFromBackend(conversationText, transferId, deadlineAt, entry.controller.signal, nearEnd => {
-      if (ownedEntry.nearEnd === nearEnd) return;
-      ownedEntry.nearEnd = nearEnd;
-      if (nearEnd) for (const listener of ownedEntry.progressListeners) listener();
-    }, payload)
+    entry.promise = fetchSummaryFromBackend(conversationText, transferId, deadlineAt, entry.controller.signal, payload)
       .then(result => {
         ownedEntry.controller.signal.throwIfAborted();
         cacheSummaryResult(cacheKey, result);
@@ -1979,17 +1946,6 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
     summaryInflight.set(cacheKey, entry);
   }
   entry.waiters += 1;
-  const reportNearEnd = () => {
-    if (!transferId || !Number.isInteger(operation?.sourceTabId) || operation.controller.signal.aborted || entry.settled
-        || (deadlineAt && Date.now() >= deadlineAt)) return;
-    // Fan out only a text-free hint to each live source sharing this request.
-    // Optional UI messaging cannot hold up the stream or the final carry.
-    try {
-      chrome.tabs.sendMessage(operation.sourceTabId, { type: "SUMMARY_NEAR_END", transferId }).catch(() => {});
-    } catch {}
-  };
-  entry.progressListeners.add(reportNearEnd);
-  if (entry.nearEnd) reportNearEnd();
   let timeout;
   try {
     // A closed/expired waiter leaves independently; shared work stops only
@@ -2016,7 +1972,6 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
     throw error;
   } finally {
     clearTimeout(timeout);
-    entry.progressListeners.delete(reportNearEnd);
     entry.waiters -= 1;
     if (!entry.waiters && !entry.settled) {
       entry.controller.abort(createTransferCancelledError());
@@ -2147,7 +2102,7 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
             recordKnownTransferTelemetryStage(transferId, "summary_response_started");
             if (!response.ok) throw await createSummaryBackendError(response);
             const parsedAt = nowMs();
-            const data = await readSummaryResponse(response, check, () => {}, debug);
+            const data = await readSummaryResponse(response, check, debug);
             parseMs += nowMs() - parsedAt;
             check();
             debug.phase = "summary_validation";
@@ -2268,7 +2223,7 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
   } finally { stopKeepAlive(); }
 }
 
-async function fetchSummaryFromBackend(conversationText, transferId = null, deadlineAt = null, requestSignal = null, onNearEnd = () => {}, payload = { conversation: conversationText }) {
+async function fetchSummaryFromBackend(conversationText, transferId = null, deadlineAt = null, requestSignal = null, payload = { conversation: conversationText }) {
   const startedAt = nowMs();
   const retryDeadlineAt = Math.min(Date.now() + SUMMARY_BACKEND_TIMEOUT_MS, deadlineAt || Infinity);
   const responseFailures = [];
@@ -2279,20 +2234,19 @@ async function fetchSummaryFromBackend(conversationText, transferId = null, dead
     requestSignal?.throwIfAborted();
     checkTransferDeadline(deadlineAt);
     try {
-      const result = await fetchSummaryFromBackendOnce(conversationText, transferId, deadlineAt, requestSignal, onNearEnd, payload, retryDeadlineAt, attempt, responseFailures);
+      const result = await fetchSummaryFromBackendOnce(conversationText, transferId, deadlineAt, requestSignal, payload, retryDeadlineAt, attempt, responseFailures);
       result.timing.attempt = attempt;
       result.timing.summaryMs = Math.round(nowMs() - startedAt);
       return result;
     } catch (error) {
       if (attempt === maxAttempts || !error.summaryResponseInterrupted) throw error;
       // Restart the whole response once, with the same identity and total time
-      // budget. Partial text and near-end hints never survive the failed read.
-      onNearEnd(false);
+      // budget. Partial output never becomes the completed summary.
     }
   }
 }
 
-async function fetchSummaryFromBackendOnce(conversationText, transferId = null, deadlineAt = null, requestSignal = null, onNearEnd = () => {}, payload = { conversation: conversationText }, retryDeadlineAt = Infinity, attempt = 1, responseFailures = []) {
+async function fetchSummaryFromBackendOnce(conversationText, transferId = null, deadlineAt = null, requestSignal = null, payload = { conversation: conversationText }, retryDeadlineAt = Infinity, attempt = 1, responseFailures = []) {
   checkTransferDeadline(deadlineAt);
   const summaryStartedAt = nowMs();
   const diagnostics = { version: 1, diagnostics_revision: 3, last_operation: "summary_request" };
@@ -2372,7 +2326,7 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
     }
 
     const parseStartedAt = nowMs();
-    const data = await readSummaryResponse(response, checkSummaryDeadline, onNearEnd, responseDebug);
+    const data = await readSummaryResponse(response, checkSummaryDeadline, responseDebug);
     responseDebug.phase = "summary_validation";
     const parseMs = Math.round(nowMs() - parseStartedAt);
     if (data?.ok === false || (data?.code && !data?.summary?.trim())) {
@@ -2792,7 +2746,7 @@ async function transferToDestinationObserved(
   // need no further source-tab API round trip before returning that success.
   checkTransferOperation(operation);
   if (operation) operation.verifiedPaste = { tabId: destinationTabId, destination: destinationId };
-  if (!deferFinalActivation && !destination.focusBeforePaste && !trace.localDirect && operation?.earlyRevealedTabId !== destinationTabId) {
+  if (!deferFinalActivation && !destination.focusBeforePaste && !trace.localDirect && operation?.pasteRevealedTabId !== destinationTabId) {
     markBackgroundTrace(trace, "final tab activate start", { tabId: destinationTabId });
     await activateDestinationTab(destinationTabId, deadlineAt, operation);
     markBackgroundTrace(trace, "final tab activate done", { tabId: destinationTabId });
@@ -2917,9 +2871,9 @@ async function pasteIntoDestinationWithActivation(
   else await checkTransferSource(trace?.operation);
   checkTransferDeadline(trace?.deadlineAt);
   // Focus is a paste prerequisite on these destinations, independent of whether
-  // final activation is deferred. Near-end reveal already provides that focus;
-  // ordinary callers sequence the source completion cue first.
-  if ((destination.focusBeforePaste || trace?.localDirect) && trace?.operation?.earlyRevealedTabId !== tabId) {
+  // final activation is deferred. The source sends this request only after
+  // it has the complete carry and starts paste presentation.
+  if ((destination.focusBeforePaste || trace?.localDirect) && trace?.operation?.pasteRevealedTabId !== tabId) {
     markBackgroundTrace(trace, "tab activate before paste start", { tabId });
     const activatedTab = await activateDestinationTab(tabId, trace?.deadlineAt, trace?.operation, trace?.operation,
       destinationId === "claude" ? trace?.diagnostics : null);
@@ -2934,10 +2888,6 @@ async function pasteIntoDestinationWithActivation(
     }
   }
 
-  if (destination.focusBeforePaste && trace?.operation?.earlyRevealedTabId === tabId) {
-    const remainingSettle = Math.max(0, (destination.activationSettleMs || 0) - (Date.now() - trace.operation.earlyRevealedAt));
-    if (remainingSettle) await delay(remainingSettle);
-  }
   await checkTransferSource(trace?.operation);
   checkTransferDeadline(trace?.deadlineAt);
   markBackgroundTrace(trace, "paste message start", { tabId, destination: destinationId });
@@ -3107,15 +3057,13 @@ async function activateDestinationTab(tabId, deadlineAt = null, operation = null
     if (tab?.url) globalThis.CapTransferDiagnostics?.update(diagnostics, {
       claude_page: globalThis.CapTransferDiagnostics.claudePage(tab.url)
     });
-    // Once native activation is submitted, finish its window-focus pair even
-    // if optional polishing stops. Real transfer cancellation still revokes it.
+    // Revalidate the original transfer before finishing the native window focus.
     await checkTransferSource(completionOperation);
     checkTransferDeadline(deadlineAt);
     if (tab?.windowId) {
       await chrome.windows.update(tab.windowId, { focused: true });
     }
     checkTransferOperation(completionOperation);
-    operation?.onTabActivated?.(tabId);
     recordDestinationObservation(completionOperation, "destination_activate", { activation_ms: Math.round(nowMs() - activatedAt) },
       { tabId, site: "destination_activated" });
     return tab;
@@ -3130,76 +3078,6 @@ async function activateDestinationTab(tabId, deadlineAt = null, operation = null
     recordDestinationObservation(completionOperation, "failure", { activation_ms: Math.round(nowMs() - activatedAt) },
       { tabId, error: activationError, site: "destination_activate" });
     throw activationError;
-  }
-}
-
-async function revealDestinationProgress(tabId, destinationId, deadlineAt, transferId, sourceTab) {
-  const operation = getTransferOperation(transferId, sourceTab, deadlineAt);
-  // This text-free status can reveal only the tab prepared for this attempt.
-  if (!operation || !operation.tabIds.has(tabId) || tabId === operation.sourceTabId
-      || !DESTINATIONS[destinationId] || !Number.isFinite(deadlineAt)) {
-    throw Object.assign(new Error("The prepared destination was not available."), { diagnosticCode: "destination_tab_unavailable" });
-  }
-  if (operation.earlyRevealStopped) return false;
-  await checkTransferSource(operation);
-  if (!await isPreparedDestinationTabUsable(tabId, destinationId, operation)) {
-    throw Object.assign(new Error("The destination is no longer a new chat."), { diagnosticCode: "destination_not_new_chat" });
-  }
-  const controller = new AbortController();
-  operation.earlyRevealController = controller;
-  const onTransferAbort = () => controller.abort(operation.controller.signal.reason);
-  operation.controller.signal.addEventListener("abort", onTransferAbort, { once: true });
-  if (operation.controller.signal.aborted) onTransferAbort();
-  if (operation.earlyRevealStopped) controller.abort(Object.assign(new Error("Early reveal stopped."), { code: "early_reveal_stopped" }));
-  const revealOperation = { ...operation, controller, onTabActivated: () => {
-    // Record completed native activation even if optional status work stopped
-    // while it was in flight; delivery must not refocus or paste hidden.
-    operation.earlyRevealedTabId = tabId;
-    operation.earlyRevealedAt = Date.now();
-  } };
-  try {
-    const statusMessage = {
-      type: "SHOW_TRANSFER_PROGRESS", phase: "polishing", destination: destinationId,
-      transferId, deadlineAt
-    };
-    const statusDeadlineAt = Math.min(deadlineAt, Date.now() + 6000);
-    const waitForProgressReady = async (type) => {
-      while (Date.now() < statusDeadlineAt) {
-        await checkTransferSource(revealOperation);
-        if (!await isPreparedDestinationTabUsable(tabId, destinationId, revealOperation)) {
-          throw Object.assign(new Error("The destination is no longer a new chat."), { diagnosticCode: "destination_not_new_chat" });
-        }
-        const tab = await chrome.tabs.get(tabId);
-        // A content-script ping alone does not prove the final document loaded.
-        if (tab.status === "complete" && !tab.pendingUrl) {
-          const response = await sendMessageWhenReady(tabId, { ...statusMessage, type },
-            Math.max(1, statusDeadlineAt - Date.now()), DESTINATIONS[destinationId].name,
-            { ...createBackgroundTrace(), operation: revealOperation });
-          if (response?.ok === true) return;
-          if (response?.code !== "destination_loading") throw Object.assign(new Error("The destination was not ready."), { diagnosticCode: "destination_tab_unavailable" });
-        }
-        await waitForTransferWork(delay(Math.min(MESSAGE_RETRY_INTERVAL_MS,
-          Math.max(0, statusDeadlineAt - Date.now()))), revealOperation);
-      }
-      throw Object.assign(new Error("The destination did not finish loading in time."), { diagnosticCode: "message_timeout" });
-    };
-    await waitForProgressReady("CHECK_TRANSFER_PROGRESS_READY");
-    if (operation.earlyRevealedTabId !== tabId) {
-      if (!await isPreparedDestinationTabUsable(tabId, destinationId, revealOperation)) {
-        throw Object.assign(new Error("The destination is no longer a new chat."), { diagnosticCode: "destination_not_new_chat" });
-      }
-      await activateDestinationTab(tabId, deadlineAt, revealOperation, operation);
-    }
-    // Show one cue in the loaded visible document; retries reuse that cue.
-    await waitForProgressReady("SHOW_TRANSFER_PROGRESS");
-    return true;
-  } catch (error) {
-    chrome.tabs.sendMessage(tabId, { type: "FINISH_TRANSFER_PROGRESS", transferId, failed: false }).catch(() => {});
-    if (error?.code === "early_reveal_stopped") return operation.earlyRevealedTabId === tabId;
-    throw error;
-  } finally {
-    operation.controller.signal.removeEventListener("abort", onTransferAbort);
-    if (operation.earlyRevealController === controller) delete operation.earlyRevealController;
   }
 }
 
@@ -3221,7 +3099,7 @@ async function activateVerifiedDestinationTab(tabId, destinationId, deadlineAt =
     if (operation?.verifiedPaste?.tabId === tabId && operation.verifiedPaste.destination === destinationId) return;
     throw Object.assign(new Error("Destination tab changed before activation."), { diagnosticCode: "destination_not_new_chat" });
   }
-  if (operation?.earlyRevealedTabId !== tabId) await activateDestinationTab(tabId, deadlineAt, operation);
+  if (operation?.pasteRevealedTabId !== tabId) await activateDestinationTab(tabId, deadlineAt, operation);
 }
 
 function deepSeekReloadLandingUrl(tab, expectedUrl = tab?.url) {
@@ -3345,7 +3223,7 @@ async function pasteIntoDestinationTab(
     try {
       await activateDestinationTab(tabId, deadline, operation);
       // This wake already showed the destination. Do not take focus a second time after paste.
-      operation.earlyRevealedTabId = tabId;
+      operation.pasteRevealedTabId = tabId;
       const wakeDeadline = Math.min(deadline, Date.now() + DESTINATION_WARMUP_TIMEOUT_MS);
       for (;;) {
         await checkTransferSource(operation);

@@ -50,7 +50,7 @@ function getBrowserChecks(extended = false, pasteRecovery = false) {
   }
   if (!extended) return regular;
   return regular.concat([
-    check("early-handoff", "Streaming summary reveals the destination early", 120, { CAP_CONTEXT_EARLY_HANDOFF_SMOKE: "stream" }),
+    check("early-handoff", "Source stays active until the summary is ready", 120, { CAP_CONTEXT_EARLY_HANDOFF_SMOKE: "stream" }),
     check("chatgpt-paste-budget", "ChatGPT oversized paste recovery and re-upload request", 180, { CAP_CONTEXT_JSON_SMOKE: "chatgpt", CAP_CONTEXT_CHATGPT_FAILURE_SMOKE: "paste-oversize" }),
     check("chatgpt-declared-paste-budget", "ChatGPT declared paste exceeds the file budget", 180, { CAP_CONTEXT_JSON_SMOKE: "chatgpt", CAP_CONTEXT_CHATGPT_FAILURE_SMOKE: "paste-declared-oversize" }),
     check("chatgpt-history-budget", "ChatGPT oversized history cancellation", 180, { CAP_CONTEXT_JSON_SMOKE: "chatgpt", CAP_CONTEXT_CHATGPT_FAILURE_SMOKE: "history-oversize" }),
