@@ -172,7 +172,7 @@ An ordinary request can fail before reaching a provider. Check payload bytes, ca
 
 Use [provider fallbacks](docs/provider-fallbacks.md) for individual switches and time slices. Never infer the serving model from the first configured route. Check the actual result and verified receipt. Keep provider credentials server-side.
 
-An explicitly enabled preview can start one Gemini 4 Hydrogen request after Gemini 3.6 Flash has been pending for 15 s. Hydrogen takes the second Gemini slot; quick failures still advance to Flash-Lite. Only a complete accepted result is released, both requests reserve funds, and production keeps the existing sequential chain. See the [pilot and rollout guard](docs/provider-fallbacks.md#preview-only-gemini-latency-pilot).
+An explicitly enabled preview starts Gemini 3.6 Flash and Gemini 4 Hydrogen together once the Gemini stage is reached. The first complete accepted answer wins and cancels the other request; each needs its own funded reservation. Flash-Lite starts only after both fail and funded time and quota allow it. Production keeps the existing sequential chain. See the [pilot and rollout guard](docs/provider-fallbacks.md#preview-only-gemini-latency-pilot).
 
 ### Ordinary request budgets and retries
 

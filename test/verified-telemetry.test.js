@@ -283,7 +283,7 @@ test("server receipts cover remote success and emergency carry, and missing keys
     assert.equal(edge.calls[1].args.p_model, expectedModel, "persist final fallback model, not the failed primary");
   }
   // Fail the default configured chain so every default runtime route appears
-  // in diagnostics. The delayed preview route and its receipt have their own
+  // in diagnostics. The parallel preview route and its receipt have their own
   // timed handler test; they must not appear during an immediate default failure.
   process.env.GEMINI_API_KEY = "test-gemini-key";
   process.env.TOKENHARBOR_API_KEY = "test-tokenharbor-key";
@@ -294,7 +294,7 @@ test("server receipts cover remote success and emergency carry, and missing keys
   await withFundedBudget(() => summarize(req, allRoutes));
   assert.equal(allRoutes.code, 200);
   const { LEGACY_RECEIPT_MODELS } = await proofHelpers();
-  const previewModel = require("../config/summary-models.json").summary.geminiHedge;
+  const previewModel = require("../config/summary-models.json").summary.geminiPreviewAlternate;
   assert.deepEqual(new Set([...allRoutes.body.timing.modelsTried, "local-direct"]),
     new Set(LEGACY_RECEIPT_MODELS.filter(model => ![previewModel, "inclusionai/ling-3.1-flash",
       "claude-haiku-5.5:free", "dots-studio/dots-3-note-preview:free"].includes(model))));

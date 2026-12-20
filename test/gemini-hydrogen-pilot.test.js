@@ -32,12 +32,13 @@ async function advanceGeminiClock(t, milliseconds) {
 }
 
 function fixture(t, {
-  environment = "preview", flag = "true", streaming = true, finish = {},
+  environment = "preview", flag = "true", legacyFlag, streaming = true, finish = {},
   denyReservation = 0, callRoutes = {}, free = false, mistral = false,
   telemetry = false, reserveDelay = {}, transcript = { conversation: CONVERSATION }
 } = {}) {
   const env = {
-    VERCEL_ENV: environment, GEMINI_HYDROGEN_HEDGE_ENABLED: flag ?? undefined, GEMINI_API_KEY: KEY,
+    VERCEL_ENV: environment, GEMINI_PARALLEL_PREVIEW_ENABLED: flag ?? undefined,
+    GEMINI_HYDROGEN_HEDGE_ENABLED: legacyFlag, GEMINI_API_KEY: KEY,
     OPENROUTER_ENABLED: free ? "true" : "false",
     OPENROUTER_DOTS_ENABLED: "true", OPENROUTER_QWEN_ENABLED: "false", OPENROUTER_GEMMA_ENABLED: "false",
     OPENROUTER_MAIN_API_KEY: free ? "fixture-only-openrouter" : undefined, OPENROUTER_API_KEY: undefined,
@@ -67,7 +68,7 @@ function fixture(t, {
       reservations.push({ time: Date.now() - startedAt, units: body[5] });
       const number = reservations.length;
       if (reserveDelay[number]) await new Promise(resolve => setTimeout(resolve, reserveDelay[number]));
-      return Response.json({ result: number === denyReservation ? 0 : 1 });
+      return Response.json({ result: [denyReservation].flat().includes(number) ? 0 : 1 });
     }
     if (url === TELEMETRY_URL) {
       logs.push(body);
@@ -121,11 +122,6 @@ function fixture(t, {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         done();
-        if (spec.status && spec.slowErrorBody) return resolve({ ok: false, status: spec.status,
-          async json() {
-            await new Promise(resolve => setTimeout(resolve, spec.slowErrorBody));
-            return { error: { code: spec.status, message: "private fake error" } };
-          } });
         if (spec.status) return resolve(Response.json({ error: { code: spec.status, message: "private fake error" } }, { status: spec.status }));
         if (spec.invalidJson) return resolve(new Response("{"));
         if (model.startsWith("gemini-")) return resolve(Response.json({ candidates: [{
@@ -178,177 +174,182 @@ function fixture(t, {
   };
 }
 
-for (const [name, environment, flag] of [
+for (const [name, environment, flag, legacyFlag] of [
   ["normal rollout", "production", "false"],
   ["preview switch missing", "preview", null],
+  ["retired delayed-pilot flag", "preview", null, "true"],
   ["production even if flag is true", "production", "true"]
 ]) {
   clockTest(name + " keeps the existing two Gemini calls sequential", { tickMs: 100 }, async t => {
-    const f = fixture(t, { environment, flag, streaming: false, callRoutes: {
+    const f = fixture(t, { environment, flag, legacyFlag, streaming: false, callRoutes: {
       [FLASH]: { ms: 22000, status: 429 }, [LITE]: { ms: 800, text: FLASH_ANSWER }
     } });
     await f.request;
     f.result([FLASH, LITE], LITE, FLASH_ANSWER);
     assert.equal(f.highWater, 1);
     assert.equal(f.reservations.length, 2);
-    assert.ok(f.calls[1].time >= 22000);
+    assert.deepEqual(f.calls.map(call => call.time), [0, 22000]);
   });
 }
 
-clockTest("a fast valid 3.6 result never reserves or starts Hydrogen", { tickMs: 100 }, async t => {
-  const f = fixture(t, { callRoutes: { [FLASH]: { ms: 2000, text: FLASH_ANSWER } } });
-  await f.request;
-  t.mock.timers.tick(20000);
-  f.result([FLASH], FLASH, FLASH_ANSWER);
-  assert.deepEqual(f.events.map(e => e.type), ["reset", "result"]);
-  assert.equal(f.reservations.length, 1);
-  assert.deepEqual(f.aborted, []);
-});
-
-test("the delayed Hydrogen wins and signs its result, with the same separately reserved envelope", { timeout: 5000 }, async t => {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
-  const f = fixture(t, { telemetry: true, callRoutes: {
-    [FLASH]: { ms: 51000, text: FLASH_ANSWER }, [HYDROGEN]: { ms: 4500, text: HYDROGEN_ANSWER }
-  } });
-  await advanceGeminiClock(t, 20000);
-  await f.request;
-  const data = f.result([FLASH, HYDROGEN], HYDROGEN, HYDROGEN_ANSWER);
-  assert.deepEqual(f.calls.map(c => c.time), [0, 15000]);
-  assert.equal(data.timing.geminiMs, 19500);
-  assert.equal(data.timing.providerMs, 4500);
-  assert.equal(f.highWater, 2);
-  assert.deepEqual(f.aborted, [FLASH]);
-  assert.deepEqual(f.events.map(e => e.type), ["reset", "result"], "no partial text from either Gemini candidate");
-  for (const call of f.calls) {
-    assert.equal(call.options.headers["x-goog-api-key"], KEY);
-    assert.equal(call.body.store, false);
-    assert.equal(JSON.parse(call.body.contents[0].parts[0].text).conversation, CONVERSATION);
-    assert.match(call.url, /:streamGenerateContent\?alt=sse$/);
-  }
-  assert.deepEqual(f.reservations.map(r => r.units), f.calls.map(c =>
-    Buffer.byteLength(c.options.body) + c.body.generationConfig.maxOutputTokens));
-  assert.equal(f.calls[1].body.generationConfig.thinkingConfig.thinkingLevel, "LOW");
-  assert.equal(f.calls[1].body.generationConfig.maxOutputTokens, f.calls[0].body.generationConfig.maxOutputTokens);
-  assert.deepEqual(f.calls[0].body.systemInstruction, f.calls[1].body.systemInstruction);
-  assert.deepEqual(f.calls[0].body.contents, f.calls[1].body.contents);
-  assert.equal(data.summaryModel, HYDROGEN);
-  const { verifySummaryReceipt } = await import("../supabase/functions/_shared/summary-proof.mjs");
-  const receipt = { ...f.transfer, summary_proof: data.summaryProofV3, summary_confirmed_at: data.summaryConfirmedAt };
-  assert.deepEqual(await verifySummaryReceipt(receipt, SIGNING_KEY), { model: HYDROGEN });
-  assert.equal(await verifySummaryReceipt({ ...receipt, model: FLASH }, SIGNING_KEY), null);
-  assert.equal(f.logs.some(log => log.event.model === FLASH && log.event.failure_reason === "provider_timeout"), false,
-    "the intentionally cancelled loser is not a timeout");
-});
+for (const winner of [FLASH, HYDROGEN]) {
+  test(winner + " can win the simultaneous pair and sign only the accepted result", { timeout: 5000 }, async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+    const f = fixture(t, { telemetry: true, callRoutes: {
+      [FLASH]: { ms: winner === FLASH ? 4500 : 51000, text: FLASH_ANSWER },
+      [HYDROGEN]: { ms: winner === HYDROGEN ? 4500 : 51000, text: HYDROGEN_ANSWER }
+    } });
+    await advanceGeminiClock(t, 5000);
+    await f.request;
+    const answer = winner === FLASH ? FLASH_ANSWER : HYDROGEN_ANSWER;
+    const loser = winner === FLASH ? HYDROGEN : FLASH;
+    const data = f.result([FLASH, HYDROGEN], winner, answer);
+    assert.ok(!data.summary.includes(winner === FLASH ? HYDROGEN_ANSWER : FLASH_ANSWER));
+    assert.deepEqual(f.calls.map(c => c.time), [0, 0], "no intentional delay between lanes");
+    assert.equal(data.timing.geminiMs, 4500);
+    assert.equal(data.timing.providerMs, 4500);
+    assert.equal(f.highWater, 2);
+    assert.deepEqual(f.aborted, [loser]);
+    assert.deepEqual(f.events.map(e => e.type), ["reset", "result"], "no mixed or unfinished preview text");
+    for (const call of f.calls) {
+      assert.equal(call.options.headers["x-goog-api-key"], KEY);
+      assert.equal(call.body.store, false);
+      assert.equal(JSON.parse(call.body.contents[0].parts[0].text).conversation, CONVERSATION);
+      assert.match(call.url, /:streamGenerateContent\?alt=sse$/);
+    }
+    assert.deepEqual(f.reservations.map(r => r.units), f.calls.map(c =>
+      Buffer.byteLength(c.options.body) + c.body.generationConfig.maxOutputTokens));
+    assert.equal(f.calls[1].body.generationConfig.thinkingConfig.thinkingLevel, "LOW");
+    assert.equal(f.calls[1].body.generationConfig.maxOutputTokens, f.calls[0].body.generationConfig.maxOutputTokens);
+    assert.deepEqual(f.calls[0].body.systemInstruction, f.calls[1].body.systemInstruction);
+    assert.deepEqual(f.calls[0].body.contents, f.calls[1].body.contents);
+    assert.equal(data.summaryModel, winner);
+    const { verifySummaryReceipt } = await import("../supabase/functions/_shared/summary-proof.mjs");
+    const receipt = { ...f.transfer, summary_proof: data.summaryProofV3, summary_confirmed_at: data.summaryConfirmedAt };
+    assert.deepEqual(await verifySummaryReceipt(receipt, SIGNING_KEY), { model: winner });
+    assert.equal(await verifySummaryReceipt({ ...receipt, model: loser }, SIGNING_KEY), null);
+    assert.equal(f.logs.some(log => log.event.model === loser && log.event.failure_reason === "provider_timeout"), false,
+      "intentional loser cancellation is not a timeout");
+  });
+}
 
 for (const kind of ["429", "temporary", "malformed", "refusal", "token cap"]) {
-  clockTest("a quick " + kind + " uses immediate sequential Flash-Lite", { tickMs: 100 }, async t => {
+  clockTest("a fast " + kind + " cannot beat the other valid Gemini candidate", { tickMs: 100 }, async t => {
     const first = { ms: 1000, ...(kind === "429" ? { status: 429 } : kind === "temporary" ? { status: 503 }
       : kind === "malformed" ? { invalidJson: true }
       : { text: kind === "refusal" ? "I cannot provide that summary." : FLASH_ANSWER }) };
     const f = fixture(t, { streaming: false, finish: { [FLASH]: kind === "token cap" ? "MAX_TOKENS" : "STOP" }, callRoutes: {
-      [FLASH]: first, [LITE]: { ms: 500, text: HYDROGEN_ANSWER }
+      [FLASH]: first, [HYDROGEN]: { ms: 5000, text: HYDROGEN_ANSWER }
     } });
     await f.request;
-    f.result([FLASH, LITE], LITE, HYDROGEN_ANSWER);
-    assert.equal(f.highWater, 1);
-    assert.deepEqual(f.calls.map(c => c.time), [0, 1000]);
+    f.result([FLASH, HYDROGEN], HYDROGEN, HYDROGEN_ANSWER);
+    assert.equal(f.highWater, 2);
+    assert.deepEqual(f.calls.map(c => c.time), [0, 0]);
+    assert.equal(f.reservations.length, 2, "no retry or third model");
   });
 }
 
-clockTest("a known 429 just before the hedge timer does not launch Hydrogen while reading diagnostics", { tickMs: 50 }, async t => {
-  const f = fixture(t, { streaming: false, callRoutes: {
-    [FLASH]: { ms: 14950, status: 429, slowErrorBody: 500 }, [LITE]: { ms: 200, text: FLASH_ANSWER }
-  } });
-  await f.request;
-  f.result([FLASH, LITE], LITE, FLASH_ANSWER);
-  assert.deepEqual(f.calls.map(c => c.time), [0, 15100]);
-  assert.equal(f.reservations.length, 2);
-});
-
-for (const failure of ["token cap", "late 429", "budget denied", "still working"]) {
-  clockTest("a delayed Hydrogen that is " + failure + " does not defeat a valid Flash", { tickMs: 100 }, async t => {
-    const f = fixture(t, {
-      denyReservation: failure === "budget denied" ? 2 : 0,
-      finish: { [HYDROGEN]: failure === "token cap" ? "MAX_TOKENS" : "STOP" },
-      callRoutes: { [FLASH]: { ms: 21000, text: FLASH_ANSWER }, [HYDROGEN]: failure === "late 429"
-        ? { ms: 1000, status: 429 } : { ms: failure === "still working" ? 30000 : 1000, text: HYDROGEN_ANSWER } }
-    });
+for (const [denied, winner] of [[1, HYDROGEN], [2, FLASH]]) {
+  clockTest("one denied reservation still allows a valid peer", { tickMs: 100 }, async t => {
+    const f = fixture(t, { denyReservation: denied, callRoutes: {
+      [FLASH]: { ms: 2100, text: FLASH_ANSWER }, [HYDROGEN]: { ms: 1000, text: HYDROGEN_ANSWER }
+    } });
     await f.request;
-    f.result(failure === "budget denied" ? [FLASH] : [FLASH, HYDROGEN], FLASH, FLASH_ANSWER);
+    f.result([winner], winner, winner === FLASH ? FLASH_ANSWER : HYDROGEN_ANSWER);
     assert.equal(f.reservations.length, 2);
-    assert.deepEqual(f.aborted, failure === "still working" ? [HYDROGEN] : []);
-    assert.deepEqual(f.events.map(e => e.type), ["reset", "result"]);
+    assert.equal(f.highWater, 1);
   });
 }
 
-clockTest("a denied first Gemini reservation dispatches no paid work", { tickMs: 100 }, async t => {
-  const f = fixture(t, { denyReservation: 1, mistral: true });
+clockTest("a refusal of both Gemini reservations dispatches no paid work", { tickMs: 100 }, async t => {
+  const f = fixture(t, { denyReservation: [1, 2], mistral: true });
   await f.request;
   f.result([], "local-direct");
-  assert.equal(f.reservations.length, 1);
-});
-
-clockTest("a winner while the second reservation is pending never starts the second model", { tickMs: 100 }, async t => {
-  const f = fixture(t, { reserveDelay: { 2: 400 }, callRoutes: { [FLASH]: { ms: 15200, text: FLASH_ANSWER } } });
-  await f.request;
-  await new Promise(resolve => setTimeout(resolve, 500)); // let the owned reservation settle
-  f.result([FLASH], FLASH, FLASH_ANSWER);
-  assert.equal(f.highWater, 1);
   assert.equal(f.reservations.length, 2);
 });
 
-test("Hydrogen failures keep safe fixed diagnostics with its own model and route", { timeout: 5000 }, async t => {
+clockTest("one refused reservation and one failed candidate leave exact local carry", { tickMs: 100 }, async t => {
+  const f = fixture(t, { denyReservation: 2, mistral: true, callRoutes: { [FLASH]: { ms: 900, status: 429 } } });
+  await f.request;
+  f.result([FLASH], "local-direct", "> User: Windows passed. Linux is pending. Do not deploy.");
+  assert.equal(f.reservations.length, 2, "quota denial keeps subsequent funded work closed");
+});
+
+clockTest("a winner while its peer reservation is pending never starts that peer", { tickMs: 100 }, async t => {
+  const f = fixture(t, { streaming: false, reserveDelay: { 2: 400 }, callRoutes: {
+    [FLASH]: { ms: 200, text: FLASH_ANSWER }
+  } });
+  await f.request;
+  await new Promise(resolve => setTimeout(resolve, 500)); // allow the reserved work to settle
+  f.result([FLASH], FLASH, FLASH_ANSWER);
+  assert.equal(f.highWater, 1);
+  assert.equal(f.reservations.length, 2, "an atomic reservation that might have committed is not refunded");
+});
+
+test("the rejected Hydrogen and fallback Lite have distinct fixed diagnostic positions", { timeout: 5000 }, async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
-  const f = fixture(t, { telemetry: true, finish: { [HYDROGEN]: "MAX_TOKENS" }, callRoutes: {
-    [FLASH]: { ms: 21000, text: FLASH_ANSWER }, [HYDROGEN]: { ms: 1000, text: HYDROGEN_ANSWER }
+  const f = fixture(t, { telemetry: true, mistral: true, finish: { [HYDROGEN]: "MAX_TOKENS" }, callRoutes: {
+    [FLASH]: { ms: 2100, status: 429 }, [HYDROGEN]: { ms: 1000, text: HYDROGEN_ANSWER },
+    [LITE]: { ms: 500, status: 429 }, [MISTRAL]: { ms: 100, text: FLASH_ANSWER }
   } });
-  await advanceGeminiClock(t, 21500);
+  await advanceGeminiClock(t, 3100);
   await f.request;
-  f.result([FLASH, HYDROGEN], FLASH, FLASH_ANSWER);
-  const records = f.logs.filter(log => log.event.model === HYDROGEN);
-  assert.equal(records.length, 1);
-  assert.equal(records[0].kind, "provider_failure");
-  assert.equal(records[0].event.provider, "gemini");
-  assert.equal(records[0].event.route_index, 2);
-  assert.equal(records[0].event.request_attempt, 1);
-  assert.equal(records[0].event.failure_detail, "stream_incomplete");
-  assert.equal(records[0].event.finish_reason, "length");
+  f.result([FLASH, HYDROGEN, LITE, MISTRAL], MISTRAL, FLASH_ANSWER);
+  const failures = f.logs.filter(log => log.event.request_attempt === 1);
+  assert.deepEqual(failures.map(({ event }) => [event.model, event.route_index, event.failure_reason]), [
+    [HYDROGEN, 2, "provider_output_rejected"], [FLASH, 1, "provider_http_error"], [LITE, 3, "provider_http_error"]
+  ]);
+  assert.equal(failures[0].event.failure_detail, "stream_incomplete");
+  assert.equal(failures[0].event.finish_reason, "length");
   assert.doesNotMatch(JSON.stringify(f.logs), /Deployment remains blocked|this private mock thought|fixture-only-google-key/);
+  assert.deepEqual(f.calls.map(c => c.time), [0, 0, 2100, 2600]);
+  assert.equal(f.highWater, 2, "Lite and Mistral are never additional concurrent work");
 });
 
-clockTest("both failed candidates do not start Flash-Lite or race Mistral", { tickMs: 100 }, async t => {
-  const f = fixture(t, { mistral: true, finish: { [FLASH]: "MAX_TOKENS", [HYDROGEN]: "MAX_TOKENS" }, callRoutes: {
-    [FLASH]: { ms: 24000, text: FLASH_ANSWER }, [HYDROGEN]: { ms: 1600, text: HYDROGEN_ANSWER },
-    [MISTRAL]: { ms: 100, text: "Mistral fixture answer" }
+clockTest("silent pair times out together then tries Lite once", { tickMs: 100 }, async t => {
+  const f = fixture(t, { callRoutes: {
+    [FLASH]: { ms: 91000, status: 429 }, [HYDROGEN]: { ms: 91000, status: 429 },
+    [LITE]: { ms: 100, text: FLASH_ANSWER }
   } });
   await f.request;
-  f.result([FLASH, HYDROGEN, MISTRAL], MISTRAL, "Mistral fixture answer");
+  f.result([FLASH, HYDROGEN, LITE], LITE, FLASH_ANSWER);
+  assert.deepEqual(f.calls.map(c => c.time), [0, 0, 30000]);
+  assert.deepEqual(f.aborted, [FLASH, HYDROGEN]);
   assert.equal(f.highWater, 2);
-  assert.deepEqual(f.calls.map(c => c.time), [0, 15000, 24000]);
-  assert.equal(f.reservations.length, 3);
 });
 
-clockTest("both paid attempts keep the ordinary first-answer and completion clocks", { tickMs: 100, maxElapsedMs: 100000 }, async t => {
-  const f = fixture(t, { callRoutes: {
-    [FLASH]: { ms: 91000, status: 429 }, [HYDROGEN]: { ms: 91000, status: 429 }
+clockTest("silent legacy request keeps the ordinary absolute chain deadline", { tickMs: 1000, maxElapsedMs: 271000 }, async t => {
+  const otherwiseStuck = { ms: 150000, status: 429 };
+  const f = fixture(t, { streaming: false, mistral: true, callRoutes: {
+    [FLASH]: otherwiseStuck, [HYDROGEN]: otherwiseStuck, [LITE]: otherwiseStuck, [MISTRAL]: otherwiseStuck
   } });
   const start = Date.now();
   await f.request;
-  f.result([FLASH, HYDROGEN], "local-direct");
-  assert.equal(Date.now() - start, 45000, "Hydrogen cannot extend the original chain's per-attempt bounds");
-  assert.deepEqual(f.aborted, [FLASH, HYDROGEN]);
+  f.result([FLASH, HYDROGEN, LITE, MISTRAL], "local-direct");
+  assert.equal(Date.now() - start, 270000);
+  assert.deepEqual(f.calls.map(c => c.time), [0, 0, 90000, 180000]);
+  assert.deepEqual(f.aborted, [FLASH, HYDROGEN, LITE, MISTRAL]);
 });
 
-clockTest("free success avoids all paid work, even with the preview on", { tickMs: 100 }, async t => {
-  const f = fixture(t, { free: true, callRoutes: {
-    [NVIDIA]: { ms: 2000, text: FLASH_ANSWER }
-  } });
+clockTest("free success avoids all Gemini work even with the preview on", { tickMs: 100 }, async t => {
+  const f = fixture(t, { free: true, callRoutes: { [NVIDIA]: { ms: 2000, text: FLASH_ANSWER } } });
   await f.request;
   f.result([NVIDIA], NVIDIA, FLASH_ANSWER);
   assert.deepEqual(f.reservations, []);
 });
 
-clockTest("eligible inputs above 350,000 characters keep the free-only path", { tickMs: 100 }, async t => {
+clockTest("the two Gemini models start together only after free routes fail", { tickMs: 100 }, async t => {
+  const f = fixture(t, { free: true, callRoutes: {
+    [NVIDIA]: { ms: 100, status: 429 }, [DEEPSEEK]: { ms: 200, status: 429 },
+    [FLASH]: { ms: 500, text: FLASH_ANSWER }, [HYDROGEN]: { ms: 1000, text: HYDROGEN_ANSWER }
+  } });
+  await f.request;
+  f.result([NVIDIA, DEEPSEEK, FLASH, HYDROGEN], FLASH, FLASH_ANSWER);
+  assert.deepEqual(f.calls.map(c => c.time), [0, 100, 300, 300]);
+  assert.equal(f.reservations.length, 2);
+});
+
+clockTest("inputs above 350,000 characters keep the free-only path", { tickMs: 100 }, async t => {
   const f = fixture(t, { free: true, streaming: false, transcript: { conversation: "x".repeat(350001) }, callRoutes: {
     [NVIDIA]: { ms: 1000, status: 429 }, [DEEPSEEK]: { ms: 1000, text: HYDROGEN_ANSWER }
   } });
@@ -366,9 +367,9 @@ clockTest("trailing structured text cannot bypass the preview's input cutoff", {
   assert.equal(f.highWater, 1);
 });
 
-for (const [ms, expectedAborts] of [[5000, [FLASH]], [17000, [FLASH, HYDROGEN]]]) {
+for (const [ms, expectedAborts, reserveDelay] of [[100, [], { 1: 400, 2: 400 }], [5000, [FLASH, HYDROGEN], {}]]) {
   clockTest("disconnect at " + ms + "ms cancels all work and sends no result", { tickMs: 100 }, async t => {
-    const f = fixture(t, { callRoutes: {
+    const f = fixture(t, { reserveDelay, callRoutes: {
       [FLASH]: { ms: 51000, text: FLASH_ANSWER }, [HYDROGEN]: { ms: 20000, text: HYDROGEN_ANSWER }
     } });
     setTimeout(() => f.res.emit("close"), ms);
@@ -376,7 +377,7 @@ for (const [ms, expectedAborts] of [[5000, [FLASH]], [17000, [FLASH, HYDROGEN]]]
     t.mock.timers.tick(32000);
     assert.equal(f.events.some(event => event.type === "result" || event.type === "delta"), false);
     assert.deepEqual(f.aborted, expectedAborts);
-    assert.equal(f.reservations.length, expectedAborts.length);
+    assert.equal(f.reservations.length, 2);
     assert.deepEqual(f.calls.map(c => c.model), expectedAborts);
   });
 }
