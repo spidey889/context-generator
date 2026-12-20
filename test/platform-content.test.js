@@ -5421,6 +5421,98 @@ clockTest("late retention sees an invisible carry and offers copy instead of rew
   assert.equal(copyText.value, carry);
 });
 
+for (const scenario of ["normal", "one clear", "repeated clear", "synchronous recovery clear", "late second clear", "user edits", "chat changes"]) {
+  clockTest(`Claude recovery after an accepted draft clears: ${scenario}`, async () => {
+    const carry = "A complete synthetic summary. Keep all its words.";
+    const sourceTab = { id: 9, url: "https://chatgpt.com/c/source", windowId: 1 };
+    const transcript = "Synthetic source conversation. ".repeat(400);
+    const writes = [], copies = [], replies = [], sends = [];
+    const pages = new Map();
+    let worker, result;
+    function destinationPage(id) {
+      const editor = new FakeElement({ attrs: { contenteditable: "true", class: "ProseMirror", role: "textbox", "aria-label": "Message Claude" } });
+      editor.isContentEditable = true;
+      const send = new FakeElement({ tag: "button", text: "Send" }); sends.push(send);
+      const page = loadPlatformContent([editor, send], "claude.ai", { pathname: "/new", userAgent: "Chrome",
+        clipboardWrite: async value => copies.push(value),
+        runtimeSendMessage: message => {
+          if (message.type === "CHECK_TRANSFER_ACTIVE" && writes.length === 1 && scenario === "chat changes") page.navigate("/chat/another");
+          return worker.request(message, { id: "cap-context-test", frameId: 0, tab: { id, windowId: 1, url: "https://claude.ai/new" } });
+        } });
+      const backup = registerPasteBackupNotice(page);
+      const modal = new FakeElement(), copyText = new FakeElement({ tag: "textarea" });
+      page.registerElementId("context-generator-fallback-modal", modal); page.registerElementId("context-generator-fallback-text", copyText);
+      editor.focus = () => { page.document.activeElement = editor; };
+      page.window.getSelection = () => ({ removeAllRanges() {}, addRange() {}, selectAllChildren() {} });
+      page.document.createRange = () => ({ selectNodeContents() {} });
+      page.document.execCommand = (_command, _ui, text) => {
+        writes.push({ id, text, at: Date.now() }); editor.textContent = editor.innerText = text;
+        if (scenario === "synchronous recovery clear" && writes.length > 1) {
+          editor.textContent = editor.innerText = "";
+          return true;
+        }
+        page.dispatchDocumentEvent("input", { target: editor, isTrusted: true });
+        if (scenario === "repeated clear" || (scenario !== "normal" && writes.length === 1)
+            || (scenario === "late second clear" && writes.length === 2)) {
+          const late = scenario === "late second clear" && writes.length === 2;
+          setTimeout(() => {
+            if (scenario === "user edits") page.dispatchDocumentEvent("beforeinput", { target: editor, isTrusted: true });
+            editor.textContent = editor.innerText = scenario === "user edits" ? "My own question" : "";
+          }, late ? 750 : 80);
+        }
+        return true;
+      };
+      return { page, editor, backup, modal, copyText };
+    }
+    worker = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true, sendMessageImpl: (id, message) => {
+      if (message.type !== "PASTE_CONTEXT") return { ok: true };
+      const target = destinationPage(id); pages.set(id, target);
+      return new Promise(resolve => target.page.runtimeMessageListeners[0](message, { id: "cap-context-test" }, response => {
+        replies.push({ at: Date.now(), ok: response.ok }); resolve(response);
+      }));
+    } });
+    const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,", "      runContextFlow, scrapeConversationText,"));
+    const source = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", visibilityState: "hidden", initialScript,
+      runtimeSendMessage: async message => {
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
+        if (message.type === "TRANSFER_TO_DESTINATION") return result = await worker.request(message, { tab: sourceTab });
+        return { ok: true };
+      } });
+    source.document.querySelector = () => null;
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } }); overlay.classList = { remove() {} };
+    source.registerElementId("context-generator-overlay", overlay);
+    const sourceCopy = new FakeElement({ tag: "textarea" });
+    source.registerElementId("context-generator-fallback-modal", new FakeElement());
+    source.registerElementId("context-generator-fallback-text", sourceCopy);
+    const trace = source.beginTransferAttempt("claude", "destination tile");
+    const prepared = await worker.prepare("claude", sourceTab, trace.deadlineAt, trace.id);
+    assert.equal(prepared.ok, true);
+    source.markCaptureDone(trace, transcript);
+    await source.runContextFlow("claude", Promise.resolve(prepared), transcript, trace);
+    await source.delay(1500); // Include the separate post-activation retention check.
+    const target = pages.get(prepared.tabId);
+    const stopped = ["repeated clear", "synchronous recovery clear", "chat changes"].includes(scenario);
+    assert.equal(result.ok, !stopped);
+    assert.equal(writes.length, ["one clear", "repeated clear", "synchronous recovery clear", "late second clear"].includes(scenario) ? 2 : 1);
+    assert.equal(replies.length, 1); assert.equal(worker.operations.created.length, 1);
+    assert.ok(writes.every(write => write.text === carry && write.id === prepared.tabId));
+    assert.ok(sends.every(button => button.clicks === 0));
+    if (scenario === "normal") assert.ok(replies[0].at - writes[0].at <= 600, "no extra wait on a healthy editor");
+    if (stopped) {
+      assert.equal(result.code, "paste_unconfirmed"); assert.equal(sourceCopy.value, carry);
+      assert.equal(target.editor.innerText, "");
+    } else if (scenario === "late second clear") {
+      assert.equal(target.editor.innerText, ""); assert.equal(target.copyText.value, carry);
+      assert.equal(target.modal.style.display, "flex");
+    } else assert.equal(target.editor.innerText, scenario === "user edits" ? "My own question" : carry);
+    if (["repeated clear", "synchronous recovery clear"].includes(scenario)) {
+      await target.backup["copy-again"].onclick();
+      assert.deepEqual(copies, [carry], "manual Copy still copies the exact original summary");
+    }
+    source.teardownContextGeneratorInstance(); for (const entry of pages.values()) entry.page.teardownContextGeneratorInstance();
+  });
+}
+
 clockTest("accepted draft clipping is private, with identical paste and Copy Summary behavior", async () => {
   const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
     "      runContextFlow, scrapeConversationText,"));
