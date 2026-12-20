@@ -4188,7 +4188,9 @@ async function run() {
         pickerStyleIgnored: sheet.ownerDocument.getElementById("context-generator-destination-sheet-styles")?.classList.contains("darkreader"),
         pickerGone: getComputedStyle(sheet).display === "none" && sheet.getAttribute("aria-hidden") === "true",
         openingShown: destinationTile.textContent.includes("Opening…"),
-        handoffVisible: document.getElementById("context-generator-overlay")?.getAttribute("aria-hidden") === "false"
+        handoffVisible: document.getElementById("context-generator-overlay")?.getAttribute("aria-hidden") === "false",
+        selectedName: destinationTile.querySelector(".context-generator-destination-tile-name")?.textContent,
+        handoffTitle: document.getElementById("context-generator-text-label")?.textContent
       };
       return result;
     })()`);
@@ -4197,7 +4199,10 @@ async function run() {
     assert.equal(clickResult.hoverPreserved, true, `Dark Reader must not recolor the picker's hover palette: ${JSON.stringify(clickResult.backgrounds)}`);
     assert.equal(clickResult.pickerGone, true, "A selected tile must close the picker before yielding.");
     assert.equal(clickResult.openingShown, false, "The picker no longer shows an Opening state.");
-    assert.equal(clickResult.handoffVisible, false, "The picker click does not show a checking modal.");
+    assert.equal(clickResult.handoffVisible, true, "Show the actual handoff before the destination click yields.");
+    assert.ok(clickResult.selectedName, "The tile names the user's chosen destination.");
+    assert.equal(clickResult.handoffTitle, "Transfer to " + clickResult.selectedName,
+      "Acknowledge only the selected destination; do not claim that capture or summarizing has started.");
     const palette = await waitFor(() => sourceSession.evaluate("window.__capSmokeFirstHandoffPalette"), "the first admitted handoff palette");
     assert.deepEqual(palette, { visible: true, palettePreserved: true }, "The visible handoff must keep its existing colors.");
     assert.equal(clickResult.pickerStyleIgnored, true, "Dark Reader must leave the picker stylesheet alone.");
