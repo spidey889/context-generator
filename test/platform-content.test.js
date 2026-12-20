@@ -4323,6 +4323,98 @@ test("large local recovery offers the full transcript before destination waits a
   }
 });
 
+clockTest("DeepSeek presentation recovery explains an unrevealed verified paste without replacing or reopening source copy", async () => {
+  for (const scenario of ["closed", "slow closed", "slow dismissed", "Firefox missing tab", "lookup unavailable", "focus unavailable", "already visible"]) {
+    const sourceTab = { id: 9, windowId: 1, url: "https://chatgpt.com/c/source" };
+    const tab = { id: 41, windowId: 1, url: "https://chat.deepseek.com/", active: false };
+    const carry = "Exact synthetic summary.\n\nKeep this line.";
+    const writes = [], copies = [];
+    let revealing = false;
+    const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab: tab, useRealTimers: true,
+      tabGetImpl: id => {
+        if (!revealing || id !== tab.id) return;
+        if (scenario === "Firefox missing tab") throw new Error(`Invalid tab ID: ${id}`);
+        if (scenario === "lookup unavailable") throw new Error("Temporary tab lookup failure");
+      },
+      windowUpdateImpl: () => {
+        if (revealing && scenario === "focus unavailable") throw new Error("No window with id: 1");
+        return {};
+      },
+      sendMessageImpl: (_id, message) => {
+        if (message.type !== "PASTE_CONTEXT") return { ok: true };
+        writes.push(message.text);
+        return { ok: true, diagnostics: { version: 1, visibility: scenario === "already visible" ? "visible" : "hidden" } };
+      }
+    });
+    const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,", "      runContextFlow, scrapeConversationText,"));
+    let receipt, activated, originalBox, originalOwner, lateFocus = 0;
+    const page = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", visibilityState: "hidden", initialScript,
+      clipboardWrite: async text => copies.push(text),
+      storageSet: async record => { receipt = record["context-generator-last-transfer-stats-v1"] || receipt; },
+      runtimeSendMessage: async message => {
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
+        if (message.type === "TRANSFER_TO_DESTINATION") {
+          if (scenario.startsWith("slow")) {
+            await page.delay(10050);
+            originalBox = byId("modal");
+            assert.ok(originalBox, scenario + " source copy should already be offered");
+            originalOwner = originalBox.contextGeneratorCopyOwner;
+            originalBox.focus = () => { lateFocus++; };
+            assert.match(byId("desc").textContent, /Copy stops a pending paste/);
+            if (scenario === "slow dismissed") originalBox.contextGeneratorClose();
+          }
+          return worker.request(message, { tab: sourceTab });
+        }
+        if (message.type === "ACTIVATE_DESTINATION_TAB") {
+          revealing = true;
+          if (!scenario.startsWith("slow")) {
+            originalBox = byId("modal");
+            originalOwner = originalBox?.contextGeneratorCopyOwner;
+          }
+          if (["closed", "slow closed", "slow dismissed", "already visible"].includes(scenario)) await worker.closeTab(tab.id);
+          return activated = await worker.request(message, { tab: sourceTab });
+        }
+        return { ok: true };
+      } });
+    installRecoveryDialogDom(page);
+    const byId = suffix => page.document.getElementById("context-generator-fallback-" + suffix);
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} };
+    page.registerElementId("context-generator-overlay", overlay);
+    page.document.querySelector = () => null;
+    const trace = page.beginTransferAttempt("deepseek", "destination tile");
+    const transcript = "Only synthetic text. ".repeat(750);
+    page.markCaptureDone(trace, transcript);
+    await page.runContextFlow("deepseek", Promise.resolve({ tabId: tab.id }), transcript, trace);
+    assert.deepEqual(writes, [carry], scenario);
+    assert.equal(worker.operations.created.length, 0, scenario);
+    assert.equal(worker.operations.updated.length, scenario === "focus unavailable" ? 1 : 0, scenario);
+    assert.equal(worker.operations.sent.filter(x => x.message.type === "PASTE_CONTEXT").length, 1, scenario);
+    assert.equal(lateFocus, 0, scenario);
+    if (scenario === "already visible") {
+      assert.equal(activated.ok, true, scenario);
+      assert.notEqual(byId("title")?.textContent, "Destination tab closed", scenario);
+    } else {
+      assert.equal(receipt.status, "failed", scenario);
+      const code = scenario === "lookup unavailable" ? "destination_tab_unavailable"
+        : scenario === "focus unavailable" ? "destination_activation_failed" : "destination_tab_closed";
+      assert.equal(activated.diagnostics.error_code, code, scenario);
+      if (scenario === "slow dismissed") assert.equal(byId("modal"), null, scenario);
+      else {
+        assert.equal(byId("modal"), originalBox, scenario);
+        assert.equal(byId("modal").contextGeneratorCopyOwner, originalOwner, scenario);
+        assert.equal(byId("title").textContent, code === "destination_tab_closed" ? "Destination tab closed" : "Couldn’t show the destination tab", scenario);
+        assert.match(byId("desc").textContent, /summary was pasted/i, scenario);
+        assert.equal(byId("text").value, carry, scenario);
+        byId("copy").click();
+        await new Promise(setImmediate);
+        assert.deepEqual(copies, [carry], scenario);
+      }
+    }
+    page.teardownContextGeneratorInstance();
+  }
+});
+
 clockTest("the source reports a completed transfer only after an explicit successful worker reply", async () => {
   const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
     "      runContextFlow, scrapeConversationText,"));
