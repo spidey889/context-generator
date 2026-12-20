@@ -167,6 +167,7 @@ test("destination picker opens one authorized background tab without waiting on 
       assert.deepEqual(worker.operations.created, [], "opening the picker alone cannot open a tab");
       const picker = hooks.document.getElementById("context-generator-destination-sheet");
       const tile = picker.querySelectorAll(".context-generator-destination-tile")[1];
+      tile.rect = { left: 700, top: 380, width: 160, height: 48 }; // Keyboard activation has no pointer coordinates.
       tile.click(); tile.click();
       assert.equal(picker.getAttribute("aria-hidden"), "true", "selection dismisses the picker before any async work completes");
       assert.equal(picker.style.display, "none");
@@ -174,6 +175,10 @@ test("destination picker opens one authorized background tab without waiting on 
       const handoff = hooks.document.getElementById("context-generator-overlay");
       assert.equal(handoff.style.display, "flex", "the card replaces the picker on the same click, even when settings are cold");
       assert.equal(handoff.style.opacity, "1");
+      assert.equal(handoff.inert, false);
+      assert.equal(handoff.style.pointerEvents, "auto");
+      assert.equal(handoff.style.transformOrigin, "clamp(0%, calc(50% + 140px), 100%) clamp(0%, calc(50% + 66px), 100%)",
+        "the selected tile supplies the origin even when Enter has no pointer coordinates");
       assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Checking chat");
       await drain();
       if (!warm) {
@@ -188,7 +193,10 @@ test("destination picker opens one authorized background tab without waiting on 
       assert.equal(fetches, warm ? 0 : 1);
       assert.equal(handoff.getAttribute("aria-hidden") === "false", !paused,
         `${mode}: ${hooks.document.getElementById("context-generator-error-text")?.textContent ?? "no visible error"}`);
-      if (!paused) {
+      if (paused) {
+        assert.equal(handoff.inert, true, "a dismissed handoff cannot hold keyboard input during its fade");
+        assert.equal(handoff.style.pointerEvents, "none");
+      } else {
         assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Capturing chat");
         assert.equal(handoff.style.opacity, "1", "admission advances immediately, without an animation frame");
         assert.equal(handoff.className.includes("context-generator-handoff-entering"), mode !== "warm reduced motion");

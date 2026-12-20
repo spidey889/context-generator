@@ -1776,17 +1776,27 @@ async function verifyEarlyHandoff({ sourceSession, devToolsPort, origin, state, 
     const tile = [...document.querySelectorAll(".context-generator-destination-tile")]
       .find(node => node.textContent.includes("Claude"));
     if (!tile) throw new Error("Claude destination tile missing");
+    const tileBounds = tile.getBoundingClientRect();
     tile.click();
     const picker = document.getElementById("context-generator-destination-sheet");
     const card = document.getElementById("context-generator-overlay");
+    const css = getComputedStyle(card), [x, y] = css.transformOrigin.split(" ").map(parseFloat);
+    const clamp = (value, max) => Math.max(0, Math.min(max, value));
+    const expectedX = clamp(card.offsetWidth / 2 + tileBounds.left + tileBounds.width / 2 - innerWidth / 2, card.offsetWidth);
+    const expectedY = clamp(card.offsetHeight / 2 + tileBounds.top + tileBounds.height / 2 - innerHeight * .47, card.offsetHeight);
     return {
+      anchored: Math.abs(x - expectedX) <= 2 && Math.abs(y - expectedY) <= 2,
+      readable: Number(css.opacity) * Number(getComputedStyle(document.getElementById("context-generator-status-group")).opacity) >= .85,
+      allowsInput: !card.inert && css.pointerEvents !== "none",
+      expectedMotion: css.animationName === (matchMedia("(prefers-reduced-motion: reduce)").matches ? "none" : "contextGeneratorHandoffCardIn"),
       pickerGone: getComputedStyle(picker).display === "none",
       openingShown: tile.textContent.includes("Opening…"),
       handoffVisible: Boolean(card?.getBoundingClientRect().width && Number(getComputedStyle(card).opacity) > 0),
       headline: document.getElementById("context-generator-text-label")?.textContent
     };
   })()`);
-  assert.deepEqual(transition, { pickerGone: true, openingShown: false, handoffVisible: true, headline: "Checking chat" });
+  assert.deepEqual(transition, { anchored: true, readable: true, allowsInput: true, expectedMotion: true,
+    pickerGone: true, openingShown: false, handoffVisible: true, headline: "Checking chat" });
   await waitFor(() => state.summaryRequests.length === 1, "the single pending handoff summary request");
   if (HANDOFF_SCREENSHOT_PATH) {
     const shot = await sourceSession.call("Page.captureScreenshot", { format: "png" });

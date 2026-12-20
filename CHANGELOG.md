@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-20
 
+- The source handoff card now opens from the chosen destination in one short motion instead of traveling from the whole picker with staggered text. Its look, copy action and transfer timing are unchanged. Reduced motion skips the animation.
+
 - Restrict telemetry versions to three numeric manifest components and the published `40` exception. The relay and Edge previously allowed free-form text in version suffixes and rejected `40`.
 
 - **Keep picker motion and Copy feedback responsive.** On a long open chat, optional history warmup did a full rendered-history scan during the picker animation. With 280 synthetic turns at 2× CPU throttling, it took 38–60 ms; the picker now skips just the optional warmup above 160 rendered candidates and still reads the full history on selection.
