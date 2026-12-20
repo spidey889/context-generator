@@ -66,6 +66,7 @@ const TELEMETRY_REPORTED_MODELS = new Set([
   "local-direct",
   "gemini-3.6-flash",
   "gemini-3.5-flash-lite",
+  "gemini-4-hydrogen",
   "ministral-14b-2512",
   "inclusionai/ling-3.1-flash",
   "dots-studio/dots-3-note-preview:free",

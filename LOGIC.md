@@ -172,6 +172,8 @@ An ordinary request can fail before reaching a provider. Check payload bytes, ca
 
 Use [provider fallbacks](docs/provider-fallbacks.md) for individual switches and time slices. Never infer the serving model from the first configured route. Check the actual result and verified receipt. Keep provider credentials server-side.
 
+An explicitly enabled preview can start one Gemini 4 Hydrogen request after Gemini 3.6 Flash has been pending for 15 s. Hydrogen takes the second Gemini slot; quick failures still advance to Flash-Lite. Only a complete accepted result is released, both requests reserve funds, and production keeps the existing sequential chain. See the [pilot and rollout guard](docs/provider-fallbacks.md#preview-only-gemini-latency-pilot).
+
 ### Ordinary request budgets and retries
 
 Use `createSummaryWithFallback` for route selection and `fetchWithRetry` for an individual HTTP attempt. Each inner deadline is bounded by its parent. The worker caps an ordinary backend request at 320 s, clipped by the transfer deadline. The backend enforces its own shorter chain budget.

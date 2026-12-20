@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-20
 
+- **Preview one delayed Gemini backup without changing production routing.** An enabled preview can start Gemini 4 Hydrogen if Flash 3.6 is still running after 15 seconds; quick failures continue to use Flash-Lite. Each candidate reserves funds, neither leaks partial output, and the first complete accepted result cancels the other request. Cancellation may still be billed. Google routes regular 3.5 Flash to 3.6, so it would not be an independent backup. Offline tests use fake timing and responses, not live Gemini speed or quality measurements.
+
 - **Keep one paste when a destination closes without a reply (#382).** A browser tab could disappear after receiving the draft but before confirming it to Cap Context.
   Previously the missing tab was treated as proof that the receiver never wrote, so a prepared-tab failure could open a replacement and write again.
   Keep the result unconfirmed when the draft may have been written, and show that the destination closed while preserving the exact summary in the original source’s Copy Context dialog.
