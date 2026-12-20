@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-picker-reopen-opacity-v322";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-picker-and-copy-feedback-v323";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -104,6 +104,7 @@
   const DESTINATION_SHEET_WIDTH = 352;
   const DESTINATION_SHEET_CLOSED_TRANSFORM = "scale(0.94)";
   const DESTINATION_SHEET_ENTRY_OPACITY = 0.82;
+  const MAX_PICKER_PREFETCH_CANDIDATES = 160;
   const DESTINATION_SHEET_EXIT_MS = 200;
   const DESTINATION_TRANSFER_PRESS_MS = 150;
   const DESTINATION_HANDOFF_OVERLAP_MS = 40;
@@ -5567,12 +5568,15 @@
     ].join(",");
   }
 
+  function getConversationCandidateSelector() {
+    return [...new Set([...currentPlatform.conversationSelectors, ...GENERIC_CONVERSATION_SELECTORS])].join(",");
+  }
+
   function getConversationTurns({ includeShort = false, destinationHistory = false, renderedSource = false } = {}) {
-    const selectors = [...currentPlatform.conversationSelectors, ...GENERIC_CONVERSATION_SELECTORS];
     const candidates = [];
     const platformInput = findPlatformInput();
 
-    document.querySelectorAll([...new Set(selectors)].join(",")).forEach((element) => {
+    document.querySelectorAll(getConversationCandidateSelector()).forEach((element) => {
       if (!isConversationCandidateElement(element, platformInput)) return;
 
       const role = getConversationRole(element);
@@ -9392,6 +9396,10 @@
     clearPickerJsonCapture();
     const enabled = jsonCaptureEnabled() && !remoteFeatureDisabled("transfers");
     if (!enabled || !hasSavedSourceConversation() || !instanceActive || isRunning) return;
+    // This cheap count only decides whether to start an optional read. Reading
+    // and comparing rendered history now could block animation and selection
+    // on a long chat. An actual selection still reads the full native history.
+    if (document.querySelectorAll(getConversationCandidateSelector()).length > MAX_PICKER_PREFETCH_CANDIDATES) return;
     const entry = {
       url: window.location.href,
       state: getPickerConversationState(),
@@ -11220,10 +11228,11 @@
 
   function showErrorOverlay(error, copiedContext = null) {
     const userNotice = copiedContext?.userNotice === true;
+    const copyConfirmed = copiedContext?.copyConfirmed === true;
     const message = userNotice ? String(error) : getUserFacingTransferErrorMessage(error);
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     // Keep recovery until copying succeeds; allow a short read before its exit.
-    const noticeDurationMs = copiedContext?.copyConfirmed ? 3000 : userNotice ? 10000 : copiedContext?.pasteBackup ? null
+    const noticeDurationMs = copyConfirmed ? 3000 : userNotice ? 10000 : copiedContext?.pasteBackup ? null
       : copiedContext?.signInRequired ? (copiedContext.pendingCopy ? null : 2500) : copiedContext ? 16000 : 8000;
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
     const handoff = document.getElementById(OVERLAY_ID);
@@ -11539,9 +11548,12 @@
         button.style.setProperty("font-weight", glass ? "600" : "650", glass ? "important" : "");
       }
     }
-    errorDiv.style.transition = reducedMotion ? "none" : "opacity 260ms ease,transform 260ms ease";
+    errorDiv.style.transition = reducedMotion ? "none" : copyConfirmed
+      ? "opacity 105ms ease-out,transform 145ms cubic-bezier(0.16,1,0.3,1)"
+      : "opacity 260ms ease,transform 260ms ease";
     errorDiv.contextGeneratorSlideFromLeft = Boolean(copiedContext?.signInRequired);
-    errorDiv.style.transform = errorDiv.contextGeneratorPasteBackup ? "translate3d(0,-6px,0) scale(0.98)"
+    errorDiv.style.transform = copyConfirmed ? "translate3d(6px,0,0)"
+      : errorDiv.contextGeneratorPasteBackup ? "translate3d(0,-6px,0) scale(0.98)"
       : errorDiv.contextGeneratorSlideFromLeft ? "translate3d(-24px,0,0)" : "translate3d(24px,0,0)";
     const sourceChat = copiedContext?.destinationChatChanged ? getConversationIdentity(window.location) : null;
     const reveal = () => {
@@ -11576,6 +11588,9 @@
       };
       if (reducedMotion) settle();
       else {
+        // Clipboard success is already known. Show a readable acknowledgement
+        // on the first frame; animate only the small visual settle.
+        if (copyConfirmed) errorDiv.style.opacity = "0.86";
         void errorDiv.offsetWidth;
         errorDiv.contextGeneratorAnimationFrame = requestAnimationFrame(settle);
       }
