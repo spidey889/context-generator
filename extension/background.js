@@ -1763,7 +1763,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return false;
 });
 
-async function readSummaryResponse(response, checkDeadline, debug = {}) {
+async function readSummaryResponse(response, checkDeadline, debug = {}, readTiming = null) {
   // Older deployments return ordinary JSON. The new stream still has exactly
   // one authoritative final result; previews never become pasted context.
   debug.phase = "response_body";
@@ -1787,7 +1787,9 @@ async function readSummaryResponse(response, checkDeadline, debug = {}) {
       buffer = buffer.slice(newline + 1);
       if (!line) continue;
       debug.phase = "stream_json_parse";
+      const parseStartedAt = readTiming ? nowMs() : 0;
       const event = JSON.parse(line);
+      if (readTiming) readTiming.decodeParseMs += nowMs() - parseStartedAt;
       debug.events++;
       debug.phase = "stream_event_validation";
       if (result || !["reset", "delta", "result"].includes(event.type)) throw new Error("Invalid summary stream");
@@ -1807,7 +1809,9 @@ async function readSummaryResponse(response, checkDeadline, debug = {}) {
     while (!eof) {
       checkDeadline();
       debug.phase = "stream_read";
+      const waitStartedAt = readTiming ? nowMs() : 0;
       const chunk = await reader.read().catch(markInterruptedSummaryResponse);
+      if (readTiming) readTiming.waitMs += nowMs() - waitStartedAt;
       checkDeadline();
       eof = chunk.done;
       debug.eof = eof;
@@ -1818,7 +1822,10 @@ async function readSummaryResponse(response, checkDeadline, debug = {}) {
         debug.last_chunk_ms = Date.now() - responseStartedAt;
       }
       debug.phase = "stream_utf8_decode";
-      buffer += eof ? decoder.decode() : decoder.decode(chunk.value, { stream: true });
+      const decodeStartedAt = readTiming ? nowMs() : 0;
+      const decoded = eof ? decoder.decode() : decoder.decode(chunk.value, { stream: true });
+      if (readTiming) readTiming.decodeParseMs += nowMs() - decodeStartedAt;
+      buffer += decoded;
       consume();
     }
     debug.phase = "stream_completion_validation";
@@ -2325,10 +2332,11 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
       throw await createSummaryBackendError(response);
     }
 
-    const parseStartedAt = nowMs();
-    const data = await readSummaryResponse(response, checkSummaryDeadline, responseDebug);
+    const bodyStartedAt = nowMs();
+    const readTiming = { waitMs: 0, decodeParseMs: 0 };
+    const data = await readSummaryResponse(response, checkSummaryDeadline, responseDebug, readTiming);
     responseDebug.phase = "summary_validation";
-    const parseMs = Math.round(nowMs() - parseStartedAt);
+    const responseBodyMs = Math.round(nowMs() - bodyStartedAt);
     if (data?.ok === false || (data?.code && !data?.summary?.trim())) {
       const error = createSummaryBackendPayloadError(data, data?.status || response.status);
       if (responseDebug.summaryOutputStarted) error.summaryOutputStarted = true;
@@ -2364,7 +2372,14 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
       attempt: 1,
       summaryMs: Math.round(nowMs() - summaryStartedAt),
       fetchMs,
-      parseMs,
+      // The historic parseMs wire field measures the whole post-header body
+      // interval. Keep it for older pages and stored analytics comparisons.
+      parseMs: responseBodyMs,
+      responseBodyMs,
+      ...(responseDebug.format === "ndjson" ? {
+        responseWaitMs: Math.round(readTiming.waitMs),
+        responseDecodeParseMs: Math.round(readTiming.decodeParseMs)
+      } : {}),
       chars: summary.length,
       requestChars: conversationText.length,
       backendInputChars: data.timing?.inputChars || null,
@@ -2499,10 +2514,11 @@ function createCacheHitSummaryResult(cachedEntry) {
   const originalTiming = cachedEntry.result.timing && typeof cachedEntry.result.timing === "object"
     ? cachedEntry.result.timing
     : {};
+  const { responseBodyMs, responseWaitMs, responseDecodeParseMs, ...cachedTiming } = originalTiming;
   return {
     summary,
     timing: {
-      ...originalTiming,
+      ...cachedTiming,
       source: "cache",
       cacheHit: true,
       cacheAgeMs: Math.max(0, Date.now() - cachedEntry.cachedAt),

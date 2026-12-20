@@ -36,6 +36,33 @@ test("analysis shows the latest metadata and a visible notice when raw text exce
   assert.doesNotMatch(context.app.innerHTML, /draft may be incomplete/i);
 });
 
+test("Latest Run calls a slow body wait what it is, and does not invent a JSON split", () => {
+  const context = {
+    app: { innerHTML: "" }, copyDetailsButton: {}, rawScrapeButton: { setAttribute() {} },
+    document: { getElementById: () => ({}) },
+    numberFormatter: new Intl.NumberFormat("en-US"), dateFormatter: new Intl.DateTimeFormat("en-US")
+  };
+  const start = ANALYSIS_SOURCE.indexOf("function renderStats(stats)");
+  vm.runInNewContext(ANALYSIS_SOURCE.slice(start, ANALYSIS_SOURCE.indexOf("</script>", start)), context);
+  const summary = { source: "backend", fetchMs: 7146, responseBodyMs: 15597, responseWaitMs: 15589,
+    responseDecodeParseMs: 8, backendTotalMs: 13262 };
+  context.renderStats({ summary });
+  assert.match(context.app.innerHTML, /Through response headers: 7\.1s/);
+  assert.match(context.app.innerHTML, /Body through completion: 16s/);
+  assert.match(context.app.innerHTML, /Waiting for body reads: 16s/);
+  assert.match(context.app.innerHTML, /Decoding and JSON parsing: 8ms/);
+  assert.match(context.app.innerHTML, /Backend total \(overlaps\): 13s/);
+
+  context.renderStats({ summary: { source: "backend", fetchMs: 7146, responseBodyMs: 15597, backendTotalMs: 13262 } });
+  assert.match(context.app.innerHTML, /Body through completion/);
+  assert.doesNotMatch(context.app.innerHTML, /Waiting for body reads|Decoding and JSON parsing/);
+
+  for (const noResponse of [{ ...summary, cacheHit: true }, { source: "backend", parseMs: 15597 }]) {
+    context.renderStats({ summary: noResponse });
+    assert.doesNotMatch(context.app.innerHTML, /Summary response|Decoding and JSON parsing/);
+  }
+});
+
 test("analysis receipt shows the served model and does not report it as failed", () => {
   const { getModelFallbackLabel, formatModelDisplayName, formatBackendLabel } = loadModelHelpers();
   const summary = {

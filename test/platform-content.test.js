@@ -3682,6 +3682,21 @@ test("latest-run receipt persists only the known Gemini peer outcome in local st
   }
 });
 
+test("latest-run receipt keeps distinct response body timings", () => {
+  const hooks = loadPlatformContent([]);
+  const trace = hooks.createTransferTrace("claude", "test");
+  trace.marks.push({ label: "summary done", deltaMs: 0, totalMs: 0, detail: { background: {
+    source: "backend", fetchMs: 7146, parseMs: 15597, responseBodyMs: 15597,
+    responseWaitMs: 15589, responseDecodeParseMs: 8, backend: { totalMs: 13262 }
+  } } });
+  const summary = hooks.buildLatestTransferStats(trace, 30000).summary;
+  assert.equal(summary.fetchMs, 7146);
+  assert.equal(summary.responseBodyMs, 15597);
+  assert.equal(summary.responseWaitMs, 15589);
+  assert.equal(summary.responseDecodeParseMs, 8);
+  assert.equal(summary.backendTotalMs, 13262);
+});
+
 test("latest-run receipt preserves the exact raw scraped text", () => {
   const hooks = loadPlatformContent([]);
   const exactText = "Claude conversation:\n\nUser: Keep <tags>, & symbols, 'quotes', and line breaks.\n\nClaude: Exactly.";

@@ -160,7 +160,23 @@ Future contract changes require new migrations; applied history stays unchanged.
   `capture_failure_site` and `capture_error_type` survive successful DOM recovery;
   they describe the JSON attempt, while final failure fields describe the outcome.
 - **Summary:** output characters/bytes, local/remote/cache/recovery mode, observed
-  HTTP status, request/fetch/parse/service timing, provider passes and fallback.
+  HTTP status, response timing, provider passes and fallback.
+  `summary_fetch_ms` measures the worker request start through response headers.
+  The historical `summary_parse_ms` field is the full post-header body interval,
+  including waits for streamed chunks and EOF (or the whole legacy JSON body read).
+  It is not decoding or parsing CPU time. For multipart requests these per-request
+  intervals are summed and can overlap. `summary_service_ms` measures server-side
+  summary work, including provider wait and formatting, and can overlap the worker's
+  intervals; do not add them. The source's `summary_ms` is broader: it also includes
+  the worker round trip, any retry, receipt handling and source-side summary preparation
+  before the paste attempt starts.
+  **Latest Run** shows the body interval separately. For an ordinary NDJSON response,
+  it also shows time awaiting body reads and time spent in synchronous UTF-8 decoding
+  and JSON parsing. Waiting includes server generation, response transport or
+  buffering and browser scheduling, which cannot be separated by this measurement.
+  Legacy ordinary JSON still shows total body time only; its combined read/parse
+  does not report a reliable split. Cache hits do not reuse the original body timings.
+  The new split stays in the local receipt; the telemetry fields and schema are unchanged.
   Recovered service errors remain separately in `summary_error_code`.
   Backend responses retain the last failed provider's closed
   `summary_failure_detail`, `summary_failed_provider` and observed

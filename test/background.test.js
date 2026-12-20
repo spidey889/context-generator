@@ -13,14 +13,14 @@ const source = fs.readFileSync(path.join(__dirname, "..", "extension", "user-not
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "extension", "manifest.json"), "utf8"));
 const compiledBackground = new vm.Script(source, { filename: "extension/background.js" });
 
-function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], injectionError = false, bootstrapHooks = null, cssCalls = [], cssError = false, onMessage = () => {}, clock = Date, progressMessages = [], importScripts, consent = null } = {}) {
+function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], injectionError = false, bootstrapHooks = null, cssCalls = [], cssError = false, onMessage = () => {}, clock = Date, progressMessages = [], importScripts, consent = null, textDecoder = TextDecoder } = {}) {
   let messageListener = null;
   let tabRemovedListener;
   const closedTabs = new Set();
   const event = { addListener: () => {} };
   const sandbox = {
     AbortController,
-    TextDecoder,
+    TextDecoder: textDecoder,
     TextEncoder,
     Date: clock,
     ...(importScripts ? { importScripts, CapLargeTransfer: {}, CapRemoteControls: { create: () => null, disabled: () => false } } : {}),
@@ -115,6 +115,68 @@ function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], i
   sendSummary.seedTelemetry = value => { sandbox.getPreparedSummaryTelemetry = () => value; };
   return sendSummary;
 }
+
+test("a 2,215-character summary separates delayed NDJSON body reads from decode and parsing", async () => {
+  const expected = "S".repeat(2215);
+  let time = Date.parse("2026-12-20T00:00:00Z");
+  class FixtureDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [time])); }
+    static now() { return time; }
+  }
+  class MeasuredDecoder extends TextDecoder {
+    decode(...args) { time += 2; return super.decode(...args); }
+  }
+  const chunks = ["\n", JSON.stringify({ type: "delta", text: "Synthetic partial text" }) + "\n",
+    JSON.stringify({ type: "result", data: { summary: expected, timing: { totalMs: 13262 } } }) + "\n", null];
+  const waits = [3146, 2451, 9792, 200];
+  let reads = 0, cancels = 0;
+  const send = loadBackgroundForSummaryTest(async () => {
+    time += 7146;
+    return { ok: true, status: 200, headers: new Headers({ "content-type": "application/x-ndjson" }),
+      body: { getReader: () => ({
+        async read() {
+          await new Promise(setImmediate);
+          time += waits[reads];
+          const next = chunks[reads++];
+          return next === null ? { done: true } : { done: false, value: new TextEncoder().encode(next) };
+        },
+        releaseLock() {}, async cancel() { cancels++; }
+      }) }
+    };
+  }, { clock: FixtureDate, textDecoder: MeasuredDecoder });
+  const result = await send("Keep using the ordinary remote summary route for this fixture. ".repeat(2100));
+  assert.equal(result.ok, true);
+  assert.equal(result.summary, expected, "only the final result is returned");
+  assert.equal(reads, 4, "the validated stream still waits through EOF");
+  assert.equal(cancels, 0);
+  assert.equal(result.timing.fetchMs, 7146);
+  assert.equal(result.timing.parseMs, 15597, "legacy analytics retain the same response-body interval");
+  assert.equal(result.timing.backend.totalMs, 13262, "backend wall time is a separate, overlapping measurement");
+  assert.equal(result.timing.responseBodyMs, 15597);
+  assert.equal(result.timing.responseWaitMs, 15589);
+  assert.equal(result.timing.responseDecodeParseMs, 8);
+});
+
+test("a legacy JSON response reports body elapsed time, not an invented wait/parse split", async () => {
+  let time = Date.parse("2026-12-20T00:00:00Z");
+  class FixtureDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [time])); }
+    static now() { return time; }
+  }
+  const send = loadBackgroundForSummaryTest(async () => ({ ok: true, status: 200,
+    async json() {
+      await new Promise(setImmediate);
+      time += 3200;
+      return { summary: "Complete legacy response." };
+    }
+  }), { clock: FixtureDate });
+  const result = await send("Synthetic legacy summary request.");
+  assert.equal(result.ok, true);
+  assert.equal(result.timing.parseMs, 3200);
+  assert.equal(result.timing.responseBodyMs, 3200);
+  assert.equal(result.timing.responseWaitMs, undefined);
+  assert.equal(result.timing.responseDecodeParseMs, undefined);
+});
 
 test("remote notice requests accept only supported top-frame content scripts", async () => {
   const sender = { id: "cap-context-test", frameId: 0, tab: { id: 1, url: "https://chatgpt.com/" } };
@@ -2005,6 +2067,9 @@ test("summary cache preserves original result metadata and labels cache hits", a
   assert.equal(cached.timing.cacheHit, true);
   assert.equal(cached.timing.summaryMs, 0);
   assert.equal(cached.timing.fetchMs, 0);
+  assert.equal(cached.timing.responseBodyMs, undefined, "a cache hit did not receive a response body");
+  assert.equal(cached.timing.responseWaitMs, undefined);
+  assert.equal(cached.timing.responseDecodeParseMs, undefined);
   assert.equal(cached.timing.originalSource, "backend");
   assert.equal(cached.timing.originalSummaryMs, fresh.timing.summaryMs);
   assert.deepEqual(JSON.parse(JSON.stringify(cached.timing.backend)), backendTiming);

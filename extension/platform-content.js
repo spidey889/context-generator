@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-focus-when-paste-starts-v328";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-summary-body-timing-v329";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -3180,7 +3180,9 @@
       updateTransferDiagnostics(trace, { summary_chars: detail?.chars,
         summary_ms: trace.diagnosticSummaryStartedAt !== undefined ? Math.round(now - trace.diagnosticSummaryStartedAt) : undefined,
         summary_mode: timing?.cacheHit || timing?.source === "cache" ? "cache" : timing?.source === "local" ? (timing?.backend?.fallback?.used ? "local_fallback" : "local") : "remote",
-        summary_fetch_ms: timing?.fetchMs, summary_parse_ms: timing?.parseMs, summary_service_ms: timing?.backend?.totalMs,
+        // Preserve the deployed analytics schema and historical meaning.
+        summary_fetch_ms: timing?.fetchMs, summary_parse_ms: timing?.responseBodyMs ?? timing?.parseMs,
+        summary_service_ms: timing?.backend?.totalMs,
         summary_http_status: timing?.status, summary_provider_attempts: Array.isArray(timing?.backend?.modelsTried) ? timing.backend.modelsTried.length : timing?.backend?.providerPasses,
         summary_cache_hit: Boolean(timing?.cacheHit), summary_fallback: Boolean(timing?.backend?.fallback?.used) });
     }
@@ -3379,6 +3381,9 @@
         summaryMs: summaryTiming?.summaryMs ?? null,
         fetchMs: summaryTiming?.fetchMs ?? null,
         parseMs: summaryTiming?.parseMs ?? null,
+        responseBodyMs: summaryTiming?.responseBodyMs ?? null,
+        responseWaitMs: summaryTiming?.responseWaitMs ?? null,
+        responseDecodeParseMs: summaryTiming?.responseDecodeParseMs ?? null,
         outputChars: summaryTiming?.chars ?? backendTiming?.outputChars ?? null,
         requestChars: summaryTiming?.requestChars ?? null,
         backendInputChars: summaryTiming?.backendInputChars ?? backendTiming?.inputChars ?? null,

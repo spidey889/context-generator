@@ -342,6 +342,7 @@
     }
 
     .side-item--fallback,
+    .side-item--timings,
     .side-item--turns {
       grid-column: 1 / -1;
     }
@@ -354,6 +355,10 @@
     .side-item--fallback strong {
       font-size: 15px;
       line-height: 1.55;
+      white-space: pre-line;
+    }
+
+    .side-item--timings strong {
       white-space: pre-line;
     }
 
@@ -576,6 +581,7 @@
       }
 
       .side-item--fallback,
+      .side-item--timings,
       .side-item--turns {
         grid-column: auto;
       }
@@ -782,6 +788,7 @@
       const summaryTimingDetail = cacheHit
         ? `Cache hit; original ${formatBackendLabel(summary)}: ${formatDuration(summary.originalSummaryMs)}`
         : `${formatBackendLabel(summary)}: ${formatDuration(summary.providerMs)}`;
+      const responseTiming = cacheHit ? "" : formatSummaryResponseTiming(summary);
       // #202 stored its user-facing warning on otherwise completed receipts.
       // Display those old receipts like new ones without rewriting their data.
       const legacyPasteWarning = stats.status === "paste_incomplete";
@@ -818,6 +825,7 @@
             ${sideItem("Input check", integrity)}
             ${sideItem("Served by", formatBackendLabel(summary))}
             ${sideItem("Model path", getModelFallbackLabel(summary), "fallback")}
+            ${responseTiming ? sideItem("Summary response", responseTiming, "timings") : ""}
             ${sideItem("Message turns", formatTurnSummary(capture), "turns")}
             ${sideItem("Capture notes", formatCaptureDiagnostics(capture), "turns")}
           </aside>
@@ -871,6 +879,19 @@
       rawScrapeButton.setAttribute("aria-expanded", rawScrapeOpen ? "true" : "false");
       rawScrapeButton.setAttribute("aria-label", rawScrapeOpen ? "Hide raw scraped text" : "Show raw scraped text");
       if (panel) panel.hidden = !rawScrapeOpen;
+    }
+
+    function formatSummaryResponseTiming(summary) {
+      if (!Number.isFinite(summary.responseBodyMs)) return "";
+      const timings = [
+        ["Through response headers", summary.fetchMs],
+        ["Body through completion", summary.responseBodyMs],
+        ["Waiting for body reads", summary.responseWaitMs],
+        ["Decoding and JSON parsing", summary.responseDecodeParseMs],
+        ["Backend total (overlaps)", summary.backendTotalMs]
+      ];
+      return timings.filter(([, ms]) => Number.isFinite(ms))
+        .map(([label, ms]) => `${label}: ${formatDuration(ms)}`).join("\n");
     }
 
     function mini(label, value) {

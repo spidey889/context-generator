@@ -6,6 +6,11 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-20
 
+- **Separate waiting for a summary from parsing it (#358).** The historical `summary_parse_ms` timer starts after headers and waits for the complete body, including the end of a stream. A small return could look like a slow parser while the worker was mostly waiting for chunks.
+  Latest Run now displays the body interval and, for ordinary NDJSON, separate body-read wait and UTF-8/JSON processing time. Legacy JSON displays only the combined body interval; cached results cannot repeat the old body's timings.
+  A deterministic 2,215-character response reproduced 15,597 ms on the old metric: 15,589 ms awaiting reads and 8 ms of decoding/parsing in the controlled fixture.
+  Existing analytics fields, summary validation, cancellation and paste timing are unchanged. This does not establish whether the original wait was on the server, the connection or the browser.
+
 - **Use the Gemini race on the live route after the compatible backend is released.** Flash 3.6 and Gemini 4 Hydrogen now race by default when production reaches Gemini on a chat through 350,000 characters. The free providers stay first, and Flash-Lite remains the fallback only if both fail and funded time and quota allow.
   Legacy extensions receive the same winning summary without the model field that would make them reject their terminal report; the existing signed proof/time still records the real winner.
   New production receipts are explicitly bound to the production endpoint. Preview receipts still wait for their original preview if the worker is switched, including after restart.
