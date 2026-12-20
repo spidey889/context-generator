@@ -2722,15 +2722,7 @@ async function transferToDestinationObserved(
   // The destination has acknowledged verified delivery. Focused destinations
   // need no further source-tab API round trip before returning that success.
   checkTransferOperation(operation);
-  if (operation) {
-    const observation = globalThis.CapTransferDiagnostics?.validate(pasteResult?.diagnostics);
-    // The visibility sample comes from the verified receiver, not an old
-    // tabs.get snapshot. Older receivers can retain the successful wake proof.
-    const revealed = destinationId === "deepseek" && (pasteResult.userSent === true || observation?.user_handled === true
-      || observation?.visibility === "visible" || (operation.earlyRevealedTabId === destinationTabId
-        && !["hidden", "prerender"].includes(observation?.visibility)));
-    operation.verifiedPaste = { tabId: destinationTabId, destination: destinationId, revealed };
-  }
+  if (operation) operation.verifiedPaste = { tabId: destinationTabId, destination: destinationId };
   if (!deferFinalActivation && !destination.focusBeforePaste && !trace.localDirect && operation?.earlyRevealedTabId !== destinationTabId) {
     markBackgroundTrace(trace, "final tab activate start", { tabId: destinationTabId });
     await activateDestinationTab(destinationTabId, deadlineAt, operation);
@@ -2769,12 +2761,7 @@ function destinationChatChangedError() {
   });
 }
 
-function isMissingDestinationTabError(error) {
-  // These describe the tab object itself; losing a frame or focus does not.
-  return /^(?:No tab with id\b|Invalid tab ID\b)/i.test(String(error?.message || ""));
-}
-
-async function isPreparedDestinationTabUsable(tabId, destinationId, operation = null, diagnostics = null, forDelivery = false, verifyPresentation = false) {
+async function isPreparedDestinationTabUsable(tabId, destinationId, operation = null, diagnostics = null, forDelivery = false) {
   try {
     const tab = await chrome.tabs.get(tabId);
     globalThis.CapTransferDiagnostics?.update(diagnostics, { destination_tab_status: tab?.status });
@@ -2799,12 +2786,6 @@ async function isPreparedDestinationTabUsable(tabId, destinationId, operation = 
     return platformMatches && routeAllowed;
   } catch (error) {
     if (error?.code === "destination_chat_changed") throw error;
-    if (verifyPresentation) {
-      checkTransferOperation(operation);
-      const closed = isMissingDestinationTabError(error);
-      throw Object.assign(new Error(closed ? "The destination tab closed before it could be shown." : "Could not check the destination tab."),
-        { code: "destination_open_failed", diagnosticCode: closed ? "destination_tab_closed" : "destination_tab_unavailable" });
-    }
     // Missing destinations are recoverable even if the removal event was lost.
     checkTransferOperation(operation);
     return false;
@@ -3047,15 +3028,13 @@ async function createDestinationTab(destination, options = {}) {
   }
 }
 
-async function activateDestinationTab(tabId, deadlineAt = null, operation = null, completionOperation = operation, diagnostics = null, verifiedReveal = false) {
+async function activateDestinationTab(tabId, deadlineAt = null, operation = null, completionOperation = operation, diagnostics = null) {
   await checkTransferSource(operation);
   checkTransferDeadline(deadlineAt);
   const activatedAt = nowMs();
   recordDestinationObservation(completionOperation, "destination_activate", {}, { tabId });
-  let selected = false;
   try {
     const tab = await chrome.tabs.update(tabId, { active: true });
-    selected = true;
     if (tab?.url) globalThis.CapTransferDiagnostics?.update(diagnostics, {
       claude_page: globalThis.CapTransferDiagnostics.claudePage(tab.url)
     });
@@ -3076,11 +3055,9 @@ async function activateDestinationTab(tabId, deadlineAt = null, operation = null
     if (["transfer_timeout", "user_cancelled"].includes(error?.code)) throw error;
     // Focus is required for several composers to restore their native drafts.
     // Never report a successful switch or paste into a hidden tab after failure.
-    const closed = verifiedReveal && !selected && isMissingDestinationTabError(error);
-    const activationError = new Error(closed ? "The destination tab closed before it could be shown."
-      : "Could not switch to the destination tab. Return to your original tab and try again.");
+    const activationError = new Error("Could not switch to the destination tab. Return to your original tab and try again.");
     activationError.code = "destination_open_failed";
-    activationError.diagnosticCode = closed ? "destination_tab_closed" : "destination_activation_failed";
+    activationError.diagnosticCode = "destination_activation_failed";
     recordDestinationObservation(completionOperation, "failure", { activation_ms: Math.round(nowMs() - activatedAt) },
       { tabId, error: activationError, site: "destination_activate" });
     throw activationError;
@@ -3165,21 +3142,17 @@ async function activateVerifiedDestinationTab(tabId, destinationId, deadlineAt =
   if (!Number.isInteger(tabId) || !DESTINATIONS[destinationId]) {
     throw Object.assign(new Error("Destination tab was not available."), { diagnosticCode: "destination_tab_unavailable" });
   }
-  const verified = operation?.verifiedPaste?.tabId === tabId && operation.verifiedPaste.destination === destinationId;
-  // Once the verified draft was shown, closing or leaving that tab is not a
-  // failed handoff. In particular a DeepSeek wake can precede insertion.
-  if (verified && operation.verifiedPaste.revealed) return;
-  const usable = await isPreparedDestinationTabUsable(tabId, destinationId, operation, null, false, true);
+  const usable = await isPreparedDestinationTabUsable(tabId, destinationId, operation);
   checkTransferOperation(operation);
   checkTransferDeadline(deadlineAt);
   if (!usable) {
     // DeepSeek can be sent before deferred focus runs. Delivery is already
     // acknowledged for this exact attempt/tab; skip presentation after a route
     // change, without refocusing, repasting or relaxing any pre-write guard.
-    if (verified) return;
+    if (operation?.verifiedPaste?.tabId === tabId && operation.verifiedPaste.destination === destinationId) return;
     throw Object.assign(new Error("Destination tab changed before activation."), { diagnosticCode: "destination_not_new_chat" });
   }
-  if (operation?.earlyRevealedTabId !== tabId) await activateDestinationTab(tabId, deadlineAt, operation, operation, null, verified);
+  if (operation?.earlyRevealedTabId !== tabId) await activateDestinationTab(tabId, deadlineAt, operation);
 }
 
 function deepSeekReloadLandingUrl(tab, expectedUrl = tab?.url) {
