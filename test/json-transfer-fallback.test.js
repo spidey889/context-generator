@@ -207,7 +207,7 @@ test("all five picker captures start during the entrance and also support reduce
     Object.assign(context, {
       DESTINATION_SHEET_ID: "picker", destinationSheetAnimationFrame: null, destinationSheetWarmupTimer: null,
       destinationSheetPathname: context.window.location.pathname,
-      document: { getElementById: () => ({
+      document: { ...context.document, getElementById: () => ({
         getAttribute: () => "false",
         getAnimations: () => animated ? [{ currentTime: animationTime, effect: { getComputedTiming: () => ({ endTime: 160 }) } }] : []
       }) },
@@ -240,7 +240,7 @@ test("deferred picker warmup cannot capture a dismissed, navigated or selected c
       Object.assign(context, {
         DESTINATION_SHEET_ID: "picker", destinationSheetAnimationFrame: null, destinationSheetWarmupTimer: null,
         destinationSheetPathname: context.window.location.pathname,
-        document: { getElementById: () => ({ getAttribute: () => hidden ? "true" : "false" }) },
+        document: { ...context.document, getElementById: () => ({ getAttribute: () => hidden ? "true" : "false" }) },
         isDestinationSheetOpen: () => !hidden,
         requestAnimationFrame: callback => { frame = callback; return 1; },
         setTimeout: callback => { task = callback; return 2; },
@@ -358,7 +358,7 @@ test("picker handoff preserves ready and pending JSON with either motion prefere
         const sheet = { style: { display: "block" }, setAttribute: (key, value) => attributes.set(key, value) };
         const controls = deferred();
         Object.assign(context, {
-          document: { getElementById: id => id === "picker" ? sheet : null },
+          document: { ...context.document, getElementById: id => id === "picker" ? sheet : null },
           DESTINATION_SHEET_ID: "picker", DESTINATION_SHEET_BACKDROP_ID: "backdrop", BUBBLE_ID: "orb",
           DESTINATION_SHEET_CLOSED_TRANSFORM: "", destinationSheetAnimationFrame: null, pendingHandoffOrigin: null,
           OVERLAY_ID: "handoff", HANDOFF_SCRIM_ID: "scrim",

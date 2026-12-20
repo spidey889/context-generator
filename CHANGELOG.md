@@ -6,6 +6,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-20
 
+- **Keep picker motion and Copy feedback responsive.** On a long open chat, optional history warmup did a full rendered-history scan during the picker animation. With 280 synthetic turns at 2× CPU throttling, it took 38–60 ms; the picker now skips just the optional warmup above 160 rendered candidates and still reads the full history on selection.
+  The clipboard write already started on the Copy click. The confirmation used to fade in from invisible, so it could look late after copying finished. A confirmed copy now starts visibly and settles with a small movement, without changing clipboard, cancellation, or paste behavior.
+  In three offline Chromium checks per speed, after a mocked clipboard resolved, readable confirmation fell from a median 157 ms to 13 ms at normal speed and from 200 ms to 19 ms at 2× throttling. These are synthetic browser timings, not measurements from Windows, live AI pages, or the operating-system clipboard.
+
 - **Keep the picker readable when it reopens quickly.** Pressing Escape and reopening before the close animation finished could leave the first frame invisible. The picker now starts from its normal readable opacity while keeping the same motion and immediate destination selection. An offline Chromium fixture reproduced the blank first frame when reopening about 125 ms after Escape, and verified it was readable after the fix; no live account or provider was used.
 
 - **Keep destination starter buttons separate from messages.** A blank chat can put starter controls inside a scroll wrapper that looks like a message, so skipping the controls themselves was not enough.
