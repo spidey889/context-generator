@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-picker-reopen-opacity-v322";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-handoff-tile-motion-v323";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -107,7 +107,7 @@
   const DESTINATION_SHEET_EXIT_MS = 200;
   const DESTINATION_TRANSFER_PRESS_MS = 150;
   const DESTINATION_HANDOFF_OVERLAP_MS = 40;
-  const HANDOFF_OVERLAY_CLOSED_TRANSFORM = "translate3d(-50%,-50%,0) translateY(10px) scale(0.985)";
+  const HANDOFF_OVERLAY_CLOSED_TRANSFORM = "translate3d(-50%,-50%,0) scale(0.975)";
   const HANDOFF_OVERLAY_EXIT_MS = 220;
   // Default JSON transfer budget; also reserved after the DOM capture allowance.
   const RUNNING_AUTO_RESET_MS = 360000;
@@ -8732,7 +8732,9 @@
         event.preventDefault();
         event.stopPropagation();
         if (isRunning || !isDestinationSheetOpen()) return;
-        startDestinationTransfer(option.id);
+        const origin = event.detail > 0 && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
+          ? { centerX: event.clientX, centerY: event.clientY } : null;
+        startDestinationTransfer(option.id, button, origin);
       });
 
       grid.appendChild(button);
@@ -9076,7 +9078,12 @@
     await delay(DESTINATION_HANDOFF_OVERLAP_MS);
   }
 
-  function rememberDestinationSheetOrigin() {
+  function rememberDestinationSheetOrigin(selectedTile = null) {
+    const tile = selectedTile?.getBoundingClientRect?.();
+    if (tile?.width > 0 && tile.height > 0) {
+      pendingHandoffOrigin = { centerX: tile.left + tile.width / 2, centerY: tile.top + tile.height / 2 };
+      return;
+    }
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
     // A fast selection must hand off from the picker's settled placement, not
     // the transient scale applied while the user was choosing a destination.
@@ -9084,12 +9091,10 @@
       ? { left: parseFloat(sheet.style.left), top: parseFloat(sheet.style.top),
           width: sheet.offsetWidth, height: sheet.offsetHeight }
       : sheet?.getBoundingClientRect?.();
-    pendingHandoffOrigin = sheetRect
+    pendingHandoffOrigin = sheetRect?.width > 0 && sheetRect.height > 0
       ? {
           centerX: sheetRect.left + sheetRect.width / 2,
-          centerY: sheetRect.top + sheetRect.height / 2,
-          width: sheetRect.width,
-          height: sheetRect.height
+          centerY: sheetRect.top + sheetRect.height / 2
         }
       : null;
   }
@@ -9587,7 +9592,7 @@
     }
   }
 
-  async function startDestinationTransfer(destinationId) {
+  async function startDestinationTransfer(destinationId, selectedTile = null, pressOrigin = null) {
     const trace = beginTransferAttempt(destinationId, "destination tile");
     if (!trace) return;
     markTransferTrace(trace, "destination click", { destination: destinationId });
@@ -9612,7 +9617,7 @@
       const controls = refreshRemoteControls();
       // Replace the picker on the same click without claiming capture yet:
       // updated controls can require the DOM even for an initially saved chat.
-      showOverlay(destinationId, { replacePicker: true, checkingSource: true });
+      showOverlay(destinationId, { replacePicker: true, checkingSource: true, selectedTile, pressOrigin });
       if (!await controls) await remoteControlsReady;
       checkTransferDeadline(trace);
       const hasSavedConversation = hasSavedSourceConversation();
@@ -9909,7 +9914,7 @@
         "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif",
         "letter-spacing:0",
         "will-change:transform,opacity",
-        "transition:opacity 0.24s ease, transform 0.36s cubic-bezier(0.22,1,0.36,1)"
+        "transition:opacity 125ms ease-out, transform 155ms cubic-bezier(0.22,1,0.36,1)"
       ].join(";");
 
       const glow = document.createElement("div");
@@ -10126,9 +10131,9 @@
             from{opacity:0;transform:translate3d(0,2px,0)}
             to{opacity:1;transform:translate3d(0,0,0)}
           }
-          @keyframes contextGeneratorHandoffContentIn{
-            from{opacity:0.36;transform:translate3d(0,5px,0)}
-            to{opacity:1;transform:translate3d(0,0,0)}
+          @keyframes contextGeneratorHandoffCardIn{
+            from{opacity:0.86;transform:translate3d(-50%,-50%,0) scale(0.93)}
+            to{opacity:1;transform:translate3d(-50%,-50%,0) scale(1)}
           }
           @keyframes contextGeneratorSummaryDotWave{
             0%,60%,100%{opacity:0.38;transform:translate3d(0,0,0)}
@@ -10207,14 +10212,8 @@
             letter-spacing:0;
             pointer-events:none;
           }
-          #${OVERLAY_ID}.context-generator-handoff-entering #context-generator-overlay-brand{
-            animation:contextGeneratorHandoffContentIn 300ms cubic-bezier(0.16,1,0.3,1) both;
-          }
-          #${OVERLAY_ID}.context-generator-handoff-entering #context-generator-status-group{
-            animation:contextGeneratorHandoffContentIn 340ms cubic-bezier(0.16,1,0.3,1) 20ms both;
-          }
-          #${OVERLAY_ID}.context-generator-handoff-entering #context-generator-handoff-progress{
-            animation:contextGeneratorHandoffContentIn 380ms cubic-bezier(0.16,1,0.3,1) 45ms both;
+          #${OVERLAY_ID}.context-generator-handoff-entering{
+            animation:contextGeneratorHandoffCardIn 185ms cubic-bezier(0.18,0.88,0.26,1) backwards;
           }
           #context-generator-text .context-generator-summary-activity[data-active="true"]{
             display:inline-flex;
@@ -10383,9 +10382,8 @@
               color:#f2f0f6!important;
               -webkit-text-fill-color:currentColor!important;
             }
-            #${OVERLAY_ID}.context-generator-handoff-entering #context-generator-overlay-brand,
-            #${OVERLAY_ID}.context-generator-handoff-entering #context-generator-status-group,
-            #${OVERLAY_ID}.context-generator-handoff-entering #context-generator-handoff-progress{animation:none!important}
+            #${OVERLAY_ID},#${HANDOFF_SCRIM_ID}{transition:none!important}
+            #${OVERLAY_ID}.context-generator-handoff-entering{animation:none!important}
             #context-generator-text .context-generator-summary-activity-dot{animation:none!important;opacity:0.72}
             #context-generator-handoff-progress .context-generator-handoff-stage-progress-head::after{animation:none!important}
             #${HANDOFF_REASSURANCE_ID}{transition:none!important}
@@ -10498,8 +10496,11 @@
     setHandoffProgress("capture", "active", destinationName);
   }
 
-  function showOverlay(destinationId = null, { replacePicker = false, checkingSource = false } = {}) {
-    if (replacePicker) rememberDestinationSheetOrigin();
+  function showOverlay(destinationId = null, { replacePicker = false, checkingSource = false, selectedTile = null, pressOrigin = null } = {}) {
+    if (replacePicker) {
+      if (pressOrigin) pendingHandoffOrigin = pressOrigin;
+      else rememberDestinationSheetOrigin(selectedTile);
+    }
     traceChatGptCapture("handoff");
     hideErrorOverlay(undefined, { immediate: true });
     ensureFloatingOverlay();
@@ -10524,29 +10525,25 @@
       setHandoffProgress(checkingSource ? "checking" : "capture", "active", destinationName);
       stopHandoffCountdown();
       overlay.classList.remove("context-generator-handoff-entering");
-      // Make the card readable as soon as it replaces the picker. Only the
-      // movement depends on an animation frame, not whether the card is visible.
-      overlay.style.opacity = replacePicker ? "1" : "0";
-      overlay.style.display = "flex";
-      overlay.style.transform = getHandoffStartTransform(overlay);
+      // The settled card and its controls exist on the selecting click. CSS
+      // animates presentation only; capture never waits for a frame or a timer.
+      overlay.inert = false;
+      overlay.style.pointerEvents = "auto";
+      overlay.style.transformOrigin = getHandoffTransformOrigin();
       pendingHandoffOrigin = null;
+      overlay.style.display = "flex";
+      overlay.style.opacity = "1";
+      overlay.style.transform = "translate3d(-50%,-50%,0) scale(1)";
       if (scrim) {
-        scrim.style.opacity = replacePicker ? "1" : "0";
         scrim.style.display = "block";
+        scrim.style.opacity = "1";
       }
-      if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
-        overlay.style.opacity = "1";
-        overlay.style.transform = "translate3d(-50%,-50%,0) translateY(0) scale(1)";
-        if (scrim) scrim.style.opacity = "1";
-      } else {
-        void overlay.offsetWidth;
+      if (!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
         overlay.classList.add("context-generator-handoff-entering");
         requestAnimationFrame(() => {
-          if (overlay.getAttribute("aria-hidden") === "true") return;
-          capturePresentation.paintedAt = getNow();
-          overlay.style.opacity = "1";
-          overlay.style.transform = "translate3d(-50%,-50%,0) translateY(0) scale(1)";
-          if (scrim) scrim.style.opacity = "1";
+          if (handoffCapturePresentation === capturePresentation && overlay.getAttribute("aria-hidden") === "false") {
+            capturePresentation.paintedAt = getNow();
+          }
         });
       }
     }
@@ -10571,17 +10568,14 @@
     }
   }
 
-  function getHandoffStartTransform(overlay) {
-    if (!pendingHandoffOrigin) return HANDOFF_OVERLAY_CLOSED_TRANSFORM;
-
-    const finalCenterX = window.innerWidth / 2;
-    const finalCenterY = window.innerHeight * 0.47;
-    const overlayWidth = overlay.offsetWidth || 580;
-    const widthRatio = pendingHandoffOrigin.width / overlayWidth;
-    const scale = Math.max(0.72, Math.min(0.9, widthRatio));
-    const offsetX = Math.round(pendingHandoffOrigin.centerX - finalCenterX);
-    const offsetY = Math.round(pendingHandoffOrigin.centerY - finalCenterY);
-    return `translate3d(calc(-50% + ${offsetX}px),calc(-50% + ${offsetY}px),0) scale(${scale.toFixed(3)})`;
+  function getHandoffTransformOrigin() {
+    if (!pendingHandoffOrigin) return "50% 50%";
+    // The settled card is centered at (50vw, 47vh). Clamp an off-card
+    // destination to its nearest edge instead of flying across the chat.
+    const x = Math.round(pendingHandoffOrigin.centerX - window.innerWidth / 2);
+    const y = Math.round(pendingHandoffOrigin.centerY - window.innerHeight * 0.47);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return "50% 50%";
+    return `clamp(0%, calc(50% + ${x}px), 100%) clamp(0%, calc(50% + ${y}px), 100%)`;
   }
 
   function hideOverlay({ immediate = false } = {}) {
@@ -10602,6 +10596,8 @@
     if (overlay) {
       overlay.classList.remove("context-generator-handoff-entering");
       overlay.setAttribute("aria-hidden", "true");
+      overlay.inert = true;
+      overlay.style.pointerEvents = "none";
       overlay.setAttribute("aria-busy", "false");
       announceHandoffStage("");
       overlay.style.opacity = "0";
