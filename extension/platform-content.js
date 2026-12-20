@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-revert-claude-activation-v320";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-picker-orb-motion-v321";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -102,7 +102,7 @@
   const TRANSIENT_COMPOSER_PLACEMENT_PLATFORMS = new Set(["gemini", "grok", "deepseek"]);
   const INLINE_PATHNAME_POLL_MS = 80;
   const DESTINATION_SHEET_WIDTH = 352;
-  const DESTINATION_SHEET_CLOSED_TRANSFORM = "translate3d(0,6px,0)";
+  const DESTINATION_SHEET_CLOSED_TRANSFORM = "scale(0.94)";
   const DESTINATION_SHEET_EXIT_MS = 200;
   const DESTINATION_TRANSFER_PRESS_MS = 150;
   const DESTINATION_HANDOFF_OVERLAP_MS = 40;
@@ -7382,7 +7382,8 @@
       if (isRunning) return;
       dismissOnboardingNudge();
       dismissClaudeLimitNudge();
-      toggleDestinationSheet();
+      const pointer = event.detail > 0 ? { x: event.clientX, y: event.clientY } : null;
+      toggleDestinationSheet({ pointer });
     });
 
     return bubble;
@@ -8274,9 +8275,6 @@
       #${BUBBLE_ID}[aria-expanded="true"] {
         transition-duration: 110ms !important;
       }
-      #${DESTINATION_SHEET_ID}[aria-hidden="false"] {
-        transition: transform 90ms cubic-bezier(0.16,1,0.3,1) !important;
-      }
       #${DESTINATION_SHEET_ID} .context-generator-destination-brand { color: rgba(247,244,250,0.76) !important; }
       #${DESTINATION_SHEET_ID} .context-generator-destination-home-link {
         display: block;
@@ -8551,7 +8549,7 @@
       `transform:${DESTINATION_SHEET_CLOSED_TRANSFORM}`,
       "transform-origin:bottom right",
       "will-change:transform,opacity",
-      "transition:opacity 0.12s ease-out, transform 0.16s cubic-bezier(0.16,1,0.3,1)"
+      "transition:opacity 105ms ease-out, transform 145ms cubic-bezier(0.16,1,0.3,1)"
     ].join(";");
 
     const header = document.createElement("div");
@@ -8832,7 +8830,7 @@
     return backdrop;
   }
 
-  function toggleDestinationSheet({ openOnly = false } = {}) {
+  function toggleDestinationSheet({ openOnly = false, pointer = null } = {}) {
     if (remoteFeatureDisabled("transfers")) {
       showErrorOverlay(remoteDisabledError());
       return;
@@ -8870,14 +8868,17 @@
     backdrop.style.display = "block";
     backdrop.style.pointerEvents = "auto";
     backdrop.style.opacity = "0";
+    const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
     sheet.setAttribute("aria-hidden", "false");
-    sheet.style.opacity = "1";
-    sheet.style.transform = "translate3d(0,3px,0)";
+    // Leave the first paint readable and selectable even if warmup is slow.
+    sheet.style.opacity = reducedMotion ? "1" : "0.82";
+    sheet.style.transform = reducedMotion ? "scale(1)" : DESTINATION_SHEET_CLOSED_TRANSFORM;
     sheet.style.display = "block";
+    sheet.style.pointerEvents = "auto";
     destinationSheetPathname = window.location.pathname;
     delete sheet.contextGeneratorOpeningPosition;
     resetDestinationTiles(sheet);
-    positionDestinationSheet(sheet);
+    positionDestinationSheet(sheet, pointer);
     const bubble = document.getElementById(BUBBLE_ID);
     if (bubble) {
       bubble.setAttribute("aria-expanded", "true");
@@ -8889,9 +8890,9 @@
     // Positioning already measured the sheet. Start motion now so the first
     // paint has readable choices even when the page delays the next frame.
     backdrop.style.opacity = "1";
+    sheet.style.opacity = "1";
     sheet.style.transform = "translate3d(0,0,0) scale(1)";
-    if (openOnly || document.activeElement === bubble || document.activeElement === document.body
-        || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    if (openOnly || document.activeElement === bubble || document.activeElement === document.body || reducedMotion) {
       sheet.focus?.({ preventScroll: true });
     }
     // Warm only the worker’s settings cache. This does not select a destination,
@@ -8938,6 +8939,7 @@
         cancelAnimationFrame(destinationSheetAnimationFrame);
         destinationSheetAnimationFrame = null;
       }
+      sheet.style.pointerEvents = "none";
       sheet.style.opacity = "0";
       sheet.style.transform = DESTINATION_SHEET_CLOSED_TRANSFORM;
       delete sheet.contextGeneratorOpeningPosition;
@@ -9066,7 +9068,12 @@
 
   function rememberDestinationSheetOrigin() {
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
-    const sheetRect = sheet?.getBoundingClientRect?.();
+    // A fast selection must hand off from the picker's settled placement, not
+    // the transient scale applied while the user was choosing a destination.
+    const sheetRect = sheet?.contextGeneratorOpeningPosition && sheet.offsetWidth && sheet.offsetHeight
+      ? { left: parseFloat(sheet.style.left), top: parseFloat(sheet.style.top),
+          width: sheet.offsetWidth, height: sheet.offsetHeight }
+      : sheet?.getBoundingClientRect?.();
     pendingHandoffOrigin = sheetRect
       ? {
           centerX: sheetRect.left + sheetRect.width / 2,
@@ -9133,7 +9140,7 @@
     for (const backdrop of getOrbBackdrops()) backdrop.style.clipPath = "";
   }
 
-  function positionDestinationSheet(sheet) {
+  function positionDestinationSheet(sheet, pointer = null) {
     const margin = 10;
     const width = Math.min(DESTINATION_SHEET_WIDTH, window.innerWidth - 2 * margin);
     const height = Math.min(sheet.offsetHeight || 330, Math.max(0, window.innerHeight - 2 * margin));
@@ -9143,14 +9150,17 @@
     // composer reflow and remounts must not drag it away from where it opened.
     if (!sheet.contextGeneratorOpeningPosition) {
       const orbRect = document.getElementById(BUBBLE_ID)?.getBoundingClientRect();
-      const rect = orbRect?.width > 0 && orbRect?.height > 0 ? orbRect
+      const hasOrb = orbRect?.width > 0 && orbRect?.height > 0;
+      const rect = hasOrb ? orbRect
         : { right: window.innerWidth - margin, top: window.innerHeight, bottom: window.innerHeight };
       const above = rect.top - height - margin;
-      sheet.contextGeneratorOpeningPosition = {
-        left: clamp(rect.right - width, window.innerWidth - width),
-        top: clamp(above >= margin ? above : rect.bottom + margin, window.innerHeight - height)
-      };
-      sheet.style.transformOrigin = above >= margin ? "bottom right" : "top right";
+      const left = clamp(rect.right - width, window.innerWidth - width);
+      const top = clamp(above >= margin ? above : rect.bottom + margin, window.innerHeight - height);
+      sheet.contextGeneratorOpeningPosition = { left, top };
+      const origin = Number.isFinite(pointer?.x) && Number.isFinite(pointer?.y) ? pointer
+        : hasOrb ? { x: rect.right - rect.width / 2, y: rect.top + rect.height / 2 } : null;
+      sheet.style.transformOrigin = origin ? `${Math.round(origin.x - left)}px ${Math.round(origin.y - top)}px`
+        : above >= margin ? "bottom right" : "top right";
     }
     const { left, top } = sheet.contextGeneratorOpeningPosition;
     sheet.style.left = `${clamp(left, window.innerWidth - width)}px`;

@@ -35,6 +35,36 @@ test("remote JSON stop is site-scoped, prevents picker reads and can be reversed
   }
 });
 
+clockTest("destination picker anchors to the orb press and skips dismissal motion when reduced", (t) => {
+  for (const reduced of [false, true]) {
+    const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    const hooks = loadPlatformContent([input], "chatgpt.com");
+    try {
+      installRecoveryDialogDom(hooks);
+      hooks.window.matchMedia = () => ({ matches: reduced });
+      const orb = new FakeElement({ tag: "button", attrs: { id: "context-generator-bubble" },
+        rect: { left: 960, right: 1000, top: 620, bottom: 660, width: 40, height: 40 } });
+      hooks.registerElementId(orb.id, orb);
+      hooks.toggleDestinationSheet({ pointer: { x: 981, y: 639 } });
+      const sheet = hooks.document.getElementById("context-generator-destination-sheet");
+      assert.equal(sheet.style.transformOrigin, "333px 359px", "pointer position stays anchored to the orb press");
+      assert.equal(sheet.style.pointerEvents, "auto");
+      assert.equal(sheet.style.opacity, "1", "the click sets the visible target without waiting on a frame");
+      hooks.dispatchDocumentEvent("keydown", { key: "Escape", isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });
+      assert.equal(sheet.getAttribute("aria-hidden"), "true");
+      assert.equal(sheet.style.pointerEvents, "none", "an exiting picker cannot intercept pointer input");
+      assert.equal(sheet.style.display, reduced ? "none" : "block");
+      if (!reduced) t.mock.timers.tick(200);
+      assert.equal(sheet.style.display, "none");
+      hooks.toggleDestinationSheet({ openOnly: true });
+      assert.equal(sheet.style.transformOrigin, "332px 360px", "keyboard or toolbar opening uses the orb center");
+      assert.equal(sheet.style.pointerEvents, "auto");
+    } finally {
+      hooks.teardownContextGeneratorInstance();
+    }
+  }
+});
+
 // Run the tile, page and worker handlers with the clock frozen. Release only
 // prerequisites; the native create must happen while optional work is still held.
 test("destination picker opens one authorized background tab without waiting on stale page startup", async t => {
