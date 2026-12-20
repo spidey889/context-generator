@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Keep full recovery controls reachable in a short window (#249).** At high zoom, the centered panel could place Close above the page and Copy Context below it.
+  The summary preview had a minimum height, but the surrounding panel could not scroll.
+  Limit the panel to the available viewport height and let its contents scroll when necessary, just as the draft-present variant does.
+  Normal windows retain the same dimensions when the contents fit. The summary, clipboard and transfer actions are unchanged.
+  The installed-browser regression checks actual pointer targets in a 320 × 180 viewport and an unscrolled 1280 × 720 control using synthetic text.
+
 - **Avoid installing the page scripts twice on a single browser startup.** Overlapping worker and browser initialization still discover all open AI tabs. Each unchanged tab receives one set of scripts, not two; a reload or update still gets a fresh installation, and a partial failure retains its repair opportunity.
 
 - **Ignore welcome labels, not the user's message.** On Claude, Grok and DeepSeek landing pages an actual user turn that mentioned “new chat” was dropped from the check for an empty conversation. With a ready editor this allowed automatic paste beside the message. The same fixture stopped on changing “new” to “different”. The destination check now retains a structurally marked user turn with additional words; standalone labels, greeting controls and ambiguous wrappers keep their prior behavior. The carry remains available for manual copy without modifying the editor.
