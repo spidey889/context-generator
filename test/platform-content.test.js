@@ -303,7 +303,7 @@ clockTest("an unanswered or malformed picker settings reply must wait for the ca
   }
 });
 
-test("remote automatic-paste stop preserves both empty composers and drafts, then permits restored delivery", async () => {
+clockTest("remote automatic-paste stop preserves both empty composers and drafts, then permits restored delivery", async () => {
   for (const draft of ["", "My existing draft"] ) {
     const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
     editor.value = draft;
@@ -8888,8 +8888,10 @@ test("DOM allowance clears the six-minute watchdog, grows for the estimate, and 
 
 test("active DOM capture keeps scrolling past 480 advances and captures the last turn", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
-  const { elements } = createVirtualizedChatElements({ label: "ChatGPT", totalTurns: 800, windowSize: 4,
-    scrollStride: 1, scrollHeight: 300000,
+  // At least 490 advances even with the larger 540px step, just beyond the former 480-advance cap.
+  const finalTurn = 739;
+  const { elements } = createVirtualizedChatElements({ label: "ChatGPT", totalTurns: finalTurn, windowSize: 4,
+    scrollStride: 1, scrollHeight: 490 * 540 + 600,
     makeTurn: i => new FakeElement({ text: `Unique tall-window message ${i} with full preserved source text.`,
       attrs: { "data-message-author-role": i % 2 ? "user" : "assistant" } }) });
   const hooks = loadPlatformContent(elements, "chatgpt.com");
@@ -8901,7 +8903,7 @@ test("active DOM capture keeps scrolling past 480 advances and captures the last
     for (let i = 0; !done && i < 12000; i++) { await new Promise(setImmediate); t.mock.timers.tick(140); }
     assert.ok(done, "Long capture must settle within its extended budget.");
     const text = await pending;
-    assert.match(text, /message 800 with full preserved source text/);
+    assert.ok(text.includes(`message ${finalTurn} with full preserved source text`));
     assert.ok(trace.diagnostics.sweep_scrolls > 480);
     assert.notEqual(trace.diagnostics.sweep_exit, "max-advances-reached");
   } finally { hooks.teardownContextGeneratorInstance(); t.mock.timers.reset(); }
