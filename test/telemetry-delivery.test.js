@@ -320,8 +320,9 @@ function pasteCheckpoint(background, checkpoint, diagnostics = {}, sender = {}, 
   { id: "fixture-extension", frameId: 0, tab: { id: 84, url: "https://gemini.google.com/app" }, ...sender }, resolve));
 }
 
-test("composer-search observations persist without a ready editor and reject bursts or late scans", async () => {
-  const background = worker(async () => { throw new Error("offline"); });
+clockTest("composer-search observations persist without a ready editor and reject bursts or late scans", async t => {
+  t.mock.timers.setTime(NOW);
+  const background = worker(async () => { throw new Error("offline"); }, profile(), () => Date.now());
   await background.settled();
   await background.ack(event(1, { destinationPlatform: "gemini", lastStage: "paste_started" }));
   const pending = startOwnedPaste(background, { stalled: true });
@@ -363,7 +364,8 @@ function summaryWithin(background, deadlineAt = null, conversation = "Complete c
   return { request, observed };
 }
 
-for (const recovered of [true, false]) test(`browser response failures survive ${recovered ? "retry success" : "two failed reads"}, stale progress and worker restart`, async () => {
+for (const recovered of [true, false]) clockTest(`browser response failures survive ${recovered ? "retry success" : "two failed reads"}, stale progress and worker restart`, async t => {
+  t.mock.timers.setTime(NOW);
   let requests = 0;
   const background = worker((url, options) => {
     if (!url.endsWith("/api/summarize")) return rejection(503, "temporary_unavailable");
@@ -372,7 +374,7 @@ for (const recovered of [true, false]) test(`browser response failures survive $
       if (recovered && requests === 2) return { summary: "PRIVATE_COMPLETE_SUMMARY" };
       throw new TypeError("PRIVATE_NETWORK_EXCEPTION https://PRIVATE/file.txt");
     } };
-  });
+  }, profile(), () => Date.now());
   await background.settled();
   await background.ack(event());
   const result = await summaryWithin(background, null, "PRIVATE_CHAT_SENTINEL").request;
@@ -399,11 +401,12 @@ for (const recovered of [true, false]) test(`browser response failures survive $
   assert.doesNotMatch(JSON.stringify(delivered), /PRIVATE|https:|filename|stack|"headers"|"summary"/);
 });
 
-test("large fetch failure survives local recovery, stale source reports and worker restart without source acknowledgement", async () => {
+clockTest("large fetch failure survives local recovery, stale source reports and worker restart without source acknowledgement", async t => {
+  t.mock.timers.setTime(NOW);
   const background = worker(url => {
     if (url.endsWith("/api/large-summary")) throw new TypeError("PRIVATE_CONNECTION_ERROR https://PRIVATE/file.txt");
     return rejection(503, "temporary_unavailable");
-  });
+  }, profile(), () => Date.now());
   await background.settled(); await background.ack(event());
   // Stay above the ordinary route ceiling so the failed fetch is a multipart request.
   const result = await summaryWithin(background, null, "x".repeat(3004376)).request;
