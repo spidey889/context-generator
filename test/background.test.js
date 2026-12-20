@@ -1101,13 +1101,35 @@ for (const result of ["missing", "unknown", "rejected", "timeout"]) test(`manual
   assert.deepEqual(harness.operations.removed, []);
 });
 
+test("Escape cancels Claude delivery but keeps a tab that switched chats", async () => {
+  const landing = "https://claude.ai/new", other = "https://claude.ai/chat/other";
+  for (const [name, url, pendingUrl, close] of [
+    ["redirect", landing, null, true],
+    ["fragment", landing + "/#editor", null, true],
+    ["loading", "about:blank", landing, true],
+    ["saved chat", other, null, false],
+    ["switch in progress", landing, other, false],
+    ["switched and returned", landing, null, false]
+  ]) {
+    const sourceTab = { id: 9, windowId: 1, index: 0 };
+    const h = loadBackgroundForTransferTest({ sourceTab });
+    const { tabId } = await h.prepare("claude", sourceTab);
+    if (name === "switched and returned") h.changeTabUrl(tabId, other);
+    Object.assign(h.operations.created[0].tab, { url, pendingUrl });
+    if (url === landing) h.changeTabUrl(tabId, url);
+    assert.equal((await h.cancel(sourceTab.id)).ok, true, name);
+    assert.deepEqual(h.operations.removed, close ? [tabId] : [], name);
+    assert.equal((await h.sendTransfer("claude", tabId, false, null, sourceTab)).code, "user_cancelled", name);
+  }
+});
+
 for (const from of ["source", "destination"]) test(`Escape from the ${from} closes its created destination and revokes delivery`, async () => {
   const sourceTab = { id: 9, windowId: 1, index: 0 };
   const harness = loadBackgroundForTransferTest({ sourceTab });
   const prepared = await harness.prepare("gemini", sourceTab);
   assert.equal((await harness.cancel(from === "source" ? sourceTab.id : prepared.tabId)).ok, true);
   assert.deepEqual(harness.operations.removed, [prepared.tabId]);
-  assert.equal(harness.operations.cancellationOrder[0], "remove", "Native closure is issued before cancellation notifications.");
+  assert.equal(harness.operations.cancellationOrder[0], "notify", "Stop the paste while checking the tab URL.");
   assert.equal((await harness.sendTransfer("gemini", prepared.tabId, false, null, sourceTab)).code, "user_cancelled");
   assert.equal(harness.operations.created.length, 1);
   assert.equal(harness.operations.updated.length, 0);
@@ -1816,6 +1838,48 @@ test("a destination navigating after reuse gets no carry, no replacement tab, an
       assert.equal(h.operations.sent.filter(({message}) => message.type === "PASTE_CONTEXT").length, 1, "no second dispatch");
     assert.equal(h.operations.created.length, 0, mode);
     assert.deepEqual(h.operations.removed, [], mode);
+  }
+});
+
+clockTest("wake a discarded or frozen owned DeepSeek destination before writing, never replay on a failed wake", async () => {
+  for (const state of ["discarded", "frozen", "stays discarded", "changes chat", "normal"]) {
+    const sourceTab = { id: 9, windowId: 1, url: "https://chatgpt.com/c/source" };
+    let tab, woken = false;
+    const writes = [];
+    const worker = loadBackgroundForTransferTest({ sourceTab,
+      createTabImpl: created => {
+        tab = created;
+        if (state !== "normal") tab[state === "frozen" ? "frozen" : "discarded"] = true;
+        return tab;
+      },
+      tabUpdateImpl: id => {
+        if (id === tab.id) {
+          woken = true;
+          if (state !== "stays discarded") { tab.discarded = false; tab.frozen = false; }
+          if (state === "changes chat") tab.url = "https://chat.deepseek.com/a/chat/s/existing";
+        }
+        return tab;
+      },
+      sendMessageImpl: (_id, message) => {
+        if (message.type !== "PASTE_CONTEXT") return { ok: true };
+        if (tab.discarded || tab.frozen) throw new Error("The message port closed before a response was received");
+        assert.ok(state === "normal" || woken);
+        writes.push(message.text);
+        return { ok: true };
+      } });
+    const prepared = await worker.prepare("deepseek", sourceTab, Date.now() + 30000, "transfer-test");
+    assert.equal(prepared.ok, true);
+    const result = await worker.sendTransfer("deepseek", tab.id, true, Date.now() + 30000, sourceTab);
+    const safe = !["stays discarded", "changes chat"].includes(state);
+    assert.equal(result.ok, safe, state);
+    assert.equal(writes.length, safe ? 1 : 0, state);
+    assert.equal(worker.operations.sent.filter(({message}) => message.type === "PASTE_CONTEXT").length, safe ? 1 : 0, state);
+    assert.equal(worker.operations.created.length, 1, state);
+    assert.equal(worker.operations.updated.length, state === "normal" ? 0 : 1, state);
+    if (safe) {
+      assert.equal((await worker.activateDestination("deepseek", tab.id, null, sourceTab)).ok, true, state);
+      assert.equal(worker.operations.updated.length, 1, `${state}: only one browser focus for the full handoff`);
+    }
   }
 });
 

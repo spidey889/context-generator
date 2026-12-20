@@ -1438,6 +1438,40 @@ clockTest("Gemini's native welcome screen stays empty and accepts a destination 
   }
 });
 
+
+clockTest("Gemini dense paste leaves the next typed character after the handoff, without taking a changed selection", async () => {
+  const carry = Array.from({ length: 4097 }, (_, i) => "Generated line " + i).join("\n");
+  for (const mode of ["own", "foreign range", "partial existing range", "focus changed"]) {
+    const editor = new FakeElement({ attrs: { class: "ql-editor", contenteditable: "true", role: "textbox",
+      "aria-label": "Enter a prompt for Gemini" } });
+    editor.isContentEditable = true;
+    editor.childNodes = [{}];
+    const other = new FakeElement({ tag: "textarea" });
+    const hooks = loadPlatformContent([editor], "gemini.google.com", { pathname: "/app" });
+    editor.focus = () => { hooks.document.activeElement = editor; };
+    let range, collapsed = 0, nativeWrites = 0, draft = "";
+    const selection = { rangeCount: 1, isCollapsed: false, removeAllRanges() { range = null; },
+      addRange(next) { range = next; }, getRangeAt() { return range; },
+      collapseToEnd() { this.isCollapsed = true; collapsed++; } };
+    hooks.window.getSelection = () => selection;
+    hooks.document.createRange = () => ({ selectNodeContents(node) {
+      this.startContainer = this.endContainer = node; this.startOffset = 0; this.endOffset = node.childNodes.length;
+    } });
+    hooks.document.execCommand = () => { nativeWrites++; return false; };
+    Object.defineProperty(editor, "textContent", { configurable: true, get: () => draft, set(value) {
+      draft = value; editor.innerText = value;
+      if (mode === "foreign range") range = { ...range };
+      if (mode === "partial existing range") range.startOffset = 1;
+      if (mode === "focus changed") hooks.document.activeElement = other;
+    } });
+    await hooks.pasteIntoPlatform(carry, "gemini");
+    assert.equal(draft, carry, mode);
+    assert.equal(nativeWrites, 0, mode);
+    assert.equal(collapsed, mode === "own" ? 1 : 0, mode + ": only the extension's full, focused range can move");
+    // Existing completion UI may refocus later. This regression checks that the dense-write cleanup itself does not take the range.
+  }
+});
+
 clockTest("Gemini excludes native zero-state banners and disclaimers, but still protects real turns and unsent drafts", async () => {
   const text = "Complete synthetic handoff";
   const draft = "This unsent draft belongs to the user.";
@@ -1724,6 +1758,51 @@ test("local capture and carry preparation leave presentation stages for the sequ
   assert.ok(!trace.marks.some(mark => mark.label === "local handoff done"));
 });
 
+clockTest("handoff announcements follow real requests, not an elapsed estimate or local presentation", async t => {
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  for (const online of [true, false]) {
+    const pendingSummary = Promise.withResolvers(), pendingPaste = Promise.withResolvers();
+    const messages = [], spoken = [];
+    const hooks = loadPlatformContent([], "claude.ai", { initialScript, visibilityState: "hidden",
+      runtimeSendMessage: async message => {
+        messages.push(message.type);
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return pendingSummary.promise;
+        if (message.type === "TRANSFER_TO_DESTINATION") return pendingPaste.promise;
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false", "aria-busy": "true" } });
+    overlay.classList = { remove() {} }; overlay.style.display = "block";
+    hooks.registerElementId("context-generator-overlay", overlay); hooks.document.querySelector = () => null;
+    const announcer = new FakeElement();
+    Object.defineProperty(announcer, "textContent", { get: () => spoken.at(-1) || "", set: text => spoken.push(text) });
+    hooks.registerElementId("context-generator-handoff-announcer", announcer);
+    const text = "Claude conversation:\n\nUser: Synthetic test.".repeat(online ? 400 : 1);
+    const transfer = hooks.beginTransferAttempt("grok", "destination tile");
+    hooks.markCaptureDone(transfer, text);
+    const flow = hooks.runContextFlow("grok", Promise.resolve({ tabId: 42 }), text, transfer);
+    await new Promise(setImmediate);
+    if (online) {
+      assert.deepEqual(spoken, ["Preparing your summary."]);
+      t.mock.timers.tick(6000);
+      assert.deepEqual(spoken, ["Preparing your summary."], "cosmetic ticks never announce new work");
+      pendingSummary.resolve({ ok: true, summary: "Synthetic result." });
+    }
+    for (let i = 0; i < 100 && !messages.includes("TRANSFER_TO_DESTINATION"); i++) {
+      t.mock.timers.tick(10); await new Promise(setImmediate);
+    }
+    const expected = [...(online ? ["Preparing your summary."] : []), "Pasting into Grok."];
+    assert.deepEqual(spoken, expected, "short local carries never claim to call an online summarizer");
+    assert.equal(messages.filter(m => m === "SUMMARIZE_WITH_BACKEND").length, online ? 1 : 0);
+    assert.equal(messages.filter(m => m === "TRANSFER_TO_DESTINATION").length, 1);
+    pendingPaste.resolve({ ok: true, userSent: true, timing: { tabId: 42 } }); await flow;
+    assert.deepEqual(spoken.filter(Boolean), expected);
+    hooks.teardownContextGeneratorInstance();
+  }
+});
+
 clockTest("AI summary labels advance once from Thinking to a neutral pending label", (t) => {
   const { hooks, stage } = createHandoffCompletionFixture();
   const label = hooks.document.getElementById("context-generator-text-label");
@@ -1929,6 +2008,29 @@ test("DOM capture keeps short verified messages in short and long conversations"
   }
 });
 
+test("page capture reads source line breaks and does not import hidden labels into the handoff", async () => {
+  // Browsers render <br> and block boundaries on the live turn. A detached
+  // clone has no layout: its innerText is textContent, including hidden nodes.
+  const question = new FakeElement({ text: "Pass the last reply to my next chat.", attrs: { "data-message-author-role": "user" } });
+  const answer = new FakeElement({ text: "if ready:    ship()OLD_LABEL", attrs: { "data-message-author-role": "assistant" } });
+  answer.innerText = "if ready:\n    ship()";
+  const stop = new FakeElement({ tag: "button", attrs: { "data-testid": "stop-button" } });
+  const hooks = loadPlatformContent([question, answer, stop], "chatgpt.com");
+  await hooks.prepareSourceForCapture();
+  const capture = await hooks.scrapeConversationTextWhenReady();
+  assert.ok(capture.includes("ChatGPT: if ready:\n    ship()"), capture);
+  assert.doesNotMatch(capture, /OLD_LABEL/);
+});
+
+test("an empty rendered source turn does not recover the hidden raw text", () => {
+  const question = new FakeElement({ text: "Pass this actual message.", attrs: { "data-message-author-role": "user" } });
+  const hidden = new FakeElement({ text: "STALE_RENDERING", attrs: { "data-message-author-role": "assistant" } });
+  hidden.innerText = "";
+  const capture = loadPlatformContent([question, hidden], "chatgpt.com").scrapeConversationText();
+  assert.ok(capture.includes("Pass this actual message."));
+  assert.doesNotMatch(capture, /STALE_RENDERING/);
+});
+
 test("active-reply page snapshot retains short messages without waiting for generation", async () => {
   const question = new FakeElement({ text: `Long question ${"x".repeat(1300)}`, attrs: { "data-message-author-role": "assistant" } });
   const answer = new FakeElement({ text: "no", attrs: { "data-message-author-role": "user" } });
@@ -1979,6 +2081,60 @@ test("ChatGPT capture collapses duplicate DOM copies of the same conversation tu
 
   assert.equal((transcript.match(/User: One real request\./g) || []).length, 1);
   assert.equal((transcript.match(/ChatGPT: One real response\./g) || []).length, 1);
+});
+
+test("an unchanged rendered capture window compares each turn only once", () => {
+  const hooks = loadPlatformContent([], "claude.ai");
+  const rows = Array.from({ length: 160 }, (_, n) => ({
+    role: n % 2 ? "Claude" : "User", sourceId: "m" + n, text: n % 3 ? "Same reply." : "Repeat this request."
+  }));
+  let reads = 0;
+  const collected = rows.map(({ role, text, sourceId }) => ({ role, sourceId, get text() { reads++; return text; } }));
+  assert.equal(hooks.collectRenderedConversationTurns(collected, rows), 0);
+  assert.ok(reads <= rows.length * 2, "the fixed window must not rescan the whole conversation for every match");
+  assert.deepEqual(JSON.parse(JSON.stringify(collected)), rows);
+});
+
+test("capture still combines overlapping windows and growing messages of the same length in turns", () => {
+  const hooks = loadPlatformContent([], "claude.ai");
+  const prior = [{ role: "User", sourceId: "a", text: "Start" }, { role: "Claude", sourceId: "b", text: "One" }];
+  const later = [{ role: "Claude", sourceId: "b", text: "One new detail." }, { role: "User", sourceId: "c", text: "Start" }];
+  assert.equal(hooks.collectRenderedConversationTurns(prior, later), 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(prior)), [{ role: "User", sourceId: "a", text: "Start" }, ...later]);
+  const sameTextDifferentTurn = [{ role: "User", sourceId: "d", text: "Start" }];
+  assert.equal(hooks.collectRenderedConversationTurns(prior, sameTextDifferentTurn), 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(prior.at(-1))), sameTextDifferentTurn[0]);
+});
+
+test("ordered, identified ChatGPT turns align a moving window without allocating a quadratic table", () => {
+  const initialScript = compilePlatformContent(`
+    globalThis.Uint32Array = class extends Uint32Array {
+      constructor(size) { super(size); if (size > 32) window.largeAlignmentRows = (window.largeAlignmentRows || 0) + 1; }
+    };
+  ` + PLATFORM_CONTENT_SOURCE);
+  const hooks = loadPlatformContent([], "chatgpt.com", { initialScript });
+  const turn = index => ({ role: index % 2 ? "ChatGPT" : "User", sourceId: `message:${index}`,
+    text: index % 3 ? "A settled answer." : "The same words can occur in another real message." });
+  const before = Array.from({ length: 120 }, (_, i) => turn(i));
+  const next = Array.from({ length: 100 }, (_, i) => turn(i + 65));
+  next[15] = { ...next[15], text: next[15].text + " Keep this last requirement." };
+  assert.equal(hooks.collectRenderedConversationTurns(before, next), 45);
+  assert.equal(hooks.window.largeAlignmentRows || 0, 0);
+  assert.deepEqual(before.map(t => t.sourceId), Array.from({ length: 165 }, (_, i) => `message:${i}`));
+  assert.equal(before[80].text, next[15].text);
+  // Mixing an unmarked turn, a repeated identity or an out-of-order window must
+  // use the original tie-breaker. Do not guess at a new order or duplicate a row.
+  for (const mode of ["unmarked", "repeated", "reordered"]) {
+    const original = Array.from({ length: 100 }, (_, i) => turn(i));
+    const window = Array.from({ length: 80 }, (_, i) => turn(i + 20));
+    if (mode === "unmarked") delete window[1].sourceId;
+    if (mode === "repeated") window.splice(3, 0, { ...window[2] });
+    if (mode === "reordered") [window[3], window[4]] = [window[4], window[3]];
+    hooks.window.largeAlignmentRows = 0;
+    hooks.collectRenderedConversationTurns(original, window);
+    assert.ok(hooks.window.largeAlignmentRows > 0, mode);
+    assert.deepEqual(original.map(row => row.sourceId), Array.from({ length: 100 }, (_, i) => `message:${i}`), mode);
+  }
 });
 
 test("virtual sweep reduces 18 overlapping snapshots and 315 entries to the canonical 38-turn sequence", () => {
@@ -2093,6 +2249,33 @@ test("Claude keeps a 38-turn chat at 38 turns when its DOM exposes 299 message c
   assert.equal((transcript.match(/(?:User|Claude):/g) || []).length, 38);
   assert.match(transcript, /User: Real user turn 37/);
   assert.match(transcript, /Rendered assistant fragment 261/);
+});
+
+test("long rendered chats keep exact ordered turns without comparing every earlier sibling", () => {
+  // Count structural candidate lookups, not noisy wall time, in the isolated JS realm.
+  const initialScript = compilePlatformContent(`{
+    const original = Set.prototype.has;
+    window.candidateLookups = 0;
+    Set.prototype.has = function(value) {
+      if (value?.element && typeof value.role === "string" && typeof value.text === "string") window.candidateLookups++;
+      return original.call(this, value);
+    };
+  }\n${PLATFORM_CONTENT_SOURCE}`);
+  const elements = [], expected = [];
+  for (let i = 0; i < 320; i++) {
+    const role = i % 2 ? "assistant" : "user";
+    const text = i % 11 ? "A repeated conversation turn." : `Exact numbered turn #${i}.`;
+    const wrapper = new FakeElement({ tag: "article", text,
+      attrs: { "data-testid": `conversation-turn-${i}` } });
+    const authored = new FakeElement({ text, attrs: { "data-message-author-role": role } });
+    wrapper.appendChild(authored);
+    elements.push(wrapper, authored);
+    expected.push([role === "user" ? "User" : "ChatGPT", text, `testid:conversation-turn-${i}`]);
+  }
+  const h = loadPlatformContent(elements, "chatgpt.com", { initialScript });
+  assert.deepEqual(Array.from(h.getConversationTurns(), turn => [turn.role, turn.text, turn.sourceId]), expected);
+  assert.ok(h.window.candidateLookups > 0, "nested wrapper exercises real containment checks");
+  assert.ok(h.window.candidateLookups < elements.length * 8, `sibling scans grew to ${h.window.candidateLookups} lookups`);
 });
 
 function createVirtualizedChatElements({
@@ -2389,7 +2572,9 @@ for (const mode of ["inert", "disabled", "detached", "hidden", "before-write", "
     const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab, useRealTimers: true,
       sendMessageImpl: (_id, message) => message.type === "PASTE_CONTEXT"
         ? new Promise(resolve => hooks.runtimeMessageListeners[0](message, {}, resolve)) : { ok: true } });
+    const clipboard = [];
     const hooks = loadPlatformContent(elements, "claude.ai", { userAgent: "Chrome", visibilityState: "visible",
+      clipboardWrite: async text => { clipboard.push(text); },
       runtimeSendMessage: message => worker.request(message, { id: "cap-context-test", frameId: 0, tab: preparedTab }) });
     const notice = registerPasteBackupNotice(hooks);
     installRecoveryDialogDom(hooks);
@@ -2428,6 +2613,16 @@ for (const mode of ["inert", "disabled", "detached", "hidden", "before-write", "
       assert.equal(old.textContent, partial);
       assert.equal(sibling.value, "");
       assert.equal(notice["copy-again"].textContent, "Copy Summary");
+      assert.deepEqual(clipboard, [], "No automatic copy");
+      notice["copy-again"].replaceChildren = (...children) => { notice["copy-again"].children = children; };
+      await notice["copy-again"].onclick();
+      assert.deepEqual(clipboard, [carry], "Manual copy must give the full summary, not the partial draft");
+      assert.deepEqual(notice["copy-again"].children.map(child => child.textContent), ["✓ Copied"],
+        "Copy must take the successful path, not the clipboard-failure fallback");
+      assert.equal(writes, 1, "Copy must not retry the native paste");
+      assert.equal(old.textContent, partial);
+      assert.equal(sibling.value, "");
+      assert.equal(send.clicks, 0);
     }
     hooks.teardownContextGeneratorInstance();
   });
@@ -3009,6 +3204,45 @@ for (const [platform, hostname, pathname, user, assistant] of [
     assert.deepEqual(writes, []);
     assert.equal(editor.value, "This is the user's unsent draft");
     assert.equal(send.clicks, 0);
+  });
+}
+
+for (const [destination, host, pathname, marker, assistantMarker] of [
+  ["claude", "claude.ai", "/new", { "data-testid": "user-message" }, { class: "font-claude-response" }],
+  ["grok", "grok.com", "/", { "data-testid": "user-message" }, { "data-testid": "assistant-message" }],
+  ["deepseek", "chat.deepseek.com", "/a/chat", { "data-role": "user" }, { "data-role": "assistant" }]
+]) {
+  clockTest(`${destination}: a user message mentioning a welcome label protects the destination`, async () => {
+    const carry = "Exact fixture carry to keep";
+    const text = "If I open a new chat, the export fails with code E42.";
+    for (const [name, turn, blocked] of [
+      ["authored mention", new FakeElement({ attrs: marker, text }), true],
+      ["standalone label", new FakeElement({ attrs: marker, text: "New chat!" }), false],
+      ["quoted label only", new FakeElement({ attrs: marker, text: "“New chat”" }), false],
+      ["two welcome labels", new FakeElement({ attrs: marker, text: "New chat · Ask anything" }), false],
+      ["assistant-shaped welcome", new FakeElement({ attrs: assistantMarker, text: "Welcome! Start chatting by choosing a topic." }), false],
+      ["not an authored boundary", new FakeElement({ attrs: { "data-testid": "user-message-helper" }, text }), false]
+    ]) {
+      const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+      const send = new FakeElement({ tag: "button", attrs: { type: "submit", "aria-label": "Send" } });
+      const writes = []; editor.onValueSet = value => writes.push(value);
+      const hooks = loadPlatformContent([turn, editor, send], host, { pathname });
+      hooks.document.createElement = () => new FakeElement();
+      const modal = new FakeElement(), manual = new FakeElement({ tag: "textarea" });
+      hooks.registerElementId("context-generator-fallback-modal", modal);
+      hooks.registerElementId("context-generator-fallback-text", manual);
+      const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+        type: "PASTE_CONTEXT", destination, text: carry, deadlineAt: Date.now() + 10000
+      }, {}, resolve));
+      assert.equal(reply.ok, !blocked, name);
+      assert.deepEqual(writes, blocked ? [] : [carry], name);
+      assert.equal(send.clicks, 0, name);
+      if (blocked) {
+        assert.equal(reply.code, "destination_has_history", name);
+        assert.equal(modal.contextGeneratorDestinationCopy, true, name);
+        assert.equal(manual.value, carry, name);
+      }
+    }
   });
 }
 
@@ -4368,6 +4602,45 @@ clockTest("ChatGPT cannot release a paste for reload once a write has begun", as
   assert.equal(reply.ok, true, "Only the original writer may acknowledge this paste");
   assert.equal(writes, 1);
   assert.equal(input.value, "one carry");
+});
+
+clockTest("same-tab navigation cannot replay a draft the original destination may already hold", async () => {
+  const sourceTab = { id: 9, windowId: 1, url: "https://claude.ai/chat/source" };
+  for (const scenario of ["after write", "before editor", "legacy reply"]) {
+    const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    const send = new FakeElement({ tag: "button", text: "Send" });
+    const initial = [send];
+    if (scenario === "after write") initial.unshift(input);
+    let page, firstReply;
+    const writes = [], routes = [];
+    const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab: { id: 41, url: "https://chatgpt.com/", windowId: 1 },
+      useRealTimers: true, sendMessageImpl: async (tabId, message) => {
+        if (message.type !== "PASTE_CONTEXT") return { ok: true };
+        routes.push(tabId);
+        if (tabId !== 41) { writes.push(message.text); return { ok: true }; }
+        if (scenario === "legacy reply") return { ok: false, code: "conversation_changed" };
+        const pending = new Promise(resolve => page.runtimeMessageListeners[0](message, { id: "cap-context-test" }, resolve));
+        firstReply = await pending;
+        return firstReply;
+      } });
+    const change = () => page.popstate("/c/another");
+    page = loadPlatformContent(initial, "chatgpt.com", { pathname: "/", runtimeSendMessage: async message => {
+      if (message.type === "RECORD_PASTE_CHECKPOINT" && message.checkpoint === "searching" && scenario === "before editor") setTimeout(change, 5);
+      return { ok: true };
+    } });
+    installRecoveryDialogDom(page);
+    input.onValueSet = text => { writes.push(text); setTimeout(change, 5); };
+    const result = await worker.sendTransfer("chatgpt", 41, false, Date.now() + 30000, sourceTab);
+    if (scenario !== "legacy reply") assert.equal(firstReply.code, "conversation_changed", scenario);
+    const canRecover = scenario === "before editor";
+    assert.equal(result.ok, canRecover, scenario);
+    if (!canRecover) assert.equal(result.code, "paste_unconfirmed", scenario);
+    assert.equal(worker.operations.created.length, canRecover ? 1 : 0, scenario);
+    assert.equal(routes.length, canRecover ? 2 : 1, scenario);
+    assert.equal(writes.length, scenario === "legacy reply" ? 0 : 1, scenario);
+    assert.equal(send.clicks, 0, scenario);
+    page.teardownContextGeneratorInstance();
+  }
 });
 
 clockTest("DeepSeek must not re-offer destination Copy after Dismiss or a Send hidden by reload", async () => {
@@ -5892,6 +6165,67 @@ clockTest("paste recovery respects trusted Send, clear, Undo and edits", async (
   }
 });
 
+clockTest("changing source chat during an online summary frees the new chat without letting the old reply touch it", async t => {
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const transcript = "Synthetic source conversation. ".repeat(450);
+  for (const lateReply of [{ ok: true, summary: "Old A" }, { ok: false, code: "summary_failed" }]) {
+    const pendingA = Promise.withResolvers(), pendingB = Promise.withResolvers(), revealA = Promise.withResolvers();
+    const requests = [], pastes = [], cancellations = [], reveals = [], ends = [], focus = [];
+    const h = loadPlatformContent([], "claude.ai", { initialScript, pathname: "/chat/A", visibilityState: "hidden",
+      runtimeSendMessage: async message => {
+        if (message.type === "SUMMARIZE_WITH_BACKEND") {
+          requests.push(message.transferId);
+          return requests.length === 1 ? pendingA.promise : pendingB.promise;
+        }
+        if (message.type === "CANCEL_TRANSFER") cancellations.push(message);
+        if (message.type === "REVEAL_DESTINATION_PROGRESS") { reveals.push(message); return revealA.promise; }
+        if (message.type === "END_DESTINATION_PROGRESS") ends.push(message);
+        if (message.type === "ACTIVATE_DESTINATION_TAB") focus.push(message);
+        if (message.type === "TRANSFER_TO_DESTINATION") {
+          pastes.push([message.transferId, message.text]); return { ok: true, userSent: true, timing: { tabId: 42 } };
+        }
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(h);
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} }; h.registerElementId("context-generator-overlay", overlay);
+    h.document.querySelector = () => null;
+    const start = (trace, suffix, tabId) => {
+      // Selecting B opens its handoff overlay just as selecting A did.
+      overlay.style.display = "block"; overlay.setAttribute("aria-hidden", "false");
+      h.markCaptureDone(trace, transcript + suffix);
+      return h.runContextFlow("grok", Promise.resolve({ tabId }), transcript + suffix, trace);
+    };
+    const a = h.beginTransferAttempt("grok", "destination tile");
+    const flowA = start(a, "A", 41);
+    await new Promise(setImmediate);
+    h.navigate("/chat/A"); assert.equal(h.beginTransferAttempt("grok", "destination tile"), null);
+    h.runtimeMessageListeners[0]({ type: "SUMMARY_NEAR_END", transferId: a.id }, { id: "cap-context-test" }, () => {});
+    await new Promise(setImmediate);
+    assert.deepEqual(reveals.map(m => [m.transferId, m.tabId]), [[a.id, 41]]);
+    h.navigate("/chat/B");
+    assert.deepEqual(requests, [a.id], "a route change does not start new remote work");
+    const b = h.beginTransferAttempt("grok", "destination tile");
+    assert.ok(b, "B can start while A's summary request is still blocked");
+    assert.deepEqual(cancellations.map(m => [m.transferId, m.preserveDestination]), [[a.id, true]], "never close another tab");
+    const flowB = start(b, "B", 42);
+    await new Promise(setImmediate);
+    revealA.resolve({ ok: true, revealed: true }); pendingA.resolve(lateReply); await flowA;
+    assert.deepEqual(ends.map(m => [m.transferId, m.tabId, m.failed]), [[a.id, 41, false]], "silent cleanup belongs only to A");
+    assert.equal(a.earlyDestinationTabId, undefined);
+    assert.deepEqual(focus, [], "a late A response cannot bring its old tab forward");
+    assert.equal(h.beginTransferAttempt("grok", "destination tile"), null, "old completion cannot clear B's running lock");
+    assert.equal(b.cancelled, undefined);
+    assert.deepEqual(pastes, []);
+    pendingB.resolve({ ok: true, summary: "Correct B" }); await flowB;
+    assert.deepEqual(requests, [a.id, b.id]);
+    assert.deepEqual(pastes, [[b.id, "Correct B"]]);
+    h.teardownContextGeneratorInstance();
+  }
+});
+
 test("source cancellation releases its lock and prevents late summary or local-carry continuation", async () => {
   const messages = [];
   let finishSummary;
@@ -6209,6 +6543,98 @@ clockTest("a still-pending handoff clipboard call is logged as unconfirmed, neve
   assert.equal(recovery[1].stopConfirmed, true);
   assert.equal(recovery.some(message => message.checkpoint === "copy_failed"), false);
   assert.doesNotMatch(JSON.stringify(recovery), /PRIVATE/);
+});
+
+clockTest("dismissing the first-use tip once hides it across supported AI sites, not across browser profiles", async () => {
+  const key = "context-generator-onboarding-dismissed-v2";
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+  function profile() {
+    const values = {}, listeners = new Set(), writes = [];
+    return { writes, get: async k => ({ [k]: values[k] }), changed: listener => listeners.add(listener),
+      set: async record => {
+        writes.push(record);
+        Object.assign(values, record);
+        for (const listener of listeners) listener(Object.fromEntries(Object.entries(record).map(([k,v]) => [k,{newValue:v}])), "local");
+      } };
+  }
+  function page(host, store) {
+    const hooks = loadPlatformContent([], host, { storageGet: store.get, storageSet: store.set, onStorageListener: store.changed });
+    const siteValues = new Map();
+    hooks.window.localStorage = { getItem: k => siteValues.get(k) ?? null, setItem: (k,v) => siteValues.set(k,v) };
+    installRecoveryDialogDom(hooks);
+    const orb = hooks.document.createElement("button");
+    orb.id = "context-generator-bubble";
+    hooks.document.body.appendChild(orb);
+    const getTip = () => hooks.document.getElementById("context-generator-onboarding");
+    return { hooks, show: () => hooks.maybeShowOnboardingNudge(orb),
+      visible: () => getTip()?.style.display === "flex", dismiss: () => getTip().children.at(-1).click(), siteValues };
+  }
+  const shared = profile(), src = page("claude.ai", shared), openDestination = page("chatgpt.com", shared);
+  src.show(); openDestination.show();
+  await sleep(750);
+  assert.equal(src.visible(), true, "New users can discover the orb.");
+  assert.equal(openDestination.visible(), true);
+  src.dismiss();
+  src.dismiss();
+  await sleep(40);
+  assert.equal(src.visible(), false);
+  assert.equal(openDestination.visible(), false, "A destination that was already open should not keep coaching.");
+  for (const host of ["gemini.google.com", "grok.com", "chat.deepseek.com"]) {
+    const dest = page(host, shared); dest.show();
+    await sleep(750);
+    assert.equal(dest.visible(), false, "Do not repeat the same tip on " + host);
+  }
+  assert.deepEqual(JSON.parse(JSON.stringify(shared.writes)), [{ [key]: true }], "One local boolean, not chat content or an account ID.");
+  const fresh = page("chatgpt.com", profile()); fresh.show(); await sleep(750);
+  assert.equal(fresh.visible(), true, "A new profile still sees the tip.");
+});
+
+clockTest("first-use preference never blocks the orb or resurrects a retired page", async () => {
+  let release, readCount = 0;
+  const hooks = loadPlatformContent([], "claude.ai", { storageGet: () => {
+    readCount++; return new Promise(resolve => { release = resolve; });
+  } });
+  installRecoveryDialogDom(hooks);
+  const orb = hooks.document.createElement("button"); orb.id = "context-generator-bubble";
+  hooks.document.body.appendChild(orb);
+  for (let i = 0; i < 8; i++) hooks.maybeShowOnboardingNudge(orb);
+  assert.equal(readCount, 1);
+  assert.equal(orb.disabled, undefined);
+  await new Promise(resolve => setTimeout(resolve, 800));
+  assert.equal(hooks.document.getElementById("context-generator-onboarding"), null, "Never flash a dismissed tip while the preference is unknown.");
+  hooks.teardownContextGeneratorInstance();
+  release({});
+  await new Promise(resolve => setTimeout(resolve, 800));
+  assert.equal(hooks.document.getElementById("context-generator-onboarding"), null);
+});
+
+clockTest("first-use tip respects a legacy site dismissal and recovers if extension storage fails", async () => {
+  const key = "context-generator-onboarding-dismissed-v2", values = new Map([[key, "true"]]);
+  let readCount = 0, writes = 0;
+  const setup = () => {
+    const h = loadPlatformContent([], "claude.ai", { storageGet: async () => { throw Error("Unavailable"); },
+      storageSet: async () => { writes++; throw Error("Unavailable"); } });
+    installRecoveryDialogDom(h);
+    h.window.localStorage = { getItem: k => { readCount++; return values.get(k); }, setItem: (k,v) => values.set(k,v) };
+    const orb = h.document.createElement("button"); orb.id = "context-generator-bubble";
+    h.document.body.appendChild(orb); return { h, orb };
+  };
+  const old = setup();
+  for (let i = 0; i < 6; i++) old.h.maybeShowOnboardingNudge(old.orb);
+  await new Promise(resolve => setTimeout(resolve, 800));
+  assert.equal(old.h.document.getElementById("context-generator-onboarding"), null);
+  assert.equal(readCount, 1, "Don't synchronously read website storage every time the composer moves.");
+  assert.equal(writes, 0, "An origin's pre-existing flag is never promoted to a profile preference.");
+  values.clear();
+  const fresh = setup();
+  fresh.h.maybeShowOnboardingNudge(fresh.orb);
+  await new Promise(resolve => setTimeout(resolve, 800));
+  const tip = fresh.h.document.getElementById("context-generator-onboarding");
+  assert.equal(tip.style.display, "flex");
+  tip.children.at(-1).click();
+  await new Promise(setImmediate);
+  assert.equal(tip.style.display, "none");
+  assert.equal(values.get(key), "true");
 });
 
 function installRecoveryDialogDom(hooks) {
@@ -6717,8 +7143,10 @@ clockTest("a verified native paste does not ask the same editor to insert the ca
 });
 
 clockTest("Claude notifies a confirmed silent native insertion without requesting a second edit", async () => {
-  const carry = "First line of an unsent carry.\nOriginal second line.";
-  for (const mode of ["silent", "silent-false-return", "trusted", "no native write", "existing draft"]) {
+  const plain = "First line of an unsent carry.\nOriginal second line.";
+  for (const mode of ["silent", "silent-false-return", "silent CRLF", "changed punctuation", "trusted", "no native write", "existing draft"]) {
+    const carry = mode === "silent CRLF" ? plain.replace("\n", "\r\n") : plain;
+    const rendered = mode === "changed punctuation" ? plain.replace(".", "!") : plain;
     const draft = mode === "existing draft" ? "My unsent draft." : "";
     const editor = new FakeElement({ text: draft, attrs: { contenteditable: "true", class: "tiptap ProseMirror", role: "textbox" } });
     editor.isContentEditable = true;
@@ -6726,7 +7154,7 @@ clockTest("Claude notifies a confirmed silent native insertion without requestin
     const sourceTab = { id: 8, url: "https://claude.ai/chat/synthetic", windowId: 1 };
     const tab = { id: 41, url: "https://claude.ai/new", windowId: 1 };
     let dst, deliveries = 0, commands = 0, writes = 0, model = draft;
-    const events = [];
+    const events = [], clipboard = [];
     const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab: tab, useRealTimers: true,
       sendMessageImpl: (_id, message) => {
         if (message.type !== "PASTE_CONTEXT") return { ok: true };
@@ -6734,7 +7162,9 @@ clockTest("Claude notifies a confirmed silent native insertion without requestin
         return new Promise(resolve => dst.runtimeMessageListeners[0](message, {}, resolve));
       } });
     dst = loadPlatformContent([editor, send], "claude.ai", { pathname: "/new", userAgent: "Chrome",
+      clipboardWrite: async text => clipboard.push(text),
       runtimeSendMessage: msg => worker.request(msg, { id: "cap-context-test", frameId: 0, tab }) });
+    const notice = registerPasteBackupNotice(dst);
     installRecoveryDialogDom(dst);
     editor.focus = () => { dst.document.activeElement = editor; };
     dst.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
@@ -6742,7 +7172,7 @@ clockTest("Claude notifies a confirmed silent native insertion without requestin
     dst.document.execCommand = (command, _ui, data) => {
       assert.equal(command, "insertText"); commands++;
       if (mode === "no native write") return false;
-      writes++; editor.textContent = data;
+      writes++; editor.textContent = mode === "changed punctuation" ? data.replace(".", "!") : data.replace(/\r\n/g, "\n");
       if (mode === "trusted") dst.dispatchDocumentEvent("input", { target: editor, isTrusted: true });
       return mode !== "silent-false-return";
     };
@@ -6765,11 +7195,17 @@ clockTest("Claude notifies a confirmed silent native insertion without requestin
       assert.deepEqual(events, [], mode);
     } else {
       assert.equal(result.ok, true, mode);
-      assert.equal(editor.textContent, carry, mode);
-      assert.equal(model, carry, mode);
+      assert.equal(editor.textContent, rendered, mode);
+      assert.equal(model, rendered, mode);
       assert.equal(writes, mode === "no native write" ? 0 : 1, mode);
       assert.equal(commands, mode === "no native write" ? 2 : 1, mode);
-      assert.deepEqual(events, mode === "no native write" ? ["beforeinput", "input", "change"] : ["input", "change"], mode);
+      assert.deepEqual(events, ["no native write", "changed punctuation"].includes(mode) ? ["beforeinput", "input", "change"] : ["input", "change"], mode);
+    }
+    if (mode === "silent CRLF") {
+      await notice["copy-again"].onclick();
+      assert.deepEqual(clipboard, [carry], "Copy Summary preserves the original line endings");
+      assert.equal(editor.textContent, rendered);
+      assert.equal(send.clicks, 0);
     }
     dst.teardownContextGeneratorInstance();
   }
@@ -8440,7 +8876,7 @@ clockTest("an in-flight picker paste belongs to its original source chat, not me
   const transcript = "Ordinary synthetic source text. ".repeat(380);
   const carry = "This is the exact unsent summary from the original chat.";
   for (const mode of ["steady", "hash only", "before write", "tab snapshot only", "away and back",
-    "after write", "after acknowledgement", "restart unchanged", "restart changed"]) {
+    "after write", "after acknowledgement", "restart unchanged", "restart changed", "pending chat", "pending fragment"]) {
     const original = "https://chatgpt.com/c/source-a";
     const sourceTab = { id: 8, windowId: 1, url: original };
     const searched = Promise.withResolvers(), finished = Promise.withResolvers();
@@ -8469,6 +8905,16 @@ clockTest("an in-flight picker paste belongs to its original source chat, not me
         if (message.type === "TRANSFER_TO_DESTINATION") {
           workerReply = await worker.request(message, sender(sourceTab));
           if (mode === "after acknowledgement") change("/c/source-b");
+          // Commit the pending navigation only after the worker made its write decision.
+          if (sourceTab.pendingUrl) {
+            const next = new URL(sourceTab.pendingUrl);
+            delete sourceTab.pendingUrl;
+            if (mode === "pending chat") change(next.pathname);
+            else {
+              sourceTab.url = next.href;
+              worker.changeTabUrl(sourceTab.id, next.href);
+            }
+          }
           return workerReply;
         }
         if (["PREPARE_DESTINATION", "ACTIVATE_DESTINATION_TAB", "REVEAL_DESTINATION_PROGRESS",
@@ -8500,6 +8946,8 @@ clockTest("an in-flight picker paste belongs to its original source chat, not me
     if (["before write", "tab snapshot only", "away and back", "restart changed"].includes(mode)) {
       change("/c/source-b", mode !== "tab snapshot only");
       if (mode === "away and back") change("/c/source-a");
+    } else if (mode === "pending chat" || mode === "pending fragment") {
+      sourceTab.pendingUrl = mode === "pending chat" ? "https://chatgpt.com/c/source-b" : original + "#turn";
     } else if (mode === "hash only") {
       sourceTab.url += "#turn"; worker.changeTabUrl(sourceTab.id, sourceTab.url);
     }
@@ -8508,8 +8956,8 @@ clockTest("an in-flight picker paste belongs to its original source chat, not me
     elements.unshift(editor);
     await finished.promise;
     await source.delay(20);  // allow the terminal receipt and any copy UI to settle
-    const blocked = ["before write", "tab snapshot only", "away and back", "restart changed"].includes(mode);
-    const sourceStayed = ["steady", "hash only", "restart unchanged"].includes(mode);
+    const blocked = ["before write", "tab snapshot only", "away and back", "restart changed", "pending chat"].includes(mode);
+    const sourceStayed = ["steady", "hash only", "restart unchanged", "pending fragment"].includes(mode);
     assert.deepEqual(writes, blocked ? [] : [carry], mode);
     assert.equal(workerReply.ok, !blocked, mode);
     assert.equal(receipt.status, blocked ? "cancelled" : "completed", mode);
