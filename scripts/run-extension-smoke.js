@@ -609,7 +609,7 @@ function providerPlacementFixture(platform) {
   </style></head><body><form data-testid="composer">${content}</form></body></html>`;
 }
 
-function destinationFixture() {
+function destinationFixture({ holdEditor = false } = {}) {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -666,6 +666,7 @@ function destinationFixture() {
       });
       mountGeminiComposer();
     } else if (${process.env.CAP_CONTEXT_DRAFT_TRANSFER_SMOKE === "1"}) document.querySelector("textarea").value = "My existing draft";
+    if (${holdEditor}) document.querySelector("textarea").readOnly = true;
     window.__capContextSmokeStatusHistory = [];
     window.__capContextSmokeBodyReplaced = false;
     window.__capContextSmokeCueMounts = 0;
@@ -675,8 +676,8 @@ function destinationFixture() {
       const text = document.getElementById("context-generator-destination-status")?.textContent;
       const history = window.__capContextSmokeStatusHistory;
       if (text && history.at(-1) !== text) history.push(text);
-      if (text?.startsWith("Polishing your summary")) window.__capContextSmokeWakeComposer?.();
-      if (${EARLY_HANDOFF_SMOKE} && text?.startsWith("Polishing your summary") && !window.__capContextSmokeBodyReplaced) {
+      if (text?.startsWith("Pasting your context")) window.__capContextSmokeWakeComposer?.();
+      if (${EARLY_HANDOFF_SMOKE} && text?.startsWith("Pasting your context") && !window.__capContextSmokeBodyReplaced) {
         window.__capContextSmokeBodyReplaced = true;
         // Model a destination replacing its body during initial hydration.
         const replacement = document.body.cloneNode(false);
@@ -686,7 +687,7 @@ function destinationFixture() {
     }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
     document.getElementById("send-button").addEventListener("click", () => { window.__capContextSmokeSendClicks += 1; });
     if (${EARLY_HANDOFF_STREAM_SMOKE}) {
-      // Keep the composer disabled until the post-activation cue. DevTools can
+      // Keep the composer disabled until the actual paste cue. DevTools can
       // alter visibilityState; verify native tab/window focus separately below.
       const editor = document.querySelector("textarea");
       editor.disabled = true;
@@ -1002,24 +1003,19 @@ async function startFixtureServer() {
       state.summaryRequests.push(JSON.parse(rawBody));
       const validated = validateSummarizeRequest({ headers: request.headers, body: rawBody });
       assert.equal(validated.ok, true, `Installed extension must satisfy the actual backend input contract (${validated.code || "accepted"}).`);
-      if ((ESCAPE_SMOKE && state.summaryRequests.length === 1)
+      if ((ESCAPE_SMOKE === "source" && state.summaryRequests.length === 1)
         || (SOURCE_RELOAD_SMOKE && [1, 3].includes(state.summaryRequests.length))) {
         state.summaryPending = true;
         state.summaryCancelled = false;
         response.writeHead(200, { "Access-Control-Allow-Origin": "*", "Content-Type": "application/x-ndjson" });
-        response.write(`${JSON.stringify({ type: "delta", text: ESCAPE_SMOKE === "destination"
-          ? "📦 KEY CONTEXT\nVerified fixture context.\n🔁 NEXT STEP\n" : "Halfway through the fixture summary." })}\n`);
+        response.write(`${JSON.stringify({ type: "delta", text: "Halfway through the fixture summary." })}\n`);
         // Keep a real response body open until the installed worker aborts it.
         await new Promise(resolve => response.once("close", resolve));
         state.summaryCancelled = !response.writableFinished;
         state.summaryPending = false;
         return;
       }
-      if (EARLY_HANDOFF_SMOKE && !EARLY_HANDOFF_STREAM_SMOKE) {
-        state.summaryPending = true;
-        await new Promise(resolve => setTimeout(resolve, 31000));
-        state.summaryPending = false;
-      }
+      if (EARLY_HANDOFF_SMOKE && !EARLY_HANDOFF_STREAM_SMOKE) await holdHandoffSummary(state, response, 31000);
       const summaryTelemetry = state.summaryRequests.at(-1)?.telemetry;
       // UI-only modes also accept an unattributed summary: optional
       // initial storage may time out without blocking the actual transfer.
@@ -1044,8 +1040,7 @@ async function startFixtureServer() {
           await new Promise(resolve => setTimeout(resolve, 100));
           state.summaryNearEndAt = Date.now();
           response.write(`${JSON.stringify({ type: "delta", text: " STEP\nReply only:" })}\n`);
-          await new Promise(resolve => setTimeout(resolve, 5000));
-          state.summaryPending = false;
+          await holdHandoffSummary(state, response, 8000);
         }
         response.end(`${JSON.stringify({ type: "result", data: payload })}\n`);
       } else response.end(JSON.stringify(payload));
@@ -1202,7 +1197,7 @@ async function startFixtureServer() {
     if (url.pathname === "/destination") {
       state.destinationRequests++;
       response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-      response.end(destinationFixture());
+      response.end(destinationFixture({ holdEditor: ESCAPE_SMOKE === "destination" && state.destinationRequests === 1 }));
       return;
     }
     response.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
@@ -1640,6 +1635,26 @@ async function verifyEmptyChatError(session, browserSession, state, { removeTurn
   })()`);
 }
 
+// Bound both deliberate stalls even if a failed check never releases them.
+async function holdHandoffSummary(state, response, limitMs) {
+  state.summaryPending = true;
+  try {
+    await new Promise(resolve => {
+      const release = () => {
+        clearTimeout(timeout);
+        response.removeListener("close", release);
+        resolve();
+      };
+      const timeout = setTimeout(release, limitMs);
+      state.releaseHandoffSummary = release;
+      response.once("close", release);
+    });
+  } finally {
+    state.releaseHandoffSummary = null;
+    state.summaryPending = false;
+  }
+}
+
 async function verifyEscapeCancellation({ sourceSession, devToolsPort, origin, state, destinationSessions }) {
   await sourceSession.call("Emulation.setFocusEmulationEnabled", { enabled: false });
   const start = `(() => {
@@ -1647,14 +1662,16 @@ async function verifyEscapeCancellation({ sourceSession, devToolsPort, origin, s
     [...document.querySelectorAll(".context-generator-destination-tile")].find(tile => tile.textContent.includes("Claude")).click();
   })()`;
   await sourceSession.evaluate(start);
-  await waitFor(() => state.summaryPending, "a pending streamed summary to cancel");
+  if (ESCAPE_SMOKE === "source") await waitFor(() => state.summaryPending, "a pending streamed summary to cancel");
   const target = await waitFor(async () => (await getTargets(devToolsPort)).find(item => item.type === "page" && item.url.startsWith(origin + "/destination")), "the prepared Escape destination");
   const destination = await CdpSession.connect(target.webSocketDebuggerUrl);
   destinationSessions.set(target.id, destination);
   await destination.call("Runtime.enable");
   const session = ESCAPE_SMOKE === "destination" ? destination : sourceSession;
   if (ESCAPE_SMOKE === "destination") {
-    await waitFor(() => destination.evaluate('document.getElementById("context-generator-destination-status")?.textContent.startsWith("Polishing")'), "the revealed summary waiting cue");
+    await waitFor(() => destination.getExtensionContextId()
+      && destination.evaluate("window.__capSmokeSearchingForEditor(null)", destination.getExtensionContextId()),
+    "the active destination paste waiting for its editor");
   }
   assert.equal(await destination.evaluate('document.querySelector("textarea").value'), "");
   assert.equal(await destination.evaluate("window.__capContextSmokeSendClicks"), 0);
@@ -1676,36 +1693,51 @@ async function verifyEscapeCancellation({ sourceSession, devToolsPort, origin, s
     await sourceSession.call("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
   }
   try {
-    await waitFor(async () => !(await getTargets(devToolsPort)).some(item => item.id === target.id), "the extension-created destination tab to close", SMOKE_TIMEOUT_MS, 20);
+    await waitFor(async () => !(await getTargets(devToolsPort)).some(item => item.id === target.id),
+      "the extension-created destination tab to close", SMOKE_TIMEOUT_MS, 20);
   } catch (error) {
     try { error.message += `\nNative Escape observations: ${JSON.stringify(await session.evaluate("window.__capSmokeEscapeKeys"))}`; } catch {}
     throw error;
   }
   const escapeCloseMs = Date.now() - escapeStartedAt;
   destinationSessions.delete(target.id);
-  await waitFor(() => state.summaryCancelled, "the worker closing the real summary socket");
+  if (ESCAPE_SMOKE === "source") await waitFor(() => state.summaryCancelled, "the worker closing the real summary socket");
   const latest = await waitFor(() => sourceSession.evaluate("chrome.storage.local.get('context-generator-last-transfer-stats-v1').then(v => v['context-generator-last-transfer-stats-v1'])", sourceSession.getExtensionContextId()).then(value => value?.failure === "Transfer cancelled." ? value : null), "the cancelled source receipt");
   assert.equal(latest.status, "failed");
   const terminal = await waitFor(() => state.telemetryRequests.findLast(payload => payload.status === "failed"), "cancelled transfer telemetry");
   assert.equal(terminal.failure_reason, "user_cancelled");
   assert.equal(state.summaryRequests.length, 1);
-  // A second real transfer must succeed without recreating the cancelled tab.
-  // This also catches late callbacks resetting a newer attempt's lock.
+  // A second real transfer in the same chat must succeed without recreating
+  // the cancelled tab. This catches callbacks resetting a newer attempt's lock.
   await sourceSession.call("Page.bringToFront");
   await sourceSession.call("Emulation.setFocusEmulationEnabled", { enabled: true });
+  const nextTurn = "Synthetic follow-up after destination cancellation.";
+  if (ESCAPE_SMOKE === "destination") {
+    // The first summary completed before destination Escape. Add a real
+    // fixture turn so the next attempt needs a new summary, not a cache hit.
+    await sourceSession.evaluate(`(() => {
+      const turn = document.createElement("article");
+      turn.dataset.messageAuthorRole = "user";
+      turn.textContent = ${JSON.stringify(nextTurn)};
+      document.querySelector("main").append(turn);
+    })()`);
+  }
   await sourceSession.evaluate(start);
   await waitFor(() => state.summaryRequests.length === 2, "the next admitted summary request");
-  await waitFor(async () => {
+  if (ESCAPE_SMOKE === "destination") assert.ok(JSON.stringify(state.summaryRequests[1]).includes(nextTurn),
+    "The next request includes the added source turn in the same conversation.");
+  const recovered = await waitFor(async () => {
     for (const next of (await getTargets(devToolsPort)).filter(item => item.type === "page" && item.url.startsWith(origin + "/destination") && item.id !== target.id)) {
       let nextSession = destinationSessions.get(next.id);
       if (!nextSession) { nextSession = await CdpSession.connect(next.webSocketDebuggerUrl); destinationSessions.set(next.id, nextSession); await nextSession.call("Runtime.enable"); }
-      if (await nextSession.evaluate('document.querySelector("textarea")?.value') === SUMMARY_TEXT) return true;
+      if (await nextSession.evaluate('document.querySelector("textarea")?.value') === SUMMARY_TEXT) return nextSession;
     }
     return false;
   }, "successful delivery from the next attempt");
+  assert.equal(await recovered.evaluate("window.__capContextSmokeSendClicks"), 0);
   assert.equal((await getTargets(devToolsPort)).some(item => item.id === target.id), false);
   assert.equal(state.destinationRequests, 2, "Cancellation must not create another recovery tab.");
-  process.stdout.write(`✓ Trusted Escape in ${ESCAPE_SMOKE}: destination tab closed in ${escapeCloseMs}ms, summary socket aborted; source stays open and next transfer succeeds.\n`);
+  process.stdout.write(`✓ Trusted Escape in ${ESCAPE_SMOKE}: cancellation verified in ${escapeCloseMs}ms, no write and the next transfer succeeds.\n`);
 }
 
 async function verifySourceReloadReport({ sourceSession, sourceTargetId, browserSession, devToolsPort, origin, state, destinationSessions, telemetryFixture }) {
@@ -1803,72 +1835,66 @@ async function verifyEarlyHandoff({ sourceSession, devToolsPort, origin, state, 
     await fs.promises.mkdir(path.dirname(HANDOFF_SCREENSHOT_PATH), { recursive: true });
     await fs.promises.writeFile(HANDOFF_SCREENSHOT_PATH.replace(/\.png$/, "-source.png"), Buffer.from(shot.data, "base64"));
   }
-  const early = await waitFor(async () => {
-    for (const target of (await getTargets(devToolsPort)).filter(target => target.type === "page" && target.url.startsWith(origin + "/destination"))) {
-      let session = destinationSessions.get(target.id);
-      if (!session) {
-        session = await CdpSession.connect(target.webSocketDebuggerUrl);
-        destinationSessions.set(target.id, session);
-        await session.call("Runtime.enable");
-      }
-      const status = await session.evaluate('({ text: document.getElementById("context-generator-destination-status")?.textContent, value: document.querySelector("textarea")?.value })');
-      if (status.text !== "Polishing your summary…\nIt will be pasted here when it’s ready." || status.value !== "") continue;
-      // Query native tab/window state: DevTools page attachment can influence
-      // document.visibilityState even when the extension activated the tab.
-      const worker = (await getTargets(devToolsPort)).find(item => item.type === "service_worker" && item.url.endsWith("/background.js"));
-      if (!worker) continue;
-      const workerSession = await CdpSession.connect(worker.webSocketDebuggerUrl);
-      try {
-        const focus = await workerSession.evaluate(`(async () => {
-          const tab = (await chrome.tabs.query({})).find(tab => tab.url === ${JSON.stringify(target.url)});
-          return tab && { active: tab.active, focused: (await chrome.windows.get(tab.windowId)).focused };
-        })()`);
-        if (focus?.active && focus?.focused) return { session, status };
-      } finally { workerSession.close(); }
-    }
-    return null;
-  }, "the early destination reveal before summary completion", 25000);
-  assert.equal(state.summaryPending, true, "Polishing precedes the real summary response.");
-  if (EARLY_HANDOFF_STREAM_SMOKE) {
-    assert.ok(state.summaryNearEndAt && Date.now() - state.summaryNearEndAt < 2500,
-      "The stream hint reveals before the 15-second countdown threshold.");
-    assert.equal(await early.session.evaluate("window.__capContextSmokeComposerWaking"), true,
-      "Native focus starts destination composer hydration.");
-  }
-  assert.equal(await early.session.evaluate("document.readyState"), "complete");
-  assert.equal(await early.session.evaluate("window.__capContextSmokeLoadFinished"), true);
-  assert.equal(await early.session.evaluate("window.__capContextSmokeCueMounts"), 1, "The waiting message mounts once after page load.");
-  assert.equal(await early.session.evaluate("window.__capContextSmokeBodyReplaced"), true);
-  const visibleCue = await early.session.evaluate(`(() => {
-    const cue = document.getElementById("context-generator-destination-status");
-    const rect = cue.getBoundingClientRect();
-    const style = getComputedStyle(cue);
-    return rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.bottom <= innerHeight
-      && style.visibility === "visible" && style.display !== "none" && Number(style.opacity) > 0;
-  })()`);
-  assert.equal(visibleCue, true, "The cue stays visible through destination hydration and the native tab switch.");
-  if (HANDOFF_SCREENSHOT_PATH) {
-    await fs.promises.mkdir(path.dirname(HANDOFF_SCREENSHOT_PATH), { recursive: true });
-    const shot = await early.session.call("Page.captureScreenshot", { format: "png" });
-    await fs.promises.writeFile(HANDOFF_SCREENSHOT_PATH, Buffer.from(shot.data, "base64"));
-  }
-  process.stdout.write("✓ Near-end reveal focuses the prepared tab while the real summary is pending; composer remains empty.\n");
-  await waitFor(async () => await early.session.evaluate('document.querySelector("textarea")?.value') === SUMMARY_TEXT, "the exact real handoff paste");
+  const target = await waitFor(async () => (await getTargets(devToolsPort))
+    .find(item => item.type === "page" && item.url.startsWith(origin + "/destination")), "the prepared inactive destination");
+  const session = await CdpSession.connect(target.webSocketDebuggerUrl);
+  destinationSessions.set(target.id, session);
+  await session.call("Runtime.enable");
+  const sourceUrl = await sourceSession.evaluate("location.href");
+  const focusState = async () => {
+    const worker = (await getTargets(devToolsPort)).find(item => item.type === "service_worker" && item.url.endsWith("/background.js"));
+    if (!worker) return null;
+    const workerSession = await CdpSession.connect(worker.webSocketDebuggerUrl);
+    try {
+      return await workerSession.evaluate(`(async () => {
+        const tabs = await chrome.tabs.query({});
+        const source = tabs.find(tab => tab.url === ${JSON.stringify(sourceUrl)});
+        const dest = tabs.find(tab => tab.url === ${JSON.stringify(target.url)});
+        return source && dest && { sourceActive: source.active, destinationActive: dest.active,
+          focusedWindow: (await chrome.windows.get(dest.windowId)).focused };
+      })()`);
+    } finally { workerSession.close(); }
+  };
+  await waitFor(() => state.releaseHandoffSummary, "the pending final summary gate");
+  try {
+    if (EARLY_HANDOFF_STREAM_SMOKE) await waitFor(() => state.summaryNearEndAt, "the old stream preview trigger");
+    else await waitFor(() => sourceSession.evaluate(`(() => {
+      const text = document.querySelector('[aria-label="Estimated time remaining"]')?.textContent || "";
+      return /^~[1-5]s$/.test(text);
+    })()`), "the old five-second focus threshold", 31000);
+    // Allow the old asynchronous focus/cue path to run while the fixture
+    // deliberately withholds the final result. Not a delay in the extension.
+    await new Promise(resolve => setTimeout(resolve, 700));
+    assert.equal(state.summaryPending, true);
+    assert.deepEqual(await focusState(), { sourceActive: true, destinationActive: false, focusedWindow: true });
+    assert.deepEqual(await session.evaluate(`({
+      copy: document.getElementById("context-generator-error-overlay")?.style.display === "flex",
+      cue: !!document.getElementById("context-generator-destination-status"),
+      value: document.querySelector("textarea")?.value
+    })`), { copy: false, cue: false, value: "" });
+    process.stdout.write("✓ The destination preloads without focus, a status cue, or a draft while the final summary is held.\n");
+  } finally { state.releaseHandoffSummary?.(); }
+
+  await waitFor(async () => await session.evaluate('document.querySelector("textarea")?.value') === SUMMARY_TEXT, "the exact real handoff paste");
+  assert.deepEqual(await focusState(), { sourceActive: false, destinationActive: true, focusedWindow: true });
   const history = await waitFor(async () => {
-    const values = await early.session.evaluate("window.__capContextSmokeStatusHistory");
+    const values = await session.evaluate("window.__capContextSmokeStatusHistory");
     return values.some(text => text.startsWith("Context ready.")) ? values : null;
   }, "the verified ready cue");
-  assert.ok(history.indexOf("Polishing your summary…\nIt will be pasted here when it’s ready.") < history.indexOf("Pasting your context...."));
-  assert.equal(await early.session.evaluate("window.__capContextSmokeSendClicks"), 0);
+  assert.ok(history.includes("Pasting your context...."));
+  assert.ok(!history.some(text => text.startsWith("Polishing your summary")));
+  if (EARLY_HANDOFF_STREAM_SMOKE) assert.equal(await session.evaluate("window.__capContextSmokeComposerWaking"), true);
+  assert.equal(await session.evaluate("window.__capContextSmokeBodyReplaced"), true);
+  assert.equal(await session.evaluate("window.__capContextSmokeSendClicks"), 0);
   assert.equal(state.summaryRequests.length, 1);
   assert.equal(state.destinationRequests, 1, "The extension never reloads the prepared destination.");
-  assert.equal(await early.session.evaluate("window.__capContextSmokeCueMounts"), 2, "Only waiting and paste cues mount; ready updates the paste cue.");
+  assert.equal(await session.evaluate("window.__capContextSmokeCueMounts"), 1, "Only the real paste cue mounts; verified ready updates it.");
   assert.equal(destinationSessions.size, 1, "One prepared destination, no duplicate recovery.");
   if (HANDOFF_SCREENSHOT_PATH) {
-    const shot = await early.session.call("Page.captureScreenshot", { format: "png" });
-    await fs.promises.writeFile(HANDOFF_SCREENSHOT_PATH.replace(/\.png$/, "-ready.png"), Buffer.from(shot.data, "base64"));
+    const shot = await session.call("Page.captureScreenshot", { format: "png" });
+    await fs.promises.writeFile(HANDOFF_SCREENSHOT_PATH, Buffer.from(shot.data, "base64"));
   }
-  process.stdout.write("✓ Polishing → real paste → verified ready; exact text, one summary, one destination, no Send click.\n");
+  process.stdout.write("✓ Finished summary → paste focus → verified ready; exact draft, one tab and no Send.\n");
 }
 
 async function verifyGeminiLargePaste({ sourceSession, devToolsPort, origin, state, destinationSessions }) {

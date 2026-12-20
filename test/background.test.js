@@ -763,10 +763,10 @@ test("streaming summary stays pending through previews and preserves the final r
   assert.equal(fetches, 1);
 });
 
-test("stream near-end hints handle split headings, retries and shared live sources without forwarding text", async (t) => {
+test("stream headings stay private and shared live sources must wait for the final result", async t => {
   const encoder = new TextEncoder();
   const progressMessages = [];
-  let controller, fetches = 0;
+  let controller, fetches = 0, completed = 0;
   t.after(() => { try { controller?.close(); } catch {} });
   const sendSummary = loadBackgroundForSummaryTest(async () => {
     fetches++;
@@ -775,44 +775,28 @@ test("stream near-end hints handle split headings, retries and shared live sourc
   }, { tabs: [{ id: 9 }, { id: 10 }, { id: 11 }], progressMessages });
   const first = sendSummary("shared streamed chat", null, 9);
   await new Promise(setImmediate);
-  const second = sendSummary("shared streamed chat", null, 10);
+  const second = sendSummary("shared streamed chat", null, 10).then(result => { completed++; return result; });
   await new Promise(setImmediate);
   const chunk = events => controller.enqueue(encoder.encode(events.map(event => JSON.stringify(event) + "\n").join("")));
   chunk([{ type: "delta", text: "📦 KEY CONTEXT\nPrivate preview" }, { type: "reset" }, { type: "delta", text: "\n🔁 NEXT STEP\n" }]);
   await new Promise(setImmediate);
-  assert.equal(progressMessages.length, 0, "A discarded attempt cannot complete the new attempt's headings.");
   await sendSummary.closeTab(9);
   assert.equal((await first).code, "user_cancelled");
   chunk([{ type: "reset" }, { type: "delta", text: "📦 KEY CON" }]);
   chunk([{ type: "delta", text: "TEXT\nPrivate preview\n🔁 NEXT" }]);
   await new Promise(setImmediate);
-  assert.equal(progressMessages.length, 0);
   chunk([{ type: "delta", text: " STEP\nReply only:" }]);
   await new Promise(setImmediate);
-  assert.deepEqual(progressMessages.map(({ tabId, message }) => ({ tabId, ...message })),
-    [{ tabId: 10, type: "SUMMARY_NEAR_END", transferId: "summary-10" }]);
-  const late = sendSummary("shared streamed chat", null, 11);
+  const late = sendSummary("shared streamed chat", null, 11).then(result => { completed++; return result; });
   await new Promise(setImmediate);
-  chunk([{ type: "delta", text: "More final instruction" }]);
-  await new Promise(setImmediate);
-  assert.equal(progressMessages.length, 2, "Each live waiter gets one text-free hint, including a late joiner.");
-  assert.equal(progressMessages[1].tabId, 11);
+  assert.equal(progressMessages.length, 0, "Neither completed-looking headings nor a late joiner reveal the destination.");
+  assert.equal(completed, 0, "The carry still has no final result.");
   chunk([{ type: "result", data: { summary: "Accepted complete carry" } }]);
   controller.close();
   assert.equal((await second).summary, "Accepted complete carry");
   assert.equal((await late).summary, "Accepted complete carry");
+  assert.equal(completed, 2);
   assert.equal(fetches, 1);
-});
-
-test("a final result buffered with preview headings skips optional near-end messaging", async () => {
-  const progressMessages = [];
-  const sendSummary = loadBackgroundForSummaryTest(async () => new Response([
-    { type: "delta", text: "📦 KEY CONTEXT\nContext\n🔁 NEXT STEP\n" },
-    { type: "result", data: { summary: "Already finished" } }
-  ].map(event => JSON.stringify(event) + "\n").join(""), { headers: { "content-type": "application/x-ndjson" } }),
-  { tabs: [{ id: 9 }], progressMessages });
-  assert.equal((await sendSummary("buffered summary", null, 9)).summary, "Already finished");
-  assert.equal(progressMessages.length, 0);
 });
 
 for (const format of ["stream", "json"]) test(`summary response retry: a broken ${format} body restarts once and discards the old result`, async () => {
@@ -1237,169 +1221,34 @@ test("a new transfer opens and delivers after Escape on every destination", asyn
   }
 });
 
-test("near-end reveal is text-free and subsequent delivery never steals focus again", async () => {
+test("preloading and legacy progress messages never focus the destination before actual paste", async () => {
   for (const destination of ["claude", "chatgpt", "grok", "gemini", "deepseek"]) {
     const sourceTab = { id: 9, windowId: 1, index: 0 };
-    const harness = loadBackgroundForTransferTest({ sourceTab });
+    let activated = 0;
+    const harness = loadBackgroundForTransferTest({ sourceTab,
+      windowUpdateImpl: async () => { activated++; return {}; },
+      sendMessageImpl: async (_id, message) => {
+        if (message.type === "PASTE_CONTEXT") {
+          const requiresFocus = destination !== "deepseek";
+          assert.equal(activated, requiresFocus ? 1 : 0, destination);
+        }
+        return { ok: true };
+      } });
     const prepared = await harness.prepare(destination, sourceTab);
-    const reveal = await harness.revealDestination(destination, prepared.tabId, sourceTab);
-    assert.equal(reveal.ok, true, destination);
-    const progress = harness.operations.sent.find(({ message }) => message.type === "SHOW_TRANSFER_PROGRESS");
-    assert.equal(progress.message.phase, "polishing");
-    assert.equal(Object.hasOwn(progress.message, "text"), false);
-    assert.equal(harness.operations.sent.filter(({ message }) => message.type === "SHOW_TRANSFER_PROGRESS").length, 1,
-      "Show the waiting cue once after native activation.");
-    assert.equal(harness.operations.updated.length, 1);
-    assert.equal(harness.operations.sent.some(({ message }) => message.type === "PASTE_CONTEXT"), false);
+    assert.equal(prepared.ok, true, destination);
+    assert.equal(harness.operations.created[0].options.active, false, destination);
+    assert.equal((await harness.revealDestination(destination, prepared.tabId, sourceTab)).revealed, false, destination);
+    await harness.endProgress(prepared.tabId, sourceTab);
+    assert.equal(activated, 0, destination);
+    assert.equal(harness.operations.updated.length, 0, destination);
+    assert.deepEqual(harness.operations.sent.filter(({ message }) => message.type !== "CONTEXT_GENERATOR_PING"), [], destination);
     const response = await harness.sendTransfer(destination, prepared.tabId, false, null, sourceTab);
     assert.equal(response.ok, true, destination);
-    assert.equal(harness.operations.updated.length, 1, destination + ": no second focus while delivering");
-    assert.equal(harness.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 1);
-    assert.equal((await harness.activateDestination(destination, prepared.tabId, null, sourceTab)).ok, true);
-    assert.equal(harness.operations.updated.length, 1, "Final reveal also respects the earlier switch.");
+    assert.equal(harness.operations.updated.length, 1, destination);
+    assert.equal(activated, 1, destination);
+    assert.equal(harness.operations.created.length, 1, destination);
+    assert.equal(harness.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 1, destination);
   }
-});
-
-test("early reveal waits for native navigation and document readiness before showing one cue", async () => {
-  for (const waitingOn of ["load", "pending navigation", "document"]) {
-    const sourceTab = { id: 9, windowId: 1, index: 0 };
-    let readinessChecks = 0;
-    const harness = loadBackgroundForTransferTest({ sourceTab, sendMessageImpl: async (_tabId, message) => {
-      if (message.type === "CHECK_TRANSFER_PROGRESS_READY") {
-        readinessChecks++;
-        assert.equal(harness.operations.updated.length, 0, "Readiness never focuses the tab.");
-        if (waitingOn === "document" && readinessChecks === 1) return { ok: false, code: "destination_loading" };
-      }
-      if (message.type === "SHOW_TRANSFER_PROGRESS") assert.equal(harness.operations.updated.length, 1);
-      return { ok: true };
-    } });
-    const prepared = await harness.prepare("claude", sourceTab);
-    const tab = harness.operations.created[0].tab;
-    if (waitingOn === "load") tab.status = "loading";
-    if (waitingOn === "pending navigation") tab.pendingUrl = tab.url;
-    const reveal = harness.revealDestination("claude", prepared.tabId, sourceTab);
-    assert.equal(harness.operations.updated.length, 0);
-    setTimeout(() => { tab.status = "complete"; delete tab.pendingUrl; }, 0);
-    assert.equal((await reveal).ok, true, waitingOn);
-    assert.equal(harness.operations.sent.filter(({ message }) => message.type === "SHOW_TRANSFER_PROGRESS").length, 1);
-    assert.ok(readinessChecks >= (waitingOn === "document" ? 2 : 1));
-    assert.equal(harness.operations.created.length, 1);
-    assert.ok(harness.operations.updated.every(({ options }) => !Object.hasOwn(options, "url")), "Focus never reloads or navigates the destination.");
-  }
-});
-
-test("ending a pending early reveal prevents later focus without cancelling real delivery", async () => {
-  const sourceTab = { id: 9, windowId: 1, index: 0 };
-  const harness = loadBackgroundForTransferTest({ sourceTab });
-  const prepared = await harness.prepare("claude", sourceTab);
-  const tab = harness.operations.created[0].tab;
-  tab.status = "loading";
-  const reveal = harness.revealDestination("claude", prepared.tabId, sourceTab);
-  await new Promise(setImmediate);
-  await harness.endProgress(prepared.tabId, sourceTab);
-  tab.status = "complete";
-  const result = await reveal;
-  assert.equal(harness.operations.updated.length, 0, "A finished/failed summary must not trigger a late optional switch.");
-  assert.equal(result.revealed, false);
-  assert.equal(harness.operations.sent.some(({ message }) => message.type === "SHOW_TRANSFER_PROGRESS"), false);
-  assert.equal((await harness.sendTransfer("claude", prepared.tabId, false, null, sourceTab)).ok, true);
-  assert.equal(harness.operations.updated.length, 1, "Real delivery keeps its normal activation.");
-});
-
-test("stopping an already-submitted activation completes window focus without a second switch", async () => {
-  const sourceTab = { id: 9, windowId: 1, index: 0 };
-  let acknowledge, submitted, focuses = 0;
-  const started = new Promise(resolve => { submitted = resolve; });
-  const harness = loadBackgroundForTransferTest({ sourceTab,
-    tabUpdateImpl: () => { submitted(); return new Promise(resolve => { acknowledge = resolve; }); },
-    windowUpdateImpl: async () => { focuses++; return {}; }
-  });
-  const prepared = await harness.prepare("claude", sourceTab);
-  const reveal = harness.revealDestination("claude", prepared.tabId, sourceTab);
-  await started;
-  await harness.endProgress(prepared.tabId, sourceTab);
-  acknowledge({ id: prepared.tabId, windowId: 1 });
-  assert.equal((await reveal).revealed, true);
-  assert.equal(focuses, 1, "An acknowledged tab switch must finish its native window focus.");
-  assert.equal(harness.operations.sent.some(({ message }) => message.type === "SHOW_TRANSFER_PROGRESS"), false);
-  assert.equal((await harness.sendTransfer("claude", prepared.tabId, false, null, sourceTab)).ok, true);
-  assert.equal(harness.operations.updated.length, 1);
-  assert.equal(focuses, 1);
-});
-
-test("navigation during the readiness reply cannot trigger an early switch", async () => {
-  const sourceTab = { id: 9, windowId: 1, index: 0 };
-  const harness = loadBackgroundForTransferTest({ sourceTab, sendMessageImpl: async (_tabId, message) => {
-    if (message.type === "CHECK_TRANSFER_PROGRESS_READY") harness.operations.created[0].tab.url = "https://claude.ai/chat/saved";
-    return { ok: true };
-  } });
-  const prepared = await harness.prepare("claude", sourceTab);
-  assert.equal((await harness.revealDestination("claude", prepared.tabId, sourceTab)).ok, false);
-  assert.equal(harness.operations.updated.length, 0);
-});
-
-test("an early window-focus failure retains ordinary focused-paste recovery", async () => {
-  const sourceTab = { id: 9, windowId: 1, index: 0 };
-  let focuses = 0;
-  const harness = loadBackgroundForTransferTest({ sourceTab, windowUpdateImpl: async () => {
-    if (++focuses === 1) throw new Error("Window focus failed");
-    return {};
-  } });
-  const prepared = await harness.prepare("claude", sourceTab);
-  assert.equal((await harness.revealDestination("claude", prepared.tabId, sourceTab)).ok, false);
-  assert.equal((await harness.sendTransfer("claude", prepared.tabId, false, null, sourceTab)).ok, true);
-  assert.equal(focuses, 2);
-});
-
-clockTest("a destination that stays loading expires readiness without switching or showing a cue", async () => {
-  const sourceTab = { id: 9, windowId: 1, index: 0 };
-  const harness = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true });
-  const prepared = await harness.prepare("claude", sourceTab);
-  harness.operations.created[0].tab.status = "loading";
-  assert.equal((await harness.revealDestination("claude", prepared.tabId, sourceTab)).ok, false);
-  assert.equal(harness.operations.updated.length, 0);
-  assert.equal(harness.operations.sent.some(({ message }) => message.type === "SHOW_TRANSFER_PROGRESS"), false);
-});
-
-test("a status failure after switching never causes a second focus during paste", async () => {
-  const sourceTab = { id: 9, windowId: 1, index: 0 };
-  let progressRequests = 0;
-  const harness = loadBackgroundForTransferTest({ sourceTab, sendMessageImpl: async (_tabId, message) => {
-    if (message.type === "SHOW_TRANSFER_PROGRESS") { progressRequests++; return { ok: false }; }
-    return { ok: true };
-  } });
-  const prepared = await harness.prepare("claude", sourceTab);
-  assert.equal((await harness.revealDestination("claude", prepared.tabId, sourceTab)).ok, false);
-  assert.equal(progressRequests, 1);
-  assert.equal(harness.operations.updated.length, 1);
-  assert.equal((await harness.sendTransfer("claude", prepared.tabId, false, null, sourceTab)).ok, true);
-  assert.equal(harness.operations.updated.length, 1);
-});
-
-test("early reveal rejects unrelated, navigated and closed destinations", async () => {
-  const sourceTab = { id: 9, windowId: 1, index: 0 };
-  for (const variant of ["unrelated", "navigated", "closed", "expired"]) {
-    const harness = loadBackgroundForTransferTest({ sourceTab });
-    const prepared = await harness.prepare("chatgpt", sourceTab);
-    const created = harness.operations.created[0].tab;
-    if (variant === "navigated") created.url = "https://chatgpt.com/c/saved-chat";
-    if (variant === "closed") await harness.closeTab(prepared.tabId);
-    const result = await harness.revealDestination("chatgpt",
-      variant === "unrelated" ? 999 : prepared.tabId, sourceTab,
-      variant === "expired" ? Date.now() - 1 : Date.now() + 10000);
-    assert.equal(result.ok, false, variant);
-    assert.equal(harness.operations.updated.length, 0, variant);
-    assert.equal(harness.operations.sent.some(({ message }) => message.type === "SHOW_TRANSFER_PROGRESS"), false, variant);
-  }
-});
-
-test("a failed early focus clears its status and retains normal paste recovery", async () => {
-  const sourceTab = { id: 9, windowId: 1, index: 0 };
-  const harness = loadBackgroundForTransferTest({ sourceTab, updateError: true });
-  const prepared = await harness.prepare("claude", sourceTab);
-  assert.equal((await harness.revealDestination("claude", prepared.tabId, sourceTab)).ok, false);
-  assert.ok(harness.operations.sent.some(({ message }) => message.type === "FINISH_TRANSFER_PROGRESS"));
-  assert.equal(harness.operations.sent.some(({ message }) => message.type === "PASTE_CONTEXT"), false);
 });
 
 test("focused delivery switches once and never reactivates after verification", async () => {
