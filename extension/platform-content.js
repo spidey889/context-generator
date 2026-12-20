@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-direct-picker-handoff-v308";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-direct-picker-handoff-v310";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -2470,7 +2470,22 @@
   }
 
   function getDestinationConversationMessages() {
-    return getConversationTurns({ destinationHistory: true }).filter(isUsefulConversationTurn);
+    return getConversationTurns({ destinationHistory: true }).filter((turn) => {
+      if (isUsefulConversationTurn(turn)) return true;
+      // A real user can quote a welcome label. An inferred author class, an
+      // assistant-shaped greeting, or the label by itself is still not history.
+      if (turn.role !== "User" || !["claude", "grok", "deepseek"].includes(currentPlatform.id)) return false;
+      const el = turn.element;
+      const userMarker = el.matches("[data-role='user' i], [data-role='human' i], [data-message-author-role='user' i], [data-message-author-role='human' i]")
+        || (currentPlatform.id !== "deepseek" && el.matches("[data-testid='user-message' i]"));
+      if (!userMarker || el.closest(SHORT_TURN_CONTROL_SELECTOR)) return false;
+      const text = el.querySelector(SHORT_TURN_CONTROL_SELECTOR) ? getCleanVisibleText(el, SHORT_TURN_CONTROL_SELECTOR) : turn.text;
+      return cleanText(text).toLowerCase().replace(/\u2019/g, "'")
+        .split(/[\n.!?…;:|•·–—]+/u).some(part => {
+          const words = part.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+          return words.length > 0 && !EMPTY_START_SCREEN_TEXTS.includes(words);
+        });
+    });
   }
 
   function scrollSourceConversationToTop() {
@@ -4506,7 +4521,10 @@
     // An editor may consume beforeinput as a request for a second insertion.
     // Claude's native insertText can complete without a trusted input event;
     // use exact visible readback, not the command result or a partial match.
-    const exactClaudeNativeWrite = destination.id === "claude" && hasText && editorVerificationCache?.actualText === text;
+    // Rich editors can render a Windows CRLF as one LF. All other characters must still match.
+    const nativeReadback = editorVerificationCache?.actualText;
+    const exactClaudeNativeWrite = destination.id === "claude" && hasText && (nativeReadback === text
+      || (nativeReadback?.length < text.length && text.includes("\r\n") && nativeReadback === text.replace(/\r\n/g, "\n")));
     let target = element;
     if (!hasText) {
       if (!prepareRetry(denseGemini)) return false;

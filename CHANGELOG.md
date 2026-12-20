@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Ignore welcome labels, not the user's message.** On Claude, Grok and DeepSeek landing pages an actual user turn that mentioned “new chat” was dropped from the check for an empty conversation. With a ready editor this allowed automatic paste beside the message. The same fixture stopped on changing “new” to “different”. The destination check now retains a structurally marked user turn with additional words; standalone labels, greeting controls and ambiguous wrappers keep their prior behavior. The carry remains available for manual copy without modifying the editor.
+
 - **Release the transfer when its source chat changes during an online summary (#298).** A second chat in the same tab could stay locked while the original summary was pending.
   The page noticed the chat change, but the source transfer held its lock until the outstanding summary replied.
   Release that lock on navigation and cancel the old summary waiter while keeping the destination tab open.
@@ -157,7 +159,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 - **Avoid a second edit request after a confirmed native paste.** A single paste could fill the same composer twice if it handled the full-text synthetic `beforeinput` sent after the native write.
   Check for the browser's own input event in the same composer and a successful readback before omitting only that extra event.
-  Keep the existing `input` and `change` notifications, silent fallbacks, ownership checks and Copy Summary.
+  Claude’s native text command can complete silently. A complete visible readback there also suppresses the extra edit request (#273).
+  The original exact comparison missed a complete multiline carry when Windows CRLF line endings rendered as LF. Match only that conversion, never partial words, punctuation differences or general whitespace normalization.
+  Keep the existing `input` and `change` notifications, no-write fallbacks, ownership checks and the original Copy Summary.
+  In a synthetic Chromium-style worker-to-Claude flow, the CRLF mismatch produced two copies from one transfer. The same controlled editor now retains a single complete multiline draft without Send; the real-site frequency is unknown.
   The offline regression uses both native command paths across the five adapters and exercises the silent fallback notifications. An installed Firefox fixture reproduces one unsent draft with the fix; the live site that triggered the report is unverified.
 
 - **Do not wait for the local remote-settings cache before a paste (#179).** A synthetic DeepSeek transfer timed out without reaching its editor when a local settings save stalled after an allow was already validated.
