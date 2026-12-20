@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-claude-native-crlf-v309";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-picker-admission-v311";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -8679,26 +8679,7 @@
       addOwnedEventListener(button, "click", (event) => {
         event.preventDefault();
         event.stopPropagation();
-        if (button.dataset.contextGeneratorLoading === "true") return;
-        button.dataset.contextGeneratorLoading = "true";
-        button.setAttribute("aria-busy", "true");
-        sheet.dataset.contextGeneratorPhase = "choosing";
-        sheet.querySelectorAll(".context-generator-destination-tile").forEach((tile) => {
-          if (tile === button) tile.dataset.contextGeneratorSelected = "true";
-          else tile.dataset.contextGeneratorDismissed = "true";
-        });
-        // Inline importance beats Dark Reader's injected attribute rules. Keep the
-        // selected treatment inline too, so it still wins over idle/hover colors.
-        button.style.setProperty("border-color", "rgba(210,190,241,0.62)", "important");
-        button.style.setProperty("background", "linear-gradient(135deg,rgba(155,123,215,0.2),rgba(255,255,255,0.055))", "important");
-        button.style.setProperty("box-shadow", "inset 0 1px 0 rgba(255,255,255,0.11),0 12px 30px rgba(0,0,0,0.22),0 0 28px rgba(141,108,207,0.16)", "important");
-        spinner.style.display = "block";
-        sheet.setAttribute("aria-busy", "true");
-        sheet.querySelectorAll(".context-generator-destination-tile").forEach((tile) => {
-          tile.tabIndex = -1;
-          tile.setAttribute("aria-disabled", "true");
-        });
-        detail.textContent = "Opening…";
+        if (isRunning || !isDestinationSheetOpen()) return;
         startDestinationTransfer(option.id);
       });
 
@@ -8814,16 +8795,14 @@
     hideOnboardingNudge();
     hideClaudeLimitNudge();
     const existingSheet = document.getElementById(DESTINATION_SHEET_ID);
-    if (existingSheet?.style.display === "block") {
+    if (isDestinationSheetOpen()) {
       if (!openOnly) {
         hideDestinationSheet();
         return;
       }
       // Repeated toolbar clicks or a retried acknowledgement must reuse prefetch.
-      if (existingSheet.getAttribute("aria-hidden") !== "true") {
-        existingSheet.focus?.({ preventScroll: true });
-        return;
-      }
+      existingSheet.focus?.({ preventScroll: true });
+      return;
     }
 
     const sheet = ensureDestinationSheet();
@@ -8877,8 +8856,7 @@
       destinationSheetAnimationFrame = null;
       destinationSheetWarmupTimer = setTimeout(() => {
         destinationSheetWarmupTimer = null;
-        const sheet = document.getElementById(DESTINATION_SHEET_ID);
-        if (isRunning || !isDestinationSheetOpen() || sheet?.getAttribute("aria-hidden") === "true"
+        if (isRunning || !isDestinationSheetOpen()
             || destinationSheetPathname !== window.location.pathname
             || sourceUrl !== window.location.href || pickerJsonCapture) return;
         warmDestinationConnections();
@@ -9028,6 +9006,12 @@
     // can expand from the same place instead of popping into the viewport center.
     await delay(DESTINATION_TRANSFER_PRESS_MS);
     checkTransferDeadline(trace);
+    rememberDestinationSheetOrigin();
+    hideDestinationSheet({ preserveBackdrop: true, restoreFocus: false });
+    await delay(DESTINATION_HANDOFF_OVERLAP_MS);
+  }
+
+  function rememberDestinationSheetOrigin() {
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
     const sheetRect = sheet?.getBoundingClientRect?.();
     pendingHandoffOrigin = sheetRect
@@ -9038,8 +9022,6 @@
           height: sheetRect.height
         }
       : null;
-    hideDestinationSheet({ preserveBackdrop: true, restoreFocus: false });
-    await delay(DESTINATION_HANDOFF_OVERLAP_MS);
   }
 
   function warmDestinationConnections() {
@@ -9075,7 +9057,7 @@
 
   function isDestinationSheetOpen() {
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
-    return Boolean(sheet && sheet.style.display === "block");
+    return Boolean(sheet && sheet.style.display === "block" && sheet.getAttribute("aria-hidden") !== "true");
   }
 
   function shouldPreserveClaudePicker() {
@@ -9554,7 +9536,11 @@
       // A validated worker reply supersedes the page's bootstrap cache, even
       // if that disk read hasn't finished. Without a reply, retain the startup
       // barrier: an unread cached stop must not become an implicit allow.
-      if (!await refreshRemoteControls()) await remoteControlsReady;
+      const controls = refreshRemoteControls();
+      // Replace the picker on the same click without claiming capture yet:
+      // updated controls can require the DOM even for an initially saved chat.
+      showOverlay(destinationId, { replacePicker: true, checkingSource: true });
+      if (!await controls) await remoteControlsReady;
       checkTransferDeadline(trace);
       const hasSavedConversation = hasSavedSourceConversation();
       const useClaudeJson = hasSavedConversation && currentPlatform.id === "claude" && jsonCaptureEnabled();
@@ -9578,19 +9564,16 @@
         rejectEmptyChat();
         return;
       }
-      // Selection starts the handoff even when the prefetched native read is
-      // still pending. Preserve its ownership while the picker fades away.
-      await transitionDestinationSheetToHandoff(trace);
+      // Only the admitted attempt may advance the card or announce capture.
+      // Presentation never gates the authorized tab or the capture.
       checkTransferDeadline(trace);
-      showOverlay(destinationId);
-      releaseDestinationSheetBackdrop();
+      startHandoffCapturePresentation(destinationId);
       reportCaptureProgress(trace, useClaudeJson || useChatGptJson || useNetworkJson ? `${currentPlatform.id}-json` : "structured");
       advanceTransferTelemetryStage(trace, "capture_started");
       if (!useClaudeJson && !useChatGptJson && !useNetworkJson) await prepareSourceForCapture();
       checkTransferDeadline(trace);
 
       markTransferTrace(trace, "capture start");
-      setHandoffProgress("capture", "active");
       let conversationText;
       if (useClaudeJson || useChatGptJson || useNetworkJson) {
         updateTransferDiagnostics(trace, { last_operation: "capture_json" }, "capture_json");
@@ -9683,7 +9666,7 @@
       recordTransferFailureDiagnostics(trace, createDiagnosticError(NO_CONVERSATION_ERROR_MESSAGE, "no_conversation"));
       markTransferTrace(trace, `failed: ${NO_CONVERSATION_ERROR_MESSAGE}`);
       finishTransferTrace(trace, "no_conversation");
-      resetRunningFlag();
+      resetRunningFlag({ immediate: true });
       showErrorOverlay(NO_CONVERSATION_ERROR_MESSAGE);
     }
   }
@@ -10433,7 +10416,17 @@
     announcer.textContent = message;
   }
 
-  function showOverlay(destinationId = null) {
+  function startHandoffCapturePresentation(destinationId) {
+    const destinationName = getPlatform(destinationId)?.name || "destination";
+    // Start the existing capture cue at admission, not during a slow settings
+    // reply. When it is still pending, the first paint can refine this timestamp.
+    if (handoffCapturePresentation) handoffCapturePresentation.paintedAt = getNow();
+    announceHandoffStage(`Starting transfer to ${destinationName}.`);
+    setHandoffProgress("capture", "active", destinationName);
+  }
+
+  function showOverlay(destinationId = null, { replacePicker = false, checkingSource = false } = {}) {
+    if (replacePicker) rememberDestinationSheetOrigin();
     traceChatGptCapture("handoff");
     hideErrorOverlay(undefined, { immediate: true });
     ensureFloatingOverlay();
@@ -10452,18 +10445,20 @@
       overlay.dataset.contextGeneratorDestinationName = destinationName;
       overlay.setAttribute("aria-hidden", "false");
       overlay.setAttribute("aria-busy", "true");
-      announceHandoffStage(`Starting transfer to ${destinationName}.`);
+      announceHandoffStage(checkingSource ? "Checking chat." : `Starting transfer to ${destinationName}.`);
       const capturePresentation = { paintedAt: null };
       handoffCapturePresentation = capturePresentation;
-      setHandoffProgress("capture", "active", destinationName);
+      setHandoffProgress(checkingSource ? "checking" : "capture", "active", destinationName);
       stopHandoffCountdown();
       overlay.classList.remove("context-generator-handoff-entering");
-      overlay.style.opacity = "0";
+      // Make the card readable as soon as it replaces the picker. Only the
+      // movement depends on an animation frame, not whether the card is visible.
+      overlay.style.opacity = replacePicker ? "1" : "0";
       overlay.style.display = "flex";
       overlay.style.transform = getHandoffStartTransform(overlay);
       pendingHandoffOrigin = null;
       if (scrim) {
-        scrim.style.opacity = "0";
+        scrim.style.opacity = replacePicker ? "1" : "0";
         scrim.style.display = "block";
       }
       if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
@@ -10481,6 +10476,11 @@
           if (scrim) scrim.style.opacity = "1";
         });
       }
+    }
+
+    if (replacePicker) {
+      hideDestinationSheet({ immediate: true, preserveBackdrop: true, restoreFocus: false });
+      releaseDestinationSheetBackdrop();
     }
 
     if (bubble) {
@@ -10570,7 +10570,7 @@
 
   function getHandoffProgressState(stageId, phase = "active", destinationName = "destination") {
     const requestedIndex = HANDOFF_STAGES.findIndex((stage) => stage.id === stageId);
-    const currentIndex = requestedIndex >= 0 ? requestedIndex : 0;
+    const currentIndex = stageId === "checking" ? -1 : Math.max(0, requestedIndex);
     const currentIsDone = phase === "done";
 
     return HANDOFF_STAGES.map((stage, index) => {
@@ -10591,6 +10591,7 @@
 
   function getHandoffProgressStatusText(stageId, phase = "active", destinationName = "destination", trace = activeTransferTrace) {
     const safeDestinationName = destinationName || "destination";
+    if (stageId === "checking") return "Checking chat";
     if (phase === "done") {
       if (stageId === "capture") return "Chat captured";
       if (stageId === "summary") return "Summary ready";
@@ -10839,7 +10840,7 @@
         return;
       }
     }
-    if (stageId !== "capture") handoffCapturePresentation = null;
+    if (stageId !== "capture" && stageId !== "checking") handoffCapturePresentation = null;
     if (stageId !== "capture" || phase === "done") clearDomCaptureNotice();
 
     const resolvedDestinationName = destinationName

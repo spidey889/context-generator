@@ -41,6 +41,7 @@ function loadTransferFlow(overrides) {
     pickerJsonCapture: null, pendingJsonCapture: Promise.resolve(), instanceActive: true,
     chatGptDebugSequence: 0,
     document: { getElementById: () => null },
+    startHandoffCapturePresentation() {},
     getConversationTurns: () => [],
     isSourceReplyInProgress: () => false,
     isHandoffOverlayVisible: () => false,
