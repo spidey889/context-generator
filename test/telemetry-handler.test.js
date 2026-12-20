@@ -48,6 +48,33 @@ function relayEnv(t) {
   });
 }
 
+test("relay and Edge accept shipped versions and reject text suffixes before forwarding or writing", async t => {
+  relayEnv(t);
+  const edge = await edgeHarness();
+  let forwarded = 0;
+  global.fetch = async (_url, options) => {
+    forwarded++;
+    return edge.send(options.body);
+  };
+  const headers = { "content-type": "application/json", "x-cap-context-client": "cap-context-extension/1" };
+  for (const version of ["1.4.38", "40", require("../extension/manifest.json").version]) {
+    const res = response();
+    await relay({ method: "POST", headers, body: payload({ extension_version: version }) }, res);
+    assert.equal(res.code, 204, version);
+    assert.equal(edge.calls.at(-1).args.p_extension_version, version);
+  }
+  for (const version of ["1.2.3+synthetic-chat-words", "40.0.1-private", "40+text", "41", "1.2", "1.2.3.4",
+    "01.2.3", "1.2.65536", "0.0.0", 40]) {
+    const body = payload({ extension_version: version });
+    const res = response();
+    await relay({ method: "POST", headers, body }, res);
+    assert.equal(res.code, 400, String(version));
+    assert.equal((await edge.send(body)).status, 400, String(version));
+  }
+  assert.equal(forwarded, 3);
+  assert.equal(edge.calls.length, 3);
+});
+
 test("public Supabase credentials cannot reach the privileged writer", async () => {
   const edge = await edgeHarness();
   const response = await edge.send(payload(), { apikey: "public-key", "x-cap-context-relay": "" });

@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-20
 
+- Restrict telemetry versions to three numeric manifest components and the published `40` exception. The relay and Edge previously allowed free-form text in version suffixes and rejected `40`.
+
 - **Keep picker motion and Copy feedback responsive.** On a long open chat, optional history warmup did a full rendered-history scan during the picker animation. With 280 synthetic turns at 2× CPU throttling, it took 38–60 ms; the picker now skips just the optional warmup above 160 rendered candidates and still reads the full history on selection.
   The clipboard write already started on the Copy click. The confirmation used to fade in from invisible, so it could look late after copying finished. A confirmed copy now starts visibly and settles with a small movement, without changing clipboard, cancellation, or paste behavior.
   In three offline Chromium checks per speed, after a mocked clipboard resolved, readable confirmation fell from a median 157 ms to 13 ms at normal speed and from 200 ms to 19 ms at 2× throttling. These are synthetic browser timings, not measurements from Windows, live AI pages, or the operating-system clipboard.

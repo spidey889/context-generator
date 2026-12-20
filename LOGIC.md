@@ -292,6 +292,8 @@ A native insertion that emits a trusted input event in its composer and passes r
 
 ## Telemetry and local receipts
 
+The relay and Edge accept `extension_version` as the historical Store version `40` or three numeric manifest components such as `40.0.1`. Both reject text suffixes before writing telemetry.
+
 **Start with one attempt ID.** [Client diagnostics](extension/transfer-diagnostics.js) → [worker outbox](extension/background.js) → [Vercel relay](api/telemetry.js) → [Supabase Edge](supabase/functions/transfer-telemetry/handler.mjs) → [SQL migrations](supabase/migrations/). The backend host is `context-generator-five.vercel.app`. The Supabase project is `cap-context-telemetry`.
 
 1. Read `status`, `last_stage` and `failure_reason`. Match the installed `extension_version` to the source before using file and line numbers. A `started` row has no terminal report. Do not count it as a confirmed failure.

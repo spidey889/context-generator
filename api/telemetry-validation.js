@@ -85,6 +85,15 @@ function validateTelemetryRequest(req) {
   return { ok: true, payload, requestBytes };
 }
 
+// Store release 40 was a one-off. Other shipped manifests use three numeric components.
+function isExtensionVersion(value) {
+  if (value === "40") return true;
+  if (typeof value !== "string" || value.length > 17) return false;
+  const parts = value.split(".");
+  return parts.length === 3 && value !== "0.0.0"
+    && parts.every(part => /^(?:0|[1-9]\d{0,4})$/.test(part) && Number(part) <= 65535);
+}
+
 function validateTelemetryPayload(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   if (Object.keys(input).some((key) => !TELEMETRY_KEYS.has(key))) return null;
@@ -120,7 +129,7 @@ function validateTelemetryPayload(input) {
 
   const failureReason = input.status === "failed" ? input.failure_reason : null;
   if (input.status === "failed" && !TELEMETRY_FAILURE_REASONS.has(failureReason)) return null;
-  if (typeof input.extension_version !== "string" || input.extension_version.length > 64 || !/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(input.extension_version)) {
+  if (!isExtensionVersion(input.extension_version)) {
     return null;
   }
 
