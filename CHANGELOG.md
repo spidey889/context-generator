@@ -10,6 +10,7 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-19
 
+- **Keep document boundaries in generated code examples.** A valid generated summary could contain a two-document YAML example, but the backend removed the literal `---` between its documents as decorative formatting. The formatter now preserves dash-only lines inside matched Markdown fences, including examples nested in list items; separators outside, section checks and the fixed final greeting are unchanged. Verified with synthetic structured output, not a live provider or deployment.
 - **Keep full recovery controls reachable in a short window (#249).** At high zoom, the centered panel could place Close above the page and Copy Context below it.
   The summary preview had a minimum height, but the surrounding panel could not scroll.
   Limit the panel to the available viewport height and let its contents scroll when necessary, just as the draft-present variant does.
