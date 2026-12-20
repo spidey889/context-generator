@@ -5996,6 +5996,63 @@ clockTest("missing destination editor reports its wait, attempts and observed ab
   });
 });
 
+for (const [host, site, landing, authPath] of [
+    ["grok.com", "grok", "/", "/sign-up"], ["gemini.google.com", "gemini", "/app", "/signin"]
+]) {
+  for (const [kind, wrapper, expected] of [
+    ["no link", null, false], ["nav link", null, false], ["nav button", null, true],
+    ["auth form in nav", { tag: "form" }, true], ["dialog in nav", { tag: "dialog", attrs: { open: "" } }, true],
+    ["role dialog in nav", { tag: "div", attrs: { role: "dialog" } }, true],
+    ["aria-modal in nav", { tag: "div", attrs: { "aria-modal": "true" } }, true],
+    ["known auth route", null, true]
+  ]) {
+    clockTest(`optional guest account links: ${site} ${kind}`, async () => {
+      const nav = new FakeElement({ tag: "nav" });
+      const control = kind === "nav button" ? new FakeElement({ tag: "button", text: "Sign in" }) :
+        new FakeElement({ tag: "a", text: "Sign in", attrs: { href: "/sign-in" } });
+      // Put blocking links under BOTH navigation and their real auth container:
+      // otherwise ignoring every link in navigation would also pass.
+      const container = wrapper ? new FakeElement(wrapper) : nav;
+      if (wrapper) nav.appendChild(container);
+      container.appendChild(control);
+      const page = loadPlatformContent(kind === "no link" ? [] : [control], host,
+        { pathname: kind === "known auth route" ? authPath : landing });
+      await assert.rejects(page.pasteIntoPlatform("Synthetic summary", site), error => {
+        assert.equal(error.diagnostics.destination_auth_prompt, expected, site + ": " + kind);
+        return true;
+      });
+      page.teardownContextGeneratorInstance();
+    });
+  }
+}
+
+clockTest("an optional Grok account link preserves ordinary pre-write recovery into one working guest chat", async () => {
+  const carry = "Synthetic guest chat carry";
+  const link = new FakeElement({ tag: "a", text: "Sign in", attrs: { href: "/sign-in" } });
+  new FakeElement({ tag: "nav" }).appendChild(link);
+  const first = loadPlatformContent([link], "grok.com", { pathname: "/" });
+  const composer = new FakeElement({ tag: "textarea", attrs: { placeholder: "Ask Grok" } });
+  const send = new FakeElement({ tag: "button", text: "Send" });
+  const fresh = loadPlatformContent([composer, send], "grok.com", { pathname: "/" });
+  const writes = [];
+  composer.onValueSet = value => writes.push(value);
+  const sourceTab = { id: 9, windowId: 1, url: "https://chatgpt.com/c/source" };
+  const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab: { id: 41, windowId: 1, url: "https://grok.com/" }, useRealTimers: true,
+    sendMessageImpl: async (id, message) => {
+      if (message.type !== "PASTE_CONTEXT") return { ok: true };
+      const page = id === 41 ? first : fresh;
+      try { const result = await page.pasteIntoPlatform(message.text, "grok", message.transferId, message.deadlineAt, sourceTab.id); return { ok: true, diagnostics: result.diagnostics }; }
+      catch (error) { return { ok: false, code: error.code, diagnostics: error.diagnostics, error: error.message }; }
+    } });
+  const result = await worker.request({ type: "TRANSFER_TO_DESTINATION", preparedTabId: 41, transferId: "guest-nav",
+    destination: "grok", text: carry, deadlineAt: Date.now() + 55000 }, { tab: sourceTab });
+  assert.equal(result.ok, true);
+  assert.equal(worker.operations.created.length, 1);
+  assert.deepEqual(writes, [carry]);
+  assert.equal(send.clicks, 0);
+  first.teardownContextGeneratorInstance(); fresh.teardownContextGeneratorInstance();
+});
+
 test("destination login clues observe visible controls without scanning conversation words", async () => {
   for (const [label, kind, expected] of [
     ["Log in", "button", true], ["Sign up", "button", true],

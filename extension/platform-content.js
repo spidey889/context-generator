@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-pasted-card-indent-v313";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-guest-account-nav-v314";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -3700,11 +3700,16 @@
   function observeDestinationAuthPrompt() {
     try {
       if (globalThis.CapTransferDiagnostics?.authPromptFromUrl(window.location.href) === true) return true;
+      const guestLanding = ["grok", "gemini"].includes(currentPlatform.id)
+        && DESTINATION_LANDING_PATHS[currentPlatform.id]?.includes(window.location.pathname.replace(/\/+$/, "") || "/");
       const messages = [...currentPlatform.conversationSelectors, ...GENERIC_CONVERSATION_SELECTORS, "pre", "code"].join(",");
       // Inspect visible native controls, never a chat's words or HTML source.
       for (const control of document.querySelectorAll("button, a[href], [role='button'], input[type='submit']")) {
         if (!isVisible(control) || isContextGeneratorNode(control)
           || control.closest(messages) || control.closest("[hidden], [aria-hidden='true']")) continue;
+        // Optional account navigation on a guest chat does not block its composer.
+        if (guestLanding && control.localName === "a" && control.closest("nav, header, [role='navigation'], [role='banner']")
+            && !control.closest("form, dialog, [role='dialog'], [aria-modal='true']")) continue;
         const label = control.getAttribute("aria-label") || control.innerText || control.textContent || control.value || "";
         if (/^(?:log\s?in|sign\s?in|sign\s?up|register|create (?:an? )?account)(?:[.!]?$|\s+(?:with|to)\b)/i.test(label.trim())) return true;
       }
