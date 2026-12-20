@@ -5348,8 +5348,8 @@ clockTest("late retention sees an invisible carry and offers copy instead of rew
   assert.equal(copyText.value, carry);
 });
 
-for (const scenario of ["normal", "one clear", "repeated clear", "late second clear", "user edits", "chat changes"]) {
-  clockTest(`Claude recovery after an accepted draft clears: ${scenario}`, { tickMs: 20, maxElapsedMs: 70000 }, async () => {
+for (const scenario of ["normal", "one clear", "repeated clear", "synchronous recovery clear", "late second clear", "user edits", "chat changes"]) {
+  clockTest(`Claude recovery after an accepted draft clears: ${scenario}`, async () => {
     const carry = "A complete synthetic summary. Keep all its words.";
     const sourceTab = { id: 9, url: "https://chatgpt.com/c/source", windowId: 1 };
     const transcript = "Synthetic source conversation. ".repeat(400);
@@ -5374,6 +5374,10 @@ for (const scenario of ["normal", "one clear", "repeated clear", "late second cl
       page.document.createRange = () => ({ selectNodeContents() {} });
       page.document.execCommand = (_command, _ui, text) => {
         writes.push({ id, text, at: Date.now() }); editor.textContent = editor.innerText = text;
+        if (scenario === "synchronous recovery clear" && writes.length > 1) {
+          editor.textContent = editor.innerText = "";
+          return true;
+        }
         page.dispatchDocumentEvent("input", { target: editor, isTrusted: true });
         if (scenario === "repeated clear" || (scenario !== "normal" && writes.length === 1)
             || (scenario === "late second clear" && writes.length === 2)) {
@@ -5414,9 +5418,9 @@ for (const scenario of ["normal", "one clear", "repeated clear", "late second cl
     await source.runContextFlow("claude", Promise.resolve(prepared), transcript, trace);
     await source.delay(1500); // Include the separate post-activation retention check.
     const target = pages.get(prepared.tabId);
-    const stopped = scenario === "repeated clear" || scenario === "chat changes";
+    const stopped = ["repeated clear", "synchronous recovery clear", "chat changes"].includes(scenario);
     assert.equal(result.ok, !stopped);
-    assert.equal(writes.length, ["one clear", "repeated clear", "late second clear"].includes(scenario) ? 2 : 1);
+    assert.equal(writes.length, ["one clear", "repeated clear", "synchronous recovery clear", "late second clear"].includes(scenario) ? 2 : 1);
     assert.equal(replies.length, 1); assert.equal(worker.operations.created.length, 1);
     assert.ok(writes.every(write => write.text === carry && write.id === prepared.tabId));
     assert.ok(sends.every(button => button.clicks === 0));
@@ -5428,7 +5432,7 @@ for (const scenario of ["normal", "one clear", "repeated clear", "late second cl
       assert.equal(target.editor.innerText, ""); assert.equal(target.copyText.value, carry);
       assert.equal(target.modal.style.display, "flex");
     } else assert.equal(target.editor.innerText, scenario === "user edits" ? "My own question" : carry);
-    if (scenario === "repeated clear") {
+    if (["repeated clear", "synchronous recovery clear"].includes(scenario)) {
       await target.backup["copy-again"].onclick();
       assert.deepEqual(copies, [carry], "manual Copy still copies the exact original summary");
     }

@@ -4519,6 +4519,7 @@
       emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
       observe({ insertion_method: "insert_text" });
       hasText = editorContainsText(element, text, true);
+      if (singleWrite && !hasText) throw createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
       if (!hasText) {
         if (!prepareRetry()) return false;
         emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
