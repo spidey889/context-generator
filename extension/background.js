@@ -32,6 +32,7 @@ const PLATFORM_CONTENT_SCRIPT = "platform-content.js";
 const SOURCE_MESSAGE_TIMEOUT_MS = 12000;
 const DESTINATION_MESSAGE_TIMEOUT_MS = 30000;
 const MESSAGE_RETRY_INTERVAL_MS = 120;
+const PICKER_TAB_SNAPSHOT_MAX_AGE_MS = 150;
 const CANCELLED_DESTINATION_CLOSE_MS = 1500;
 const DESTINATION_WARMUP_TIMEOUT_MS = 9000;
 const SUMMARY_BACKEND_TIMEOUT_MS = 320000;
@@ -1765,7 +1766,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === "PREPARE_DESTINATION") {
-    prepareDestination(message.destination, message.deadlineAt, sender?.tab, message.transferId)
+    const picked = message.pickerClick === true && sender?.id === chrome.runtime.id && sender.frameId === 0
+      && typeof sender.url === "string" && Boolean(getPlatformFromUrl(sender.url));
+    const source = sender?.tab;
+    if (picked && source?.url && (!sameSourceChat(sender.url, source.url)
+        || (source.pendingUrl && !sameSourceChat(sender.url, source.pendingUrl)))) {
+      sendResponse({ ok: false, code: "user_cancelled", error: "Transfer cancelled." });
+      return false;
+    }
+    const pickerSnapshot = picked && source?.active === true && source.status === "complete" && source.url
+      && Number.isInteger(source.id) && Number.isInteger(source.windowId) && Number.isInteger(source.index)
+      ? { observedAt: nowMs() } : null;
+    prepareDestination(message.destination, message.deadlineAt, source, message.transferId, pickerSnapshot)
       .then((result) => sendResponse({ ok: true, tabId: result.tabId, timing: result.timing }))
       .catch((error) => {
         if (error.code !== "user_cancelled") console.error("[Context Generator Relay]", error);
@@ -2978,7 +2990,7 @@ function recordDestinationObservation(operation, event, changes = {}, { destinat
   } catch { /* Optional diagnosis must not alter native tab operations. */ }
 }
 
-async function prepareDestination(destinationId, deadlineAt = null, sourceTab = null, transferId = null) {
+async function prepareDestination(destinationId, deadlineAt = null, sourceTab = null, transferId = null, pickerSnapshot = null) {
   const operation = getTransferOperation(transferId, sourceTab, deadlineAt);
   if (operation) {
     operation.destinationId = destinationId;
@@ -2994,7 +3006,13 @@ async function prepareDestination(destinationId, deadlineAt = null, sourceTab = 
     }
 
     const openedAt = Date.now();
-    const destinationTabId = await createDestinationTab(destination, { active: false, sourceTab, deadlineAt, operation });
+    // Chrome supplied the top-frame click's route and placement together.
+    // Route/remove events protect this operation without placing another
+    // native lookup ahead of tab creation. Older snapshots and non-picker
+    // callers keep the live lookup. The remaining settings apply later.
+    const pickerSource = operation && pickerSnapshot
+      && nowMs() - pickerSnapshot.observedAt < PICKER_TAB_SNAPSHOT_MAX_AGE_MS ? sourceTab : null;
+    const destinationTabId = await createDestinationTab(destination, { active: false, sourceTab, deadlineAt, operation, pickerSource });
     if (destinationId === "chatgpt" && operation?.createdTabIds.has(destinationTabId)
         && !operation.controller.signal.aborted && !remoteFeatureDisabled("automaticPaste", operation.sourcePlatform, destinationId)) {
       operation.incomingPickerWarmup = { tabId: destinationTabId, openedAt, until: Math.min(operation.expiresAt, openedAt + 15000) };
@@ -3014,11 +3032,11 @@ async function createDestinationTab(destination, options = {}) {
   const openedAt = nowMs();
   recordDestinationObservation(options.operation, "destination_prepare", {}, { destination });
   try {
-    const checkedSource = await checkTransferSource(options.operation);
+    const checkedSource = options.pickerSource || await checkTransferSource(options.operation);
     let placement = {};
     if (Number.isInteger(options.sourceTab?.id)) {
-      // The user can focus a different window while capture runs. Resolve the
-      // source's current position rather than opening in Chrome's current window.
+      // Outside the trusted immediate selection, read current placement: the
+      // user may have focused or moved to a different window during capture.
       const source = checkedSource?.id === options.sourceTab.id ? checkedSource : await chrome.tabs.get(options.sourceTab.id);
       const expected = options.operation?.preparingSourceUrl;
       if (expected && (!sameSourceChat(expected, source.url)

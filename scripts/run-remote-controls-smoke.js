@@ -90,11 +90,12 @@ async function run() {
       transfers: ["deepseek", "claude"], automaticPaste: ["*"], jsonCapture: ["deepseek"]
     } };
     await update(stopped);
-    assert.deepEqual((await readStored()).config.disabled.transfers, [], "old transfer stops are ignored");
+    assert.deepEqual((await readStored()).config.disabled.transfers, ["deepseek", "claude"], "keep the legacy wires/cache for rollback");
     assert.equal(await orbVisible(), true, "old stops cannot hide the orb");
     unavailable = true;
     await update(defaults(), { rejected: true });
     assert.deepEqual((await readStored()).config.disabled.automaticPaste, ["*"]);
+    assert.deepEqual((await readStored()).config.disabled.transfers, ["deepseek", "claude"]);
     unavailable = false;
     await update({ version: 99, disabled: {} }, { rejected: true });
     assert.deepEqual((await readStored()).config.disabled.jsonCapture, ["deepseek"]);
@@ -127,10 +128,31 @@ async function run() {
       return index < 0 ? null : "#context-generator-destination-sheet .context-generator-destination-tile:nth-child(" + (index + 1) + ")";
     })()`);
     assert.ok(selectClaude);
-    await click(selectClaude);
-    const destination = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page" && t.url.includes("/destination") && t.url.includes("claude")), "prepared destination while settings remain held");
-    assert.equal(await page.evaluate('document.body.dataset.trustedTileClick'), "true");
-    assert.ok(pendingSettings.size > 0, "require actual tab creation before reply or timeout");
+    let destination;
+    await worker.evaluate(`(async () => {
+      const sourceTab = (await chrome.tabs.query({})).find(tab => tab.url?.includes("/a/chat/s/emergency"));
+      if (!sourceTab) throw new Error("The fixture source tab is missing");
+      const get = chrome.tabs.get, held = [];
+      chrome.tabs.get = function (id, ...args) {
+        if (id !== sourceTab.id) return get.call(chrome.tabs, id, ...args);
+        return new Promise((resolve, reject) => held.push(() => get.call(chrome.tabs, id, ...args).then(resolve, reject)));
+      };
+      globalThis.__releaseEmergencySmokeLookup = () => {
+        chrome.tabs.get = get;
+        for (const resume of held) resume();
+      };
+    })()`);
+    try {
+      await click(selectClaude);
+      destination = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page" && t.url.includes("/destination") && t.url.includes("claude")), "prepared destination while settings and source lookup remain held");
+      assert.equal(await page.evaluate('document.body.dataset.trustedTileClick'), "true");
+      assert.ok(pendingSettings.size > 0, "require actual tab creation before reply or timeout");
+      assert.equal((await getTargets(port)).filter(t => t.type === "page" && t.url.includes("/destination")).length, 1);
+      assert.ok((await worker.evaluate("chrome.tabs.query({active:true}).then(tabs => tabs.map(tab => tab.url))"))
+        .some(url => url.includes("/a/chat/s/emergency")), "background preparation must not steal focus");
+    } finally {
+      await worker.evaluate("globalThis.__releaseEmergencySmokeLookup?.()").catch(() => {});
+    }
     holdSettings = false;
     for (const response of pendingSettings) {
       response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });

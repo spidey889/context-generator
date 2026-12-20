@@ -26,7 +26,7 @@ Example: turn off Gemini native history and switch automatic paste to manual Cop
 | `jsonCapture` | Stop active JSON history reads initiated by the picker/transfer on these source sites. Use existing DOM capture and its completeness limits. Already-running reads may finish, but their results are discarded after the stop arrives. Passive network hooks remain installed. |
 | `automaticPaste` | Stop automatic composer writes involving these source or destination sites, including delayed recovery. Offer the complete prepared context in the existing copy dialog. |
 
-Use `claude`, `chatgpt`, `gemini`, `grok`, `deepseek`, or `*` for all sites. Names are case sensitive. Keep the legacy `transfers` list empty. New builds ignore it, even when it appears in an older cached config. Older installed versions may still honor it. Remove a site or restore an empty list and deploy to re-enable it. This affects subsequent work; it does not automatically paste an already prepared manual carry.
+Use `claude`, `chatgpt`, `gemini`, `grok`, `deepseek`, or `*` for all sites. Names are case sensitive. Keep the legacy `transfers` list empty. New builds ignore it but preserve its value in the shared cache, so older installed versions (including a rollback) can still honor it. Remove a site or restore an empty list and deploy to re-enable it. This affects subsequent work; it does not automatically paste an already prepared manual carry.
 
 Validate an edit before deploying with `node --test test/remote-controls.test.js`. This accepts deliberately disabled settings. Ordinary transfer fixtures use their own all-enabled configuration so an emergency stop does not break unrelated CI.
 

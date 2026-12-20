@@ -582,6 +582,84 @@ test("preparation and fresh recovery open beside the source in its current windo
   assert.equal(harness.operations.created[0].options.active, false);
 });
 
+test("a trusted picker opens one inactive tab without waiting for another native placement read", async () => {
+  const { create, defaults } = require("../extension/remote-controls");
+  const source = { id: 9, windowId: 7, index: 3, active: true, status: "complete", url: "https://chatgpt.com/c/selected" };
+  const tabRead = Promise.withResolvers();
+  const client = create({
+    chrome: { storage: { local: { get: async () => ({}), set: async () => {} } } },
+    endpoint: () => "https://example.invalid/controls",
+    fetchImpl: () => Response.json(defaults())
+  });
+  await client.refresh();
+  const worker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: client,
+    tabGetImpl: id => id === source.id ? tabRead.promise : undefined });
+  const selected = { type: "PREPARE_DESTINATION", destination: "gemini", transferId: "picker-fast", pickerClick: true };
+  const sender = { id: "cap-context-test", frameId: 0, tab: source, url: source.url };
+  const first = worker.request(selected, sender);
+  try {
+    await new Promise(setImmediate);
+    assert.equal(worker.operations.created.length, 1, "the real creation request cannot wait for the held lookup");
+    assert.deepEqual(worker.operations.updated, []);
+    assert.deepEqual(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT"), []);
+    const { options } = worker.operations.created[0];
+    assert.deepEqual({ url: options.url, active: options.active, windowId: options.windowId,
+      index: options.index, openerTabId: options.openerTabId },
+      { url: "https://gemini.google.com/app", active: false, windowId: 7, index: 4, openerTabId: 9 });
+    assert.equal((await first).ok, true);
+
+    // Repeated user action from the source gets its own single tab, rather
+    // than reusing an older landing tab which may now contain a user draft.
+    const repeat = await worker.request({ ...selected, transferId: "picker-second" }, sender);
+    assert.equal(repeat.ok, true);
+    assert.notEqual(repeat.tabId, (await first).tabId);
+    assert.equal(worker.operations.created.length, 2);
+
+    const stale = await worker.request({ ...selected, transferId: "picker-stale" },
+      { ...sender, tab: { ...source, pendingUrl: "https://chatgpt.com/c/other" } });
+    assert.equal(stale.code, "user_cancelled");
+    assert.equal(worker.operations.created.length, 2);
+
+    const readsBeforeFallback = worker.operations.gotten.filter(id => id === source.id).length;
+    const fallback = worker.request({ ...selected, transferId: "non-picker" }, { ...sender, frameId: 3 });
+    await new Promise(setImmediate);
+    assert.equal(worker.operations.created.length, 2, "an untrusted sender must await real current placement");
+    assert.ok(worker.operations.gotten.filter(id => id === source.id).length > readsBeforeFallback);
+    tabRead.resolve({ ...source, windowId: 12, index: 0 });
+    assert.equal((await fallback).ok, true);
+    assert.equal(worker.operations.created.at(-1).options.windowId, 12);
+  } finally { tabRead.resolve(source); }
+});
+
+test("a trusted picker opens once when both settings and source lookup are stalled", async () => {
+  const { create } = require("../extension/remote-controls");
+  const source = { id: 9, windowId: 7, index: 3, active: true, status: "complete", url: "https://chatgpt.com/c/selected" };
+  const policy = Promise.withResolvers(), lookup = Promise.withResolvers();
+  const client = create({
+    chrome: { storage: { local: { get: async () => ({}), set: async () => {} } } },
+    endpoint: () => "https://example.invalid/controls",
+    fetchImpl: () => policy.promise
+  });
+  let lookedUpAtCreate;
+  const worker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: client,
+    tabGetImpl: id => id === source.id ? lookup.promise : undefined,
+    createTabImpl: tab => { lookedUpAtCreate = worker.operations.gotten.includes(source.id); return tab; } });
+  try {
+    const pending = worker.request({ type: "PREPARE_DESTINATION", destination: "gemini", transferId: "picker-cold", pickerClick: true },
+      { id: "cap-context-test", frameId: 0, tab: source, url: source.url });
+    await new Promise(setImmediate);
+    assert.equal(worker.operations.created.length, 1);
+    assert.equal(worker.operations.created[0].options.active, false);
+    assert.equal(lookedUpAtCreate, false, "no native placement lookup before creating the tab");
+    assert.equal((await pending).ok, true);
+    assert.deepEqual(worker.operations.updated, []);
+    assert.equal(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 0);
+  } finally {
+    policy.resolve(Response.json({ version: 1, disabled: { transfers: ["gemini"] } }));
+    lookup.resolve(source);
+  }
+});
+
 clockTest("a closed source cannot open a destination in an unrelated current window", async () => {
   const harness = loadBackgroundForTransferTest();
   const response = await harness.prepare("claude", { id: 9 });

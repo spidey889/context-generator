@@ -105,6 +105,26 @@ test("rendered chats prepare exactly once before native capture checks; empty ch
   }
 });
 
+test("a saved chat that mounts during its native control check falls back to a real DOM transfer", async () => {
+  for (const mounted of [false, true]) {
+    const { context, calls } = harness("chatgpt", { mode: "success" });
+    const policy = deferred();
+    let rendered = 0;
+    context.getDetectedConversationMessageCount = () => rendered;
+    context.refreshRemoteControls = () => policy.promise;
+    const transfer = context.start("claude");
+    assert.equal(calls.destination, 0, "nothing should open while the chat shows no turns");
+    rendered = mounted ? 2 : 0;
+    context.remoteControlConfig = { version: 1, disabled: { jsonCapture: ["chatgpt"] } };
+    policy.resolve(true);
+    await transfer;
+    assert.equal(calls.destination, mounted ? 1 : 0);
+    assert.equal(calls.json, 0);
+    assert.equal(calls.flows[0]?.text, mounted ? "DOM transcript" : undefined);
+    assert.deepEqual(calls.errors, mounted ? [] : ["No conversation"]);
+  }
+});
+
 test("empty-chat feedback remains immediate even when remote settings are unavailable", async () => {
   const { context, calls, navigate } = harness("chatgpt");
   navigate("/");

@@ -22,7 +22,7 @@ function harness({ storage = {}, fetchImpl = async () => json(stopped), save, ..
 test("controls accept only packaged features and sites; missing lists enable and explicit invalid lists reject", () => {
   assert.deepEqual(validate({ version: 1, disabled: {} }), defaults());
   const config = validate(stopped);
-  assert.deepEqual(config.disabled.transfers, []);
+  assert.deepEqual(config.disabled.transfers, ["gemini"]);
   assert.equal(disabled(stopped, "transfers", "claude", "gemini"), false);
   assert.equal(disabled(config, "transfers", "claude"), false);
   assert.equal(disabled(config, "automaticPaste", "grok"), true);
@@ -44,6 +44,16 @@ test("anonymous bounded checks deduplicate across tabs and persist across worker
   assert.equal(options.body, undefined); assert.deepEqual(options.headers, {});
   const restart = harness({ storage: h.storage, fetchImpl: () => assert.fail("fresh durable cache must avoid a request") });
   assert.deepEqual(await restart.client.refresh(), one);
+});
+
+test("a failed refresh preserves the ignored legacy pause on disk for a rolled-back build", async () => {
+  const storage = { [STORAGE_KEY]: { config: stopped, checkedAt: 1 } };
+  const client = harness({ storage, fetchImpl: async () => { throw new Error("offline"); } }).client;
+  await client.refresh();
+  await new Promise(setImmediate);
+  assert.deepEqual(storage[STORAGE_KEY].config.disabled.transfers, ["gemini"]);
+  assert.equal(disabled(client.current(), "transfers", "gemini"), false);
+  assert.equal(disabled(client.current(), "automaticPaste", "gemini"), true);
 });
 
 test("a minute alarm arriving just before expiry renews without stalling a still-fresh transfer", async () => {

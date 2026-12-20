@@ -4164,7 +4164,7 @@ async function run() {
       destinationTile.dispatchEvent(new Event("mouseleave"));
       // ChatGPT may have moved into a project since the fixture opened.
       const sourceUrlAtSelection = location.href;
-      // Admission is asynchronous. Keep the palette override until the first
+      // Admission can finish in the same click. Keep the palette override until the first
       // visible capture card, even if a fast carry advances before the next CDP call.
       const handoffObserver = new MutationObserver(() => {
         const card = document.getElementById("context-generator-overlay");
@@ -4190,7 +4190,9 @@ async function run() {
         openingShown: destinationTile.textContent.includes("Opening…"),
         handoffVisible: document.getElementById("context-generator-overlay")?.getAttribute("aria-hidden") === "false",
         selectedName: destinationTile.querySelector(".context-generator-destination-tile-name")?.textContent,
-        handoffTitle: document.getElementById("context-generator-text-label")?.textContent
+        handoffTitle: document.getElementById("context-generator-text-label")?.textContent,
+        captureState: document.querySelector("[data-context-generator-stage='capture']")?.dataset.state,
+        summaryState: document.querySelector("[data-context-generator-stage='summary']")?.dataset.state
       };
       return result;
     })()`);
@@ -4201,8 +4203,10 @@ async function run() {
     assert.equal(clickResult.openingShown, false, "The picker no longer shows an Opening state.");
     assert.equal(clickResult.handoffVisible, true, "Show the actual handoff before the destination click yields.");
     assert.ok(clickResult.selectedName, "The tile names the user's chosen destination.");
-    assert.equal(clickResult.handoffTitle, "Transfer to " + clickResult.selectedName,
-      "Acknowledge only the selected destination; do not claim that capture or summarizing has started.");
+    assert.equal(clickResult.summaryState, "upcoming", "Do not claim summarization on selection.");
+    assert.equal(clickResult.handoffTitle, clickResult.captureState === "active"
+      ? "Capturing chat" : "Transfer to " + clickResult.selectedName,
+      "Acknowledge the selected destination or its real capture stage, not a separate waiting screen.");
     const palette = await waitFor(() => sourceSession.evaluate("window.__capSmokeFirstHandoffPalette"), "the first admitted handoff palette");
     assert.deepEqual(palette, { visible: true, palettePreserved: true }, "The visible handoff must keep its existing colors.");
     assert.equal(clickResult.pickerStyleIgnored, true, "Dark Reader must leave the picker stylesheet alone.");
@@ -4696,8 +4700,16 @@ async function run() {
       const userText = `${SOURCE_SENTINEL} ${"L".repeat(9999 - prefix.length - suffix.length - SOURCE_SENTINEL.length - 1)}`;
       const transcript = prefix + userText + suffix;
       const requestsBefore = state.summaryRequests.length;
-      await destinationSession.evaluate('document.querySelector("textarea").value = ""');
+      const priorDraft = "A separate synthetic draft already in the first destination";
+      await destinationSession.evaluate(`document.querySelector("textarea").value = ${JSON.stringify(priorDraft)}`);
       await sourceSession.call("Page.bringToFront");
+      assert.equal(await sourceSession.evaluate(`(() => {
+        window.__capSmokeShowRecovery("Repeat transfer after Close");
+        const close = document.getElementById("context-generator-fallback-dismiss");
+        if (!close) return false;
+        close.click();
+        return !document.getElementById("context-generator-fallback-modal");
+      })()`, extensionContextId), true, "Closing the previous copy panel must permit another selection.");
       await sourceSession.evaluate(`(() => {
         // The browser is allowed to focus the destination before the source
         // gets another paint. Observe actual state, not a required animation frame.
@@ -4718,8 +4730,48 @@ async function run() {
         readyObserver.observe(document.documentElement, {subtree:true, attributes:true, attributeFilter:['data-state']});
         document.querySelector('article[data-message-author-role="user"]').textContent = ${JSON.stringify(userText)};
         document.getElementById("context-generator-bubble").click();
-        [...document.querySelectorAll(".context-generator-destination-tile")].find(tile => tile.textContent.includes("Claude")).click();
       })()`);
+      const beforeDirectTabs = new Set((await getTargets(devToolsPort)).map(target => target.id));
+      const directWorker = await CdpSession.connect(workerTarget.webSocketDebuggerUrl);
+      try {
+        await directWorker.evaluate(`(async () => {
+          const sourceTab = (await chrome.tabs.query({})).find(tab => tab.url === ${JSON.stringify(currentSourceUrl)});
+          if (!sourceTab) throw new Error("Repeat transfer source tab is unavailable");
+          await remoteControls.refresh(); // Warm only the fixture's local settings.
+          const originalGet = chrome.tabs.get;
+          const held = [];
+          chrome.tabs.get = function (tabId, ...args) {
+            if (tabId !== sourceTab.id) return originalGet.call(chrome.tabs, tabId, ...args);
+            return new Promise((resolve, reject) => held.push(() => originalGet.call(chrome.tabs, tabId, ...args).then(resolve, reject)));
+          };
+          globalThis.__capReleasePickerLookup = () => {
+            chrome.tabs.get = originalGet;
+            delete globalThis.__capReleasePickerLookup;
+            for (const resume of held) resume();
+          };
+        })()`);
+        const started = Date.now();
+        await dispatchTrustedFixtureInput(sourceSession, { selector: '[aria-label="Continue in Claude"]' });
+        const opened = await waitFor(async () => (await getTargets(devToolsPort)).filter(target =>
+          target.type === "page" && target.url.startsWith(`${origin}/destination`) && !beforeDirectTabs.has(target.id)).at(0),
+          "a real destination tab while the source lookup is withheld", 3000);
+        const count = (await getTargets(devToolsPort)).filter(target =>
+          target.type === "page" && target.url.startsWith(`${origin}/destination`) && !beforeDirectTabs.has(target.id)).length;
+        assert.equal(count, 1);
+        const active = await directWorker.evaluate("chrome.tabs.query({ active: true }).then(tabs => tabs.map(tab => tab.url))");
+        assert.ok(active.includes(currentSourceUrl), "Preparing the tab must not switch away from the source.");
+        const page = await CdpSession.connect(opened.webSocketDebuggerUrl);
+        try {
+          await waitFor(() => page.evaluate("Boolean(document.querySelector('textarea'))"), "the inactive fixture composer");
+          assert.equal(await page.evaluate("document.querySelector('textarea').value"), "",
+            "Do not write into the destination before checks and activation.");
+          assert.equal(await page.evaluate("window.__capContextSmokeSendClicks"), 0);
+        } finally { page.close(); }
+        process.stdout.write(`✓ Installed Brave opened one inactive destination after Close while the source lookup was held (${Date.now() - started} ms, including test input and target inspection).\n`);
+      } finally {
+        await directWorker.evaluate("globalThis.__capReleasePickerLookup?.()").catch(() => {});
+        directWorker.close();
+      }
       const stats = await waitFor(async () => {
         const stored = await sourceSession.evaluate('chrome.storage.local.get("context-generator-last-transfer-stats-v1")', extensionContextId);
         const receipt = stored?.["context-generator-last-transfer-stats-v1"];
@@ -4753,6 +4805,8 @@ async function run() {
         } finally { session.close(); }
       }
       assert.equal(verifiedPaste, true, "The complete direct text transcript must reach the destination without pressing Send.");
+      assert.equal(await destinationSession.evaluate('document.querySelector("textarea").value'), priorDraft,
+        "The previous destination draft must not be read as a warm tab or overwritten.");
       const terminal = await waitFor(() => state.telemetryRequests.find(payload => payload.attempt_id === stats.transferId && payload.status === "succeeded"), "unsigned local completion telemetry");
       assert.equal(terminal.summary_proof, undefined, "Local work cannot inherit the previous server receipt.");
       process.stdout.write(`✓ Exactly 9,999 characters: direct text (${stats.summary.summaryMs} ms), zero summary requests, complete paste, no Send click.\n`);

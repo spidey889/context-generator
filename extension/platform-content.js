@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-no-transfer-pause-v333";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-no-transfer-pause-v334";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1708,11 +1708,12 @@
     };
   }
 
-  function prepareDestinationTab(destinationId, trace = null) {
+  function prepareDestinationTab(destinationId, trace = null, pickerClick = false) {
     markTransferTrace(trace, "tab open start", { destination: destinationId });
     return notifyBackground({
       type: "PREPARE_DESTINATION",
       destination: destinationId,
+      ...(pickerClick ? { pickerClick: true } : {}),
       transferId: trace?.id || null,
       deadlineAt: trace?.deadlineAt
     }).then((response) => {
@@ -8716,7 +8717,7 @@
         if (isRunning || !isDestinationSheetOpen()) return;
         const origin = event.detail > 0 && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
           ? { centerX: event.clientX, centerY: event.clientY } : null;
-        startDestinationTransfer(option.id, button, origin);
+        startDestinationTransfer(option.id, button, origin, event.isTrusted);
       });
 
       grid.appendChild(button);
@@ -9576,7 +9577,7 @@
     }
   }
 
-  async function startDestinationTransfer(destinationId, selectedTile = null, pressOrigin = null) {
+  async function startDestinationTransfer(destinationId, selectedTile = null, pressOrigin = null, pickerClick = false) {
     const trace = beginTransferAttempt(destinationId, "destination tile");
     if (!trace) return;
     markTransferTrace(trace, "destination click", { destination: destinationId });
@@ -9601,7 +9602,7 @@
       renderedTurns ??= getDetectedConversationMessageCount();
       // Real rendered turns are enough to open a background tab. A saved chat
       // with zero mounted turns needs its native reader to be enabled first.
-      let preparedDestinationPromise = renderedTurns > 0 ? prepareDestinationTab(destinationId, trace) : null;
+      let preparedDestinationPromise = renderedTurns > 0 ? prepareDestinationTab(destinationId, trace, pickerClick) : null;
       if (canUseNativeCapture && globalThis.CapRemoteControls && !await refreshRemoteControls()) await remoteControlsReady;
       checkTransferDeadline(trace);
       const useNativeCapture = canUseNativeCapture && jsonCaptureEnabled();
@@ -9613,10 +9614,15 @@
       const geminiJsonPath = useNetworkJson && currentPlatform.id === "gemini" ? window.location.pathname : null;
       const grokJsonUrl = useNetworkJson && currentPlatform.id === "grok" ? window.location.href : null;
       const deepseekJsonPath = useNetworkJson && currentPlatform.id === "deepseek" ? window.location.pathname : null;
-      if (!preparedDestinationPromise && useNativeCapture) preparedDestinationPromise = prepareDestinationTab(destinationId, trace);
+      // While a saved chat waited for the native-history decision, browser
+      // hydration may have added (or removed) visible DOM turns.
+      if (canUseNativeCapture && !useNativeCapture) renderedTurns = getDetectedConversationMessageCount();
+      if (!preparedDestinationPromise && (useNativeCapture || renderedTurns > 0)) {
+        preparedDestinationPromise = prepareDestinationTab(destinationId, trace, pickerClick);
+      }
       updateTransferDiagnostics(trace, { source_saved: hasSavedConversation,
         speed_enabled: jsonCaptureEnabled(), json_attempted: useNativeCapture, initial_rendered_turns: renderedTurns });
-      if (!preparedDestinationPromise || (canUseNativeCapture && !useNativeCapture && getDetectedConversationMessageCount() === 0)) {
+      if (!preparedDestinationPromise || (!useNativeCapture && renderedTurns === 0)) {
         if (preparedDestinationPromise) void notifyBackground({ type: "CANCEL_TRANSFER", transferId: trace.id }).catch(() => {});
         rejectEmptyChat();
         return;

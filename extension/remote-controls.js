@@ -21,7 +21,9 @@
     for (const key of FEATURES) {
       const sites = Object.hasOwn(value.disabled, key) ? value.disabled[key] : [];
       if (!Array.isArray(sites) || sites.length > PLATFORMS.length || sites.some(site => !PLATFORMS.includes(site))) return null;
-      if (key !== "transfers") config.disabled[key] = [...new Set(sites)];
+      // Keep legacy stops in the shared cache for older builds or rollback,
+      // even though this build never uses them to gate a transfer.
+      config.disabled[key] = [...new Set(sites)];
     }
     return config;
   }
@@ -71,7 +73,7 @@
       await ready;
       const time = now();
       const age = time - checkedAt;
-      const fresh = Boolean(checkedAt) && age >= 0 && age < INTERVAL_MS;
+      const fresh = hasFreshDecision(time);
       // A renewal of a still-valid decision must not stall a click.
       if (fresh && (!proactive || age < INTERVAL_MS - RENEW_AHEAD_MS)) return config;
       if (inflight) {
@@ -138,6 +140,10 @@
         return config;
       })();
       try { return await inflight; } finally { inflight = null; }
+    }
+    function hasFreshDecision(time = now()) {
+      const age = time - checkedAt;
+      return Boolean(checkedAt) && age >= 0 && age < INTERVAL_MS;
     }
     return { ready, refresh, current: () => config };
   }
