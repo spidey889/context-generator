@@ -69,7 +69,7 @@
       await ready;
       const time = now();
       const age = time - checkedAt;
-      const fresh = Boolean(checkedAt) && age >= 0 && age < INTERVAL_MS;
+      const fresh = hasFreshDecision(time);
       // A renewal of a still-valid decision must not stall a click.
       if (fresh && (!proactive || age < INTERVAL_MS - RENEW_AHEAD_MS)) return config;
       if (inflight) {
@@ -137,7 +137,11 @@
       })();
       try { return await inflight; } finally { inflight = null; }
     }
-    return { ready, refresh, current: () => config };
+    function hasFreshDecision(time = now()) {
+      const age = time - checkedAt;
+      return Boolean(checkedAt) && age >= 0 && age < INTERVAL_MS;
+    }
+    return { ready, refresh, hasFreshDecision, current: () => config };
   }
 
   root.CapRemoteControls = { STORAGE_KEY, ALARM, INTERVAL_MS, defaults, validate, disabled, create };
