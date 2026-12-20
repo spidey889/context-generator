@@ -66,6 +66,20 @@ test("regular CI always includes the incident-shaped DeepSeek many-file transfer
   assert.ok(check.timeoutMs > 60000, "The fixture must outlive the full capture allowance.");
 });
 
+test("each Brave plan groups the exclusive checks before one uninterrupted two-worker queue", () => {
+  for (const extended of [false, true]) {
+    for (const pasteRecovery of [false, true]) {
+      const checks = getBrowserChecks(extended, pasteRecovery);
+      assert.equal(new Set(checks.map(check => check.id)).size, checks.length, "Fixture IDs must be unique.");
+      const firstShared = checks.findIndex(check => !check.exclusive);
+      assert.deepEqual(checks.slice(0, firstShared).map(check => check.id),
+        ["escape-source", "escape-destination", "local-transfer"]);
+      assert.ok(checks.slice(firstShared).every(check => !check.exclusive),
+        "An exclusive fixture in the middle would drain both displays.");
+    }
+  }
+});
+
 test("the real CI queue isolates local handoff motion from every other browser fixture", async () => {
   for (const extended of [false, true]) {
     const active = new Set();

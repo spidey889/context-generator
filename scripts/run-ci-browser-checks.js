@@ -11,6 +11,13 @@ function getBrowserChecks(extended = false, pasteRecovery = false) {
     // Keep native key delivery isolated from all other Brave processes.
     { ...check("escape-source", "Escape cancels the source transfer", 120, { CAP_CONTEXT_ESCAPE_SMOKE: "source" }), exclusive: true },
     { ...check("escape-destination", "Escape cancels the destination transfer", 120, { CAP_CONTEXT_ESCAPE_SMOKE: "destination" }), exclusive: true },
+    // This fixture samples a 100ms rendered sweep. Do not run large captures
+    // beside it: a starved compositor can skip every intermediate sample.
+    { ...check("local-transfer", "Local transfer: quick handoff and no backend request", 90, { CAP_CONTEXT_LOCAL_TRANSFER_SMOKE: "1" }), script: "scripts/run-big-file-note-smoke.js", exclusive: true },
+    // Start long independent fixtures early, leaving short work to fill either display.
+    { ...check("deepseek-many-files", "DeepSeek to Gemini: 93 files and capture beyond the old deadline", 120), script: "scripts/run-deepseek-many-files-smoke.js" },
+    { ...check("handoff-copy", "Handoff copy, cancellation and timeout recovery", 90), script: "scripts/run-handoff-copy-smoke.js" },
+    { ...check("large-transfer", "4M and 8M capture, complete part summaries and full local recovery", 120), script: "scripts/run-large-transfer-smoke.js" },
     check("dom-telemetry", "DOM transfer, placement and local telemetry database", 180, { CAP_CONTEXT_TELEMETRY_SMOKE: "1" }),
     check("dom-estimate", "DOM fallback estimate and native Cancel", 90, { CAP_CONTEXT_JSON_SMOKE: "deepseek", CAP_CONTEXT_DOM_ESTIMATE_SMOKE: "1" }),
     check("handoff-palette", "Handoff palette under strict CSP", 60, { CAP_CONTEXT_HANDOFF_PALETTE_SMOKE: "1", CAP_CONTEXT_HANDOFF_CSP_SMOKE: "1" }),
@@ -30,16 +37,10 @@ function getBrowserChecks(extended = false, pasteRecovery = false) {
     check("chatgpt-million", "Pending capture handoff, million-character summary request and paste", 180, { CAP_CONTEXT_JSON_SMOKE: "chatgpt", CAP_CONTEXT_LARGE_CHAT_SMOKE: "1000000", CAP_CONTEXT_JSON_HANDOFF_SMOKE: "1" }),
     check("chatgpt-three-million", "Exact 3M ChatGPT capture, one summary request and one unsent draft", 180,
       { CAP_CONTEXT_JSON_SMOKE: "chatgpt", CAP_CONTEXT_LARGE_CHAT_SMOKE: "3000000" }),
-    { ...check("large-transfer", "4M and 8M capture, complete part summaries and full local recovery", 120), script: "scripts/run-large-transfer-smoke.js" },
     check("deepseek-unavailable", "DeepSeek JSON recovery after an unavailable history", 120, { CAP_CONTEXT_JSON_SMOKE: "deepseek", CAP_CONTEXT_NETWORK_FAILURE_SMOKE: "unavailable" }),
     check("deepseek-files", "DeepSeek to new DeepSeek chat with retry, cached session and concurrent file capture", 180, { CAP_CONTEXT_JSON_SMOKE: "deepseek", CAP_CONTEXT_REPLY_SNAPSHOT_SMOKE: "1", CAP_CONTEXT_DEEPSEEK_SESSION_SMOKE: "1", CAP_CONTEXT_SAME_PLATFORM_SMOKE: "1", CAP_CONTEXT_RATE_LIMIT_RETRY_SMOKE: "1" }),
     { ...check("big-file-note", "DeepSeek to ChatGPT: oversized file note without a download", 90), script: "scripts/run-big-file-note-smoke.js" },
-    { ...check("failed-file-note", "DeepSeek retry exhaustion preserves the re-upload request", 90, { CAP_CONTEXT_FAILED_FILE_NOTE_SMOKE: "1" }), script: "scripts/run-big-file-note-smoke.js" },
-    { ...check("deepseek-many-files", "DeepSeek to Gemini: 93 files and capture beyond the old deadline", 120), script: "scripts/run-deepseek-many-files-smoke.js" },
-    // This fixture samples a 100ms rendered sweep. Do not run large captures
-    // beside it: a starved compositor can skip every intermediate sample.
-    { ...check("local-transfer", "Local transfer: quick handoff and no backend request", 90, { CAP_CONTEXT_LOCAL_TRANSFER_SMOKE: "1" }), script: "scripts/run-big-file-note-smoke.js", exclusive: true },
-    { ...check("handoff-copy", "Handoff copy, cancellation and timeout recovery", 90), script: "scripts/run-handoff-copy-smoke.js" }
+    { ...check("failed-file-note", "DeepSeek retry exhaustion preserves the re-upload request", 90, { CAP_CONTEXT_FAILED_FILE_NOTE_SMOKE: "1" }), script: "scripts/run-big-file-note-smoke.js" }
   ];
   if (extended) {
     regular.push(check("paste-recovery", "Paste deadlines and delayed composer recovery", 120, { CAP_CONTEXT_PASTE_RECOVERY_SMOKE: "1" }));
