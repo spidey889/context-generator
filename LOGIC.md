@@ -290,7 +290,7 @@ A native insertion that emits a trusted input event in its composer and passes r
 
 - [platform-content.js](extension/platform-content.js) mounts the orb against each site's composer. Claude requires its inline toolbar. Other sites have validated placement fallbacks. Recheck site navigation, toolbar remounts, stale extension worlds and reserved space before editing CSS.
 - [Remote controls](extension/remote-controls.js) can independently disable transfers, the inline orb, JSON capture or automatic paste. Validated settings take effect in the worker without waiting for the serialized local cache write. Existing pages use cache changes to ask for the current worker decision, rather than applying an older saved setting. Compare [checked-in defaults](extension-controls.json) with live controls and the local cache. See [emergency controls](docs/emergency-controls.md) and [user notices](docs/user-notices.md).
-- For a local handoff, capture finishes before summary, then paste starts. `completeLocalHandoff` uses 100 ms and 160 ms sweeps with bounded paint waits. Hidden or reduced-motion tabs skip animation. The [Brave fixture](scripts/run-big-file-note-smoke.js) checks stage order and [transition evidence](scripts/local-handoff-sweep.js) when frames are missed.
+- For a local handoff, capture finishes before summary, then paste starts. `completeLocalHandoff` uses 30 ms and 45 ms sweeps with bounded paint waits. Hidden or reduced-motion tabs skip animation. The [Brave fixture](scripts/run-big-file-note-smoke.js) checks stage order and [transition evidence](scripts/local-handoff-sweep.js) when frames are missed.
 
 ## Telemetry and local receipts
 
