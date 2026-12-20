@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-picker-orb-motion-v321";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-picker-reopen-opacity-v322";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -103,6 +103,7 @@
   const INLINE_PATHNAME_POLL_MS = 80;
   const DESTINATION_SHEET_WIDTH = 352;
   const DESTINATION_SHEET_CLOSED_TRANSFORM = "scale(0.94)";
+  const DESTINATION_SHEET_ENTRY_OPACITY = 0.82;
   const DESTINATION_SHEET_EXIT_MS = 200;
   const DESTINATION_TRANSFER_PRESS_MS = 150;
   const DESTINATION_HANDOFF_OVERLAP_MS = 40;
@@ -8869,9 +8870,15 @@
     backdrop.style.pointerEvents = "auto";
     backdrop.style.opacity = "0";
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    // Escape keeps the sheet mounted until the exit cleanup. If the user opens
+    // it again after it has faded, restore readable opacity before animating.
+    const restoreEntryOpacity = !reducedMotion && sheet.style.display === "block" &&
+      Number(window.getComputedStyle(sheet).opacity) < DESTINATION_SHEET_ENTRY_OPACITY;
+    const transitionProperty = sheet.style.transitionProperty;
+    if (restoreEntryOpacity) sheet.style.transitionProperty = "transform";
     sheet.setAttribute("aria-hidden", "false");
     // Leave the first paint readable and selectable even if warmup is slow.
-    sheet.style.opacity = reducedMotion ? "1" : "0.82";
+    sheet.style.opacity = reducedMotion ? "1" : String(DESTINATION_SHEET_ENTRY_OPACITY);
     sheet.style.transform = reducedMotion ? "scale(1)" : DESTINATION_SHEET_CLOSED_TRANSFORM;
     sheet.style.display = "block";
     sheet.style.pointerEvents = "auto";
@@ -8879,6 +8886,9 @@
     delete sheet.contextGeneratorOpeningPosition;
     resetDestinationTiles(sheet);
     positionDestinationSheet(sheet, pointer);
+    // Positioning has committed the entrance styles. Only the remaining fade
+    // back to full opacity should animate; the scale can continue throughout.
+    if (restoreEntryOpacity) sheet.style.transitionProperty = transitionProperty;
     const bubble = document.getElementById(BUBBLE_ID);
     if (bubble) {
       bubble.setAttribute("aria-expanded", "true");

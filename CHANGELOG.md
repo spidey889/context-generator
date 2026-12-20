@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-20
 
+- **Keep the picker readable when it reopens quickly.** Pressing Escape and reopening before the close animation finished could leave the first frame invisible. The picker now starts from its normal readable opacity while keeping the same motion and immediate destination selection. An offline Chromium fixture reproduced the blank first frame when reopening about 125 ms after Escape, and verified it was readable after the fix; no live account or provider was used.
+
 - **Keep destination starter buttons separate from messages.** A blank chat can put starter controls inside a scroll wrapper that looks like a message, so skipping the controls themselves was not enough.
   Drop clearly marked starter buttons from that wrapper's copied text, but keep authored turns, sign-in UI and other ambiguous text.
   A turn with native message identity still blocks auto-paste when it repeats the exact words of a welcome label.

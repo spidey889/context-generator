@@ -65,6 +65,40 @@ clockTest("destination picker anchors to the orb press and skips dismissal motio
   }
 });
 
+clockTest("a picker reopened during a late fade restores its readable entrance opacity before paint", (t) => {
+  for (const [opacity, reset] of [["0", true], ["0.60", true], ["0.91", false]]) {
+    const hooks = loadPlatformContent([], "chatgpt.com");
+    try {
+      installRecoveryDialogDom(hooks);
+      hooks.window.matchMedia = () => ({ matches: false });
+      hooks.toggleDestinationSheet();
+      const sheet = hooks.document.getElementById("context-generator-destination-sheet");
+      let transitionProperty = "opacity, transform";
+      const samples = [];
+      Object.defineProperty(sheet.style, "transitionProperty", {
+        get: () => transitionProperty,
+        set: value => { transitionProperty = value; }
+      });
+      Object.defineProperty(sheet, "offsetHeight", { get: () => {
+        samples.push({ opacity: sheet.style.opacity, transitionProperty });
+        return 220;
+      }});
+      hooks.hideDestinationSheet();
+      assert.equal(sheet.style.display, "block", "dismissal keeps an exiting sheet mounted");
+      const getStyle = hooks.window.getComputedStyle;
+      hooks.window.getComputedStyle = node => node === sheet ? { opacity } : getStyle(node);
+      hooks.toggleDestinationSheet();
+      assert.deepEqual(samples[0], { opacity: "0.82", transitionProperty: reset ? "transform" : "opacity, transform" });
+      assert.equal(sheet.style.transitionProperty, "opacity, transform", "only the initial opacity commit skips its transition");
+      assert.equal(sheet.style.opacity, "1");
+      t.mock.timers.tick(200);
+      assert.equal(sheet.style.display, "block", "the old dismissal timer cannot hide the new picker");
+    } finally {
+      hooks.teardownContextGeneratorInstance();
+    }
+  }
+});
+
 // Run the tile, page and worker handlers with the clock frozen. Release only
 // prerequisites; the native create must happen while optional work is still held.
 test("destination picker opens one authorized background tab without waiting on stale page startup", async t => {
