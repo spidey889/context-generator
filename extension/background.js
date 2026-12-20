@@ -42,6 +42,9 @@ const LAST_TRANSFER_STATS_STORAGE_KEY = "context-generator-last-transfer-stats-v
 const RAW_TRANSCRIPT_RETENTION_MS = 24 * 60 * 60 * 1000;
 const RAW_TRANSCRIPT_EXPIRY_ALARM = "expire-latest-run-raw-transcript";
 const TELEMETRY_ENDPOINT_URL = "https://context-generator-five.vercel.app/api/telemetry";
+// This local-only marker never chooses a URL: only the current explicitly
+// configured, matching endpoint pair can send. Older production keys stay valid.
+const TELEMETRY_DELIVERY_SCOPE = configuredTelemetryScope();
 const TELEMETRY_INSTALL_ID_STORAGE_KEY = "context-generator-install-id-v1";
 let userNoticeDelivery = null;
 const TELEMETRY_OUTBOX_STORAGE_KEY = "context-generator-telemetry-outbox-v1";
@@ -502,11 +505,45 @@ async function hasTelemetryConsent() {
   finally { clearTimeout(timer); }
 }
 
+function previewTelemetryScope(scope) {
+  return typeof scope === "string" && /^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.vercel\.app|127\.0\.0\.1:[0-9]+)$/.test(scope)
+    && scope !== "context-generator-five.vercel.app";
+}
+
+function configuredTelemetryScope() {
+  try {
+    const backend = new URL(SUMMARY_BACKEND_URL);
+    if (SUMMARY_BACKEND_URL !== `${backend.origin}/api/summarize` || TELEMETRY_ENDPOINT_URL !== `${backend.origin}/api/telemetry`) return null;
+    if (backend.origin === "https://context-generator-five.vercel.app") return "";
+    const approvedProtocol = backend.hostname === "127.0.0.1" ? "http:" : "https:";
+    if (previewTelemetryScope(backend.host) && backend.protocol === approvedProtocol) return backend.host;
+  } catch {}
+  return null;
+}
+
+function storedTelemetryScope(entry, payload = entry.payload) {
+  if (entry.deliveryScope !== undefined) return previewTelemetryScope(entry.deliveryScope) ? entry.deliveryScope : null;
+  // Never guess an issuing deployment for a Hydrogen receipt queued by an
+  // earlier preview build with no binding. Normal expiry/capacity still apply.
+  return [payload?.model, payload?.reported_model, entry.model, entry.event?.reportedModel]
+    .includes("gemini-4-hydrogen") ? null : "";
+}
+
+function telemetryEntryIsCurrent(entry) {
+  return TELEMETRY_DELIVERY_SCOPE !== null && storedTelemetryScope(entry) === TELEMETRY_DELIVERY_SCOPE;
+}
+
+function activeTelemetryStorageId(attemptId) {
+  return TELEMETRY_DELIVERY_SCOPE ? `${TELEMETRY_DELIVERY_SCOPE}:${attemptId}` : attemptId;
+}
+
 async function clearUnconsentedTelemetry() {
   preparedSummaryTelemetry.clear();
   activeTransferTelemetry.clear();
   activeTransferSourceTabs.clear();
+  summaryProofs.clear();
   await chrome.storage.local.set({ [TELEMETRY_OUTBOX_STORAGE_KEY]: [], [TELEMETRY_ACTIVE_STORAGE_KEY]: {} });
+  if (chrome.storage.session) await chrome.storage.session.set({ [TELEMETRY_ACTIVE_STORAGE_KEY]: {} });
   await chrome.alarms.clear(TELEMETRY_RETRY_ALARM);
 }
 
@@ -530,6 +567,7 @@ function initializeTelemetryDelivery() {
         await enqueueTelemetryWork(clearUnconsentedTelemetry);
         continue;
       }
+      if (TELEMETRY_DELIVERY_SCOPE === null) return;
       let recoveryUnavailable = false;
       await enqueueTelemetryWork(async () => {
         await getOrCreateTelemetryInstallId();
@@ -549,7 +587,7 @@ function initializeTelemetryDelivery() {
         // empty. Keep a wakeup even if flushing just cleared the ordinary alarm.
         const diagnostics = await readTelemetryDiagnostics();
         await chrome.alarms.create(TELEMETRY_RETRY_ALARM, {
-          when: Math.min(Date.now() + TELEMETRY_CONFIG_RETRY_BASE_MS, diagnostics.retry?.nextAttemptAt || Infinity)
+          when: Math.min(Date.now() + TELEMETRY_CONFIG_RETRY_BASE_MS, currentTelemetryRetry(diagnostics)?.nextAttemptAt || Infinity)
         });
       });
     } while (telemetryDeliveryRequested);
@@ -575,7 +613,7 @@ function enqueueTelemetryWork(work) {
 
 async function recordTransferTelemetry(event, sourceTabId = null) {
   const sanitizedEvent = sanitizeTransferTelemetryEvent(event);
-  if (!sanitizedEvent) return false;
+  if (!sanitizedEvent || TELEMETRY_DELIVERY_SCOPE === null) return false;
   if (!await hasTelemetryConsent()) return false;
   // Once capture has resolved the durable identity, later progress can update
   // its memory snapshot without waiting behind unrelated storage writes.
@@ -589,7 +627,7 @@ async function recordTransferTelemetry(event, sourceTabId = null) {
       return false;
     }
     let queuedIdentity;
-    try { queuedIdentity = (await readTelemetryOutbox()).find(entry => entry.payload.attempt_id === sanitizedEvent.attemptId)?.payload; }
+    try { queuedIdentity = (await readTelemetryOutbox()).find(entry => telemetryEntryIsCurrent(entry) && entry.payload.attempt_id === sanitizedEvent.attemptId)?.payload; }
     catch { console.warn("cap_context_telemetry", { reason: "outbox_storage_unavailable" }); }
     const mergedEvent = mergeTransferTelemetryEvents(known, {
       ...sanitizedEvent, extensionVersion: queuedIdentity?.extension_version || known?.extensionVersion || chrome.runtime.getManifest?.().version || null
@@ -752,33 +790,36 @@ async function restoreActiveTransferTelemetry() {
   const activeStorage = chrome.storage.session || chrome.storage.local;
   const stored = await activeStorage.get(TELEMETRY_ACTIVE_STORAGE_KEY);
   const entries = stored?.[TELEMETRY_ACTIVE_STORAGE_KEY] || {};
-  const retained = {};
+  const retained = {}, current = {};
   activeTransferTelemetry.clear();
   activeTransferSourceTabs.clear();
   summaryProofs.clear();
-  for (const [attemptId, entry] of Object.entries(entries)) {
+  for (const [key, entry] of Object.entries(entries)) {
     const event = sanitizeTransferTelemetryEvent(entry?.event, false);
-    if (!event || event.attemptId !== attemptId) continue;
+    const scope = entry && storedTelemetryScope(entry);
+    if (!event || (entry.deliveryScope !== undefined && scope === null)) continue;
+    const attemptId = event.attemptId;
+    if (key !== (scope ? `${scope}:${attemptId}` : attemptId)) continue;
     if (!Number.isFinite(entry.expiresAt) || entry.expiresAt <= Date.now()) {
-      await recordActiveTelemetryDrop(event, entry, true);
+      if (telemetryEntryIsCurrent(entry)) await recordActiveTelemetryDrop(event, entry, true);
       continue;
     }
-    retained[attemptId] = { event, tabId: Number.isInteger(entry.tabId) ? entry.tabId : null, expiresAt: entry.expiresAt,
-      ...(entry.outboxPending === true ? { outboxPending: true } : {}) };
+    const confirmation = sanitizeSummaryConfirmation(entry);
+    retained[key] = { event, tabId: Number.isInteger(entry.tabId) ? entry.tabId : null, expiresAt: entry.expiresAt,
+      ...(entry.outboxPending === true ? { outboxPending: true } : {}),
+      ...(scope ? { deliveryScope: scope } : {}), ...(confirmation || {}) };
+    if (!telemetryEntryIsCurrent(entry)) continue;
+    current[attemptId] = retained[key];
     activeTransferTelemetry.set(attemptId, event);
     if (Number.isInteger(entry.tabId)) activeTransferSourceTabs.set(attemptId, entry.tabId);
-    const confirmation = sanitizeSummaryConfirmation(entry);
-    if (confirmation) {
-      summaryProofs.set(attemptId, confirmation);
-      Object.assign(retained[attemptId], confirmation);
-    }
+    if (confirmation) summaryProofs.set(attemptId, confirmation);
   }
   for (const [attemptId, prepared] of preparedSummaryTelemetry) {
     const restored = activeTransferTelemetry.get(attemptId);
     if (!restored || !sameTransferIdentity(prepared.event, restored)) preparedSummaryTelemetry.delete(attemptId);
     else {
       updatePreparedSummaryTelemetry(restored);
-      preparedSummaryTelemetry.get(attemptId).expiresAt = retained[attemptId].expiresAt;
+      preparedSummaryTelemetry.get(attemptId).expiresAt = current[attemptId].expiresAt;
     }
   }
   // Normal progress rereads clean records; only expiry/schema cleanup needs a
@@ -786,7 +827,7 @@ async function restoreActiveTransferTelemetry() {
   if (JSON.stringify(entries) !== JSON.stringify(retained)) {
     await activeStorage.set({ [TELEMETRY_ACTIVE_STORAGE_KEY]: retained });
   }
-  return retained;
+  return current;
 }
 
 async function recordActiveTelemetryDrop(event, entry, expired = false) {
@@ -807,21 +848,20 @@ async function persistActiveTransferTelemetry(attemptId, outboxPending = null) {
   const currentEvent = activeTransferTelemetry.get(attemptId);
   const currentSourceTabId = activeTransferSourceTabs.get(attemptId);
   const currentConfirmation = summaryProofs.get(attemptId);
-  for (const [id, entry] of Object.entries(entries)) {
+  for (const [key, entry] of Object.entries(entries)) {
     if (entry?.expiresAt > Date.now()) continue;
     const event = sanitizeTransferTelemetryEvent(entry?.event, false);
-    if (event) await recordActiveTelemetryDrop(event, entry, true);
-    delete entries[id];
-    activeTransferTelemetry.delete(id);
-    preparedSummaryTelemetry.delete(id);
-    activeTransferSourceTabs.delete(id);
-    summaryProofs.delete(id);
+    if (event && telemetryEntryIsCurrent(entry)) await recordActiveTelemetryDrop(event, entry, true);
+    delete entries[key];
+    forgetActiveTelemetryEntry(entry);
   }
-  if (currentEvent) entries[attemptId] = {
+  const key = activeTelemetryStorageId(attemptId);
+  if (currentEvent) entries[key] = {
     event: currentEvent,
     tabId: currentSourceTabId ?? null,
     expiresAt: Math.max(Date.now() + TELEMETRY_ACTIVE_MAX_AGE_MS, transferOperations.get(attemptId)?.expiresAt || 0),
-    ...((outboxPending ?? entries[attemptId]?.outboxPending) === true ? { outboxPending: true } : {}),
+    ...((outboxPending ?? entries[key]?.outboxPending) === true ? { outboxPending: true } : {}),
+    ...(TELEMETRY_DELIVERY_SCOPE ? { deliveryScope: TELEMETRY_DELIVERY_SCOPE } : {}),
     ...(currentConfirmation || {})
   };
   if (currentEvent) activeTransferTelemetry.set(attemptId, currentEvent);
@@ -837,14 +877,20 @@ async function persistActiveTransferTelemetry(attemptId, outboxPending = null) {
       selected === null || priority(entries[id]) < priority(entries[selected]) ? id : selected, null);
     const removed = entries[oldestId];
     const removedEvent = sanitizeTransferTelemetryEvent(removed.event, false);
-    if (removedEvent) await recordActiveTelemetryDrop(removedEvent, removed);
+    if (removedEvent && telemetryEntryIsCurrent(removed)) await recordActiveTelemetryDrop(removedEvent, removed);
     delete entries[oldestId];
-    activeTransferTelemetry.delete(oldestId);
-    preparedSummaryTelemetry.delete(oldestId);
-    activeTransferSourceTabs.delete(oldestId);
-    summaryProofs.delete(oldestId);
+    forgetActiveTelemetryEntry(removed);
   }
   await activeStorage.set({ [TELEMETRY_ACTIVE_STORAGE_KEY]: entries });
+}
+
+function forgetActiveTelemetryEntry(entry) {
+  if (!entry?.event || !telemetryEntryIsCurrent(entry)) return;
+  const id = entry.event.attemptId;
+  activeTransferTelemetry.delete(id);
+  preparedSummaryTelemetry.delete(id);
+  activeTransferSourceTabs.delete(id);
+  summaryProofs.delete(id);
 }
 
 async function recordUserCancelledTransfersForTab(tabId) {
@@ -1099,7 +1145,8 @@ async function compactTelemetryOutbox(entries) {
   const retained = [];
   for (const entry of entries) {
     const payload = sanitizeStoredTelemetryPayload(entry?.payload);
-    if (!entry?.deliveryId || typeof entry.deliveryId !== "string" || !payload) {
+    if (!entry?.deliveryId || typeof entry.deliveryId !== "string" || !payload
+      || (entry.deliveryScope !== undefined && !previewTelemetryScope(entry.deliveryScope))) {
       await recordTelemetryDiagnostic("quarantined_local", entry?.payload);
       continue;
     }
@@ -1108,13 +1155,16 @@ async function compactTelemetryOutbox(entries) {
       await recordTelemetryDiagnostic(payload.status === "started" ? "expired_progress" : "expired_terminal", payload);
       continue;
     }
-    const previousIndex = retained.findIndex(item => item.payload.attempt_id === payload.attempt_id);
+    const scope = storedTelemetryScope(entry, payload);
+    const revision = { deliveryId: entry.deliveryId, payload, queuedAt, ...(scope ? { deliveryScope: scope } : {}) };
+    const previousIndex = retained.findIndex(item => item.payload.attempt_id === payload.attempt_id
+      && storedTelemetryScope(item) === scope);
     if (previousIndex !== -1 && samePayloadIdentity(retained[previousIndex].payload, payload)) {
       const previous = retained[previousIndex];
       retained[previousIndex] = {
-        ...entry, payload: mergeTelemetryPayloads(previous.payload, payload), queuedAt: Math.min(previous.queuedAt, queuedAt)
+        ...revision, payload: mergeTelemetryPayloads(previous.payload, payload), queuedAt: Math.min(previous.queuedAt, queuedAt)
       };
-    } else retained.push({ deliveryId: entry.deliveryId, payload, queuedAt });
+    } else retained.push(revision);
   }
   while (retained.length > TELEMETRY_OUTBOX_MAX_ENTRIES) {
     const progressIndex = retained.findIndex(entry => telemetryDeliveryPriority(entry.payload) === 0);
@@ -1128,7 +1178,7 @@ async function compactTelemetryOutbox(entries) {
 
 async function appendTelemetryOutbox(payload) {
   const outbox = await readTelemetryOutbox();
-  const previousIndex = outbox.findIndex(entry => entry.payload.attempt_id === payload.attempt_id);
+  const previousIndex = outbox.findIndex(entry => telemetryEntryIsCurrent(entry) && entry.payload.attempt_id === payload.attempt_id);
   if (previousIndex !== -1 && !samePayloadIdentity(outbox[previousIndex].payload, payload)) {
     await recordTelemetryDiagnostic("identity_conflict", payload);
     return false;
@@ -1141,7 +1191,8 @@ async function appendTelemetryOutbox(payload) {
     // remove a newer terminal report or proof appended during its request.
     deliveryId: crypto.randomUUID(),
     payload: mergedPayload,
-    queuedAt: previous?.queuedAt ?? Date.now()
+    queuedAt: previous?.queuedAt ?? Date.now(),
+    ...(TELEMETRY_DELIVERY_SCOPE ? { deliveryScope: TELEMETRY_DELIVERY_SCOPE } : {})
   };
   if (previousIndex === -1) outbox.push(entry);
   else outbox[previousIndex] = entry;
@@ -1155,10 +1206,10 @@ async function appendTelemetryOutbox(payload) {
 async function flushTelemetryOutbox() {
   while (true) {
     const next = await enqueueTelemetryWork(async () => {
-      const outbox = await readTelemetryOutbox();
+      const outbox = (await readTelemetryOutbox()).filter(telemetryEntryIsCurrent);
       const diagnostics = await readTelemetryDiagnostics();
       if (!outbox.length) return null;
-      if (diagnostics.retry?.nextAttemptAt > Date.now()) {
+      if (currentTelemetryRetry(diagnostics)?.nextAttemptAt > Date.now()) {
         await chrome.alarms.create(TELEMETRY_RETRY_ALARM, { when: diagnostics.retry.nextAttemptAt });
         return false;
       }
@@ -1184,11 +1235,11 @@ async function flushTelemetryOutbox() {
     await enqueueTelemetryWork(async () => {
       const currentOutbox = await readTelemetryOutbox();
       await chrome.storage.local.set({
-        [TELEMETRY_OUTBOX_STORAGE_KEY]: currentOutbox.filter(entry => entry.deliveryId !== next.deliveryId)
+        [TELEMETRY_OUTBOX_STORAGE_KEY]: currentOutbox.filter(entry => !telemetryEntryIsCurrent(entry) || entry.deliveryId !== next.deliveryId)
       });
       await recordTelemetryDiagnostic(result.kind === "delivered" ? "delivered" : "quarantined_remote", next.payload, result);
       const diagnostics = await readTelemetryDiagnostics();
-      delete diagnostics.retry;
+      if (currentTelemetryRetry(diagnostics)) delete diagnostics.retry;
       await chrome.storage.local.set({ [TELEMETRY_DIAGNOSTICS_STORAGE_KEY]: diagnostics });
     });
   }
@@ -1318,14 +1369,20 @@ async function recordTelemetryDiagnostic(reason, payload, result = {}) {
   await chrome.storage.local.set({ [TELEMETRY_DIAGNOSTICS_STORAGE_KEY]: diagnostics });
 }
 
+function currentTelemetryRetry(diagnostics) {
+  const retry = diagnostics.retry;
+  return retry && (retry.deliveryScope ?? "") === TELEMETRY_DELIVERY_SCOPE ? retry : null;
+}
+
 async function scheduleTelemetryRetry(result) {
   const diagnostics = await readTelemetryDiagnostics();
-  const failures = Math.min(12, (diagnostics.retry?.failures || 0) + 1);
+  const failures = Math.min(12, (currentTelemetryRetry(diagnostics)?.failures || 0) + 1);
   const base = result.kind === "configuration" ? TELEMETRY_CONFIG_RETRY_BASE_MS : TELEMETRY_RETRY_BASE_MS;
   const exponential = Math.min(TELEMETRY_RETRY_MAX_MS, base * 2 ** (failures - 1));
   const delayMs = Math.min(TELEMETRY_RETRY_MAX_MS, Math.max(result.retryAfterMs || 0, exponential * (0.75 + Math.random() * 0.5)));
   const nextAttemptAt = Date.now() + Math.max(TELEMETRY_RETRY_BASE_MS, Math.round(delayMs));
-  diagnostics.retry = { failures, nextAttemptAt, kind: result.kind, ...(result.status ? { httpStatus: result.status } : {}) };
+  diagnostics.retry = { failures, nextAttemptAt, kind: result.kind, ...(result.status ? { httpStatus: result.status } : {}),
+    ...(TELEMETRY_DELIVERY_SCOPE ? { deliveryScope: TELEMETRY_DELIVERY_SCOPE } : {}) };
   await chrome.storage.local.set({ [TELEMETRY_DIAGNOSTICS_STORAGE_KEY]: diagnostics });
   await recordTelemetryDiagnostic(result.kind === "configuration" ? "configuration_retry" : "transient_retry", null, result);
   await chrome.alarms.create(TELEMETRY_RETRY_ALARM, { when: nextAttemptAt });
@@ -2255,7 +2312,7 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
       if (!active || active.status !== "started") return null;
       // Older workers persisted active events without a version. An existing
       // outbox envelope is the best available identity across an update.
-      const queuedIdentity = (await readTelemetryOutbox()).find(entry => entry.payload.attempt_id === transferId)?.payload;
+      const queuedIdentity = (await readTelemetryOutbox()).find(entry => telemetryEntryIsCurrent(entry) && entry.payload.attempt_id === transferId)?.payload;
       active.extensionVersion = queuedIdentity?.extension_version || active.extensionVersion || chrome.runtime.getManifest?.().version || null;
       await persistActiveTransferTelemetry(transferId);
       const installId = await getOrCreateTelemetryInstallId();

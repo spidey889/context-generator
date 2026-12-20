@@ -94,6 +94,22 @@ test("analysis receipt shows the served model and does not report it as failed",
   );
 });
 
+test("Latest Run distinguishes the cancelled Gemini peer in either dispatch order from a real failure", () => {
+  const { getModelFallbackLabel } = loadModelHelpers();
+  const flash = "gemini-3.6-flash", hydrogen = "gemini-4-hydrogen";
+  for (const [winner, peer, label, winnerLabel] of [
+    [hydrogen, flash, "Gemini 3.6 Flash", "Gemini 4 Hydrogen"],
+    [flash, hydrogen, "Gemini 4 Hydrogen", "Gemini 3.6 Flash"]
+  ]) {
+    const receipt = { model: winner, modelsTried: ["inclusionai/ling-3.1-flash", flash, hydrogen] };
+    for (const [outcome, detail] of [["cancelled", "cancelled after the other model finished"], ["failed", "failed"], ["completed", "completed; not used"]]) {
+      assert.equal(getModelFallbackLabel({ ...receipt, geminiRacePeer: { model: peer, outcome } }),
+        ["Tried this run", "Space Bunny 2 — failed", `${label} — ${detail}`, `${winnerLabel} — served`].join("\n"));
+    }
+    assert.doesNotMatch(getModelFallbackLabel({ ...receipt, geminiRacePeer: { model: peer, outcome: "<unknown>" } }), /<unknown>|cancelled/);
+  }
+});
+
 function loadModelHelpers() {
   const start = ANALYSIS_SOURCE.indexOf("function getModelFallbackLabel(summary)");
   const end = ANALYSIS_SOURCE.indexOf("function formatTurnSummary(capture)", start);

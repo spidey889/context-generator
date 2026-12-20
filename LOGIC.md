@@ -310,6 +310,7 @@ Follow [queue and delivery](extension/background.js) from `persistActiveTransfer
 | --- | --- |
 | Worker restarted mid-transfer | `restoreActiveTransferTelemetry` reloads attempt identity and receipts. Expired progress may explain an interruption. Never reconstruct a paste from reporting data. |
 | Local append failed | `outboxPending` retains the report in active storage when possible. Replay on startup or retry. Clear the marker only after the outbox write succeeds. A failure of both stores can still lose evidence. |
+| Local preview backend switched | A preview’s queue and active recovery snapshot carry its exact configured backend hostname locally. A different preview or production cannot deliver them or reuse their retry delay. Reload into the original deployment to resume within the existing limits. This marker is never sent to the relay. |
 | Status advanced while a POST was in flight | Compaction keeps monotonic progress, first terminal outcome and first signed evidence. A new revision gets a new delivery ID. An old acknowledgement removes only its own revision. |
 | Relay returned 200 or 202 | Only **204** acknowledges the committed telemetry POST. Treat redirects and unexpected success responses as unconfirmed. The worker allows eight seconds and the relay allows five upstream. |
 | Reports keep retrying | Network errors, 429 and transient server failures use persisted jittered backoff from 30 s to one hour. Configuration failures start at five minutes. Check `Retry-After` and the scheduled alarm. |

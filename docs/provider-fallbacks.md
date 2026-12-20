@@ -21,7 +21,9 @@ Buffer both candidates and return only the first complete, accepted answer. No d
 
 Google's [deprecation table](https://aistudio.google.com/docs/deprecations#gemini-3-models) says the regular `gemini-3.5-flash` ID routes to 3.6 Flash, so it is not a distinct backup. The [Hydrogen migration guide](https://aistudio.google.com/docs/whats-new-gemini-4-hydrogen) documents GenerateContent support and its combined input/output context window. [Published pricing](https://aistudio.google.com/docs/models/gemini-4-hydrogen#pricing) and API availability do not establish this project's key, spend or relative speed.
 
-Before an enabled preview that uses telemetry, match its local/test SQL, Edge validator, relay, and unpacked extension to this catalog. Do not enable against a production project. Disable the preview flag to roll back routing; keep the additive model metadata so a queued Hydrogen receipt is not rejected. This pilot does not enable Hydrogen in production even if a flag is accidentally set there.
+Before an enabled preview that uses telemetry, match its local/test SQL, Edge validator, relay, and unpacked extension to this catalog. Do not enable against a production project. Use the preview’s immutable Vercel deployment hostname with the existing local preview script, not a branch alias that can point elsewhere. The worker keeps the queued receipt and its active-store recovery attached to that hostname. When switching back to production or another preview, the queue waits for the exact original hostname to return, within the usual retention and capacity limits. Do not delete that deployment or change its signing/telemetry settings before its queue drains. Keep the additive model metadata when disabling the preview flag so existing receipts still verify. The same flag cannot enable Hydrogen in production.
+
+Latest Run records the other dispatched Gemini request as cancelled, failed or completed but not used, separately from the winning model. The fixed outcome stays in the local analysis receipt; the signed telemetry proof still records only the serving model.
 
 ## When providers are used
 

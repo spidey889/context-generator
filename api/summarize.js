@@ -382,6 +382,7 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
         model: providerResult.model,
         modelReason: providerResult.modelReason,
         modelsTried: providerResult.modelsTried,
+        ...(providerResult.geminiRacePeer ? { geminiRacePeer: providerResult.geminiRacePeer } : {}),
         tokenharborModelsTried: providerResult.tokenharborModelsTried,
         mistralModelsTried: providerResult.mistralModelsTried,
         openrouterModelsTried: providerResult.openrouterModelsTried,
@@ -686,6 +687,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
             inputChars: conversation.length, routeIndex,
             ...(pilot ? { maxAttempts: 1, onStart() {
               markAttempt();
+              if (pilot.state) pilot.state.dispatched = true;
               context.onStart?.();
             }, ...(pilot.requireComplete ? { rejectResult: candidate => /^STOP$/i.test(candidate.finishReason)
               ? null : "stream_incomplete" } : {}) } : {}),
@@ -696,6 +698,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
               && apiKey === tokenharborBackupApiKey.trim() && apiKey !== tokenharborApiKey?.trim() ? "backup" : "primary" } : {}) }
         });
         context.signal?.throwIfAborted();
+        if (pilot?.state) pilot.state.accepted = true;
         timings[`${provider.id}Ms`] += result.providerMs;
         const geminiOverlapped = pilot?.requireComplete && modelsTried.includes(GEMINI_PREVIEW_MODEL)
           && modelsTried.includes(GEMINI_PRIMARY_MODEL);
@@ -723,6 +726,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
       } catch (error) {
         requestContext.signal?.throwIfAborted();
         if (context.signal?.aborted) return;
+        if (pilot?.state) pilot.state.failed = true;
         timings[`${provider.id}Ms`] += Date.now() - startedAt;
         // Only fixed diagnostics are allowed in receipts/logs, never upstream bodies.
         lastProviderFailure = error?.publicMessage ? error : createProviderError(provider,
@@ -813,6 +817,8 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     if (earlierResult) return earlierResult;
     const pilotStartedAt = Date.now();
     const primary = new AbortController(), backup = new AbortController();
+    const flash = { model: GEMINI_PRIMARY_MODEL };
+    const hydrogen = { model: GEMINI_PREVIEW_MODEL };
     const withSignal = controller => requestContext.signal
       ? AbortSignal.any([requestContext.signal, controller.signal]) : controller.signal;
     // Keep the streaming API/watchdog, but do not publish either candidate's
@@ -820,16 +826,23 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     const onDelta = requestContext.onDelta && (() => {});
     const first = runRoutes(geminiIndex, geminiIndex + 1, {
       ...requestContext, signal: withSignal(primary), onDelta
-    }, { requireComplete: true });
+    }, { requireComplete: true, state: flash });
     // Start both reservations together. Each dispatch still requires its own
     // atomic reservation and uses its existing time slice, never a fresh chain.
     const second = runRoutes(geminiIndex + 1, geminiIndex + 2, {
       ...requestContext, signal: withSignal(backup), onStart: undefined, onDelta
-    }, { model: GEMINI_PREVIEW_MODEL, requireComplete: true });
+    }, { model: GEMINI_PREVIEW_MODEL, requireComplete: true, state: hydrogen });
     let winner = await Promise.race([first.then(value => value || second), second.then(value => value || first)]);
     requestContext.signal?.throwIfAborted();
-    if (winner) (winner.model === GEMINI_PREVIEW_MODEL ? primary : backup).abort();
-    else if (!fundedBudgetUnavailable) {
+    if (winner) {
+      const hydrogenWon = winner.model === GEMINI_PREVIEW_MODEL;
+      const peer = hydrogenWon ? flash : hydrogen;
+      // A failed attempt stays a failure. A reservation that did not dispatch
+      // is not an attempt, and only this local receipt needs the peer outcome.
+      if (peer.dispatched) winner.geminiRacePeer = { model: peer.model,
+        outcome: peer.failed ? "failed" : peer.accepted ? "completed" : "cancelled" };
+      (hydrogenWon ? primary : backup).abort();
+    } else if (!fundedBudgetUnavailable) {
       // Flash-Lite retains its existing sequential fallback, never a third
       // in-flight lane. One attempt per Gemini model in this preview.
       winner = await runRoutes(geminiIndex + 1, geminiIndex + 2, requestContext, {});

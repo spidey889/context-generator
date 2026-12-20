@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-closed-paste-recovery-v325";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-gemini-peer-receipt-v326";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -3467,6 +3467,7 @@
     const completedAtEpoch = Date.now();
     const rawScrapedText = typeof trace.rawScrapedText === "string" ? trace.rawScrapedText : null;
 
+    const geminiRacePeer = sanitizeGeminiRacePeerForStats(backendTiming);
     return {
       version: 1,
       transferId: trace.id,
@@ -3528,6 +3529,7 @@
         model: backendTiming?.model || null,
         modelReason: backendTiming?.modelReason || null,
         modelsTried: sanitizeModelChainForStats(backendTiming?.modelsTried),
+        ...(geminiRacePeer ? { geminiRacePeer } : {}),
         tokenharborModelsTried: sanitizeModelChainForStats(backendTiming?.tokenharborModelsTried),
         mistralModelsTried: sanitizeModelChainForStats(backendTiming?.mistralModelsTried),
         openrouterModelsTried: sanitizeModelChainForStats(backendTiming?.openrouterModelsTried),
@@ -3591,6 +3593,15 @@
       model: fallback.model || null,
       reason: fallback.reason || null
     };
+  }
+
+  function sanitizeGeminiRacePeerForStats(timing) {
+    const pair = ["gemini-3.6-flash", "gemini-4-hydrogen"];
+    const peer = timing?.geminiRacePeer;
+    if (!peer || !pair.includes(timing.model) || !pair.includes(peer.model) || timing.model === peer.model
+      || !["failed", "cancelled", "completed"].includes(peer.outcome) || !Array.isArray(timing.modelsTried)
+      || !timing.modelsTried.includes(peer.model) || !timing.modelsTried.includes(timing.model)) return null;
+    return { model: peer.model, outcome: peer.outcome };
   }
 
   function sanitizeModelChainForStats(models) {

@@ -204,6 +204,7 @@ for (const winner of [FLASH, HYDROGEN]) {
     const answer = winner === FLASH ? FLASH_ANSWER : HYDROGEN_ANSWER;
     const loser = winner === FLASH ? HYDROGEN : FLASH;
     const data = f.result([FLASH, HYDROGEN], winner, answer);
+    assert.deepEqual(data.timing.geminiRacePeer, { model: loser, outcome: "cancelled" });
     assert.ok(!data.summary.includes(winner === FLASH ? HYDROGEN_ANSWER : FLASH_ANSWER));
     assert.deepEqual(f.calls.map(c => c.time), [0, 0], "no intentional delay between lanes");
     assert.equal(data.timing.geminiMs, 4500);
@@ -228,8 +229,8 @@ for (const winner of [FLASH, HYDROGEN]) {
     const receipt = { ...f.transfer, summary_proof: data.summaryProofV3, summary_confirmed_at: data.summaryConfirmedAt };
     assert.deepEqual(await verifySummaryReceipt(receipt, SIGNING_KEY), { model: winner });
     assert.equal(await verifySummaryReceipt({ ...receipt, model: loser }, SIGNING_KEY), null);
-    assert.equal(f.logs.some(log => log.event.model === loser && log.event.failure_reason === "provider_timeout"), false,
-      "intentional loser cancellation is not a timeout");
+    assert.equal(f.logs.some(log => log.event.model === loser && log.event.request_attempt === 1), false,
+      "intentional loser cancellation is not a provider failure");
   });
 }
 
@@ -242,7 +243,8 @@ for (const kind of ["429", "temporary", "malformed", "refusal", "token cap"]) {
       [FLASH]: first, [HYDROGEN]: { ms: 5000, text: HYDROGEN_ANSWER }
     } });
     await f.request;
-    f.result([FLASH, HYDROGEN], HYDROGEN, HYDROGEN_ANSWER);
+    const data = f.result([FLASH, HYDROGEN], HYDROGEN, HYDROGEN_ANSWER);
+    assert.deepEqual(data.timing.geminiRacePeer, { model: FLASH, outcome: "failed" });
     assert.equal(f.highWater, 2);
     assert.deepEqual(f.calls.map(c => c.time), [0, 0]);
     assert.equal(f.reservations.length, 2, "no retry or third model");
@@ -281,7 +283,7 @@ clockTest("a winner while its peer reservation is pending never starts that peer
   } });
   await f.request;
   await new Promise(resolve => setTimeout(resolve, 500)); // allow the reserved work to settle
-  f.result([FLASH], FLASH, FLASH_ANSWER);
+  assert.equal(f.result([FLASH], FLASH, FLASH_ANSWER).timing.geminiRacePeer, undefined);
   assert.equal(f.highWater, 1);
   assert.equal(f.reservations.length, 2, "an atomic reservation that might have committed is not refunded");
 });
