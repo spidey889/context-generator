@@ -210,3 +210,26 @@ test("native-input fixtures wait for both workers and run alone before the queue
   releases.get("after")();
   assert.equal((await running).every(result => result.passed), true);
 });
+
+test("three isolated worker slots drain before exclusive input and run every case after failure", async () => {
+  const active = new Set();
+  const checked = [];
+  let max = 0;
+  const cases = ["one", "fails", "three", "native", "after"].map(id => ({ id, name: id, exclusive: id === "native" }));
+  const results = await runChecks(cases, async item => {
+    active.add(item.id);
+    checked.push(item.id);
+    max = Math.max(max, active.size);
+    try {
+      await new Promise(setImmediate);
+      if (item.exclusive) assert.deepEqual([...active], ["native"]);
+      else assert.equal(active.has("native"), false);
+      if (item.id === "fails") throw new Error("fixture failed");
+      return { ...item, passed: true };
+    } finally { active.delete(item.id); }
+  }, { concurrency: 3 });
+  assert.equal(max, 3);
+  assert.deepEqual(checked, cases.map(item => item.id));
+  assert.deepEqual(results.map(item => item.passed), [true, false, true, true, true]);
+  assert.equal(results[1].reason, "fixture failed");
+});

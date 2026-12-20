@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
 const { spawn } = require("node:child_process");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -162,31 +163,85 @@ function report(result) {
   if (!result.passed) console.error("::error::" + result.name + ": " + result.reason);
 }
 
+// Linux hosted-runner measurements are diagnostic only; an unavailable sample cannot change a fixture result.
+function startRunnerSample() {
+  if (process.platform !== "linux") return () => "";
+  let minimumAvailable = Infinity;
+  let peakCpuBusy = 0;
+  let first;
+  let prior;
+  let last;
+  let oomKills = 0;
+  function sample() {
+    try {
+      const available = Number(/^MemAvailable:\s+(\d+) kB$/m.exec(fs.readFileSync("/proc/meminfo", "utf8"))?.[1]);
+      if (Number.isFinite(available)) minimumAvailable = Math.min(minimumAvailable, available);
+      const oom = Number(/^oom_kill\s+(\d+)$/m.exec(fs.readFileSync("/proc/vmstat", "utf8"))?.[1]);
+      if (Number.isFinite(oom)) oomKills = oom;
+    } catch {}
+    // CPU snapshots include Brave, Xvfb and all other work on this runner.
+    try {
+      last = os.cpus().reduce(({ active, idle }, { times }) =>
+        ({ active: active + times.user + times.nice + times.sys + times.irq, idle: idle + times.idle }),
+      { active: 0, idle: 0 });
+      if (prior) {
+        const active = last.active - prior.active;
+        const total = active + last.idle - prior.idle;
+        if (total > 0) peakCpuBusy = Math.max(peakCpuBusy, active / total);
+      } else first = last;
+      prior = last;
+    } catch {}
+  }
+  sample();
+  const beforeOom = oomKills;
+  const timer = setInterval(sample, 1000);
+  timer.unref();
+  return () => {
+    clearInterval(timer);
+    const memory = Number.isFinite(minimumAvailable) ? `${Math.round(minimumAvailable / 1024)} MiB` : "unavailable";
+    const active = last && first ? last.active - first.active : 0;
+    const cpuTime = last && first ? active + last.idle - first.idle : 0;
+    const cpu = cpuTime > 0 ? `${(100 * active / cpuTime).toFixed(1)}% average / ${(100 * peakCpuBusy).toFixed(1)}% peak per second` : "unavailable";
+    return `Runner samples: ${os.availableParallelism()} logical CPUs available; CPU busy ${cpu}; lowest available memory ${memory}; OOM kills: ${oomKills - beforeOom}.`;
+  };
+}
+
 async function main() {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   process.on("SIGINT", cancel);
   process.on("SIGTERM", cancel);
   const started = performance.now();
+  const stopSampling = startRunnerSample();
+  let active = 0;
+  let peakActive = 0;
   let results;
+  let resourceSummary;
   try {
     results = await runChecks(getBrowserChecks(process.env.CI_EXTENDED_BROWSER_CHECKS === "true", process.env.CI_PASTE_RECOVERY === "true"),
-      (item, index) => runCheck(item, index, { signal: controller.signal }),
-      { signal: controller.signal, onResult: report });
+      async (item, index) => {
+        peakActive = Math.max(peakActive, ++active);
+        try { return await runCheck(item, index, { signal: controller.signal }); }
+        finally { active--; }
+      },
+      { concurrency: 3, signal: controller.signal, onResult: report });
   } finally {
+    resourceSummary = stopSampling();
     process.off("SIGINT", cancel);
     process.off("SIGTERM", cancel);
   }
   fs.mkdirSync(ARTIFACT_ROOT, { recursive: true });
   fs.writeFileSync(path.join(ARTIFACT_ROOT, "results.json"), JSON.stringify(results, null, 2) + "\n");
   const summary = [
-    "### Brave fixtures (two isolated displays)",
+    "### Brave fixtures (three isolated displays)",
     "",
     "| Check | Result | Seconds |",
     "| --- | --- | ---: |",
     ...results.map(result => "| " + result.name + " | " + (result.passed ? "Passed" : result.reason) + " | " + (result.durationMs / 1000).toFixed(1) + " |"),
     "",
     "Browser wall time: " + ((performance.now() - started) / 1000).toFixed(1) + " seconds.",
+    "Peak simultaneous fixture runs: " + peakActive + ".",
+    resourceSummary,
     ""
   ].join("\n");
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
