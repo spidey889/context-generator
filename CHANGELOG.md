@@ -4,10 +4,71 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-20
+
+- **Keep destination starter buttons separate from messages.** A blank chat can put starter controls inside a scroll wrapper that looks like a message, so skipping the controls themselves was not enough.
+  Drop clearly marked starter buttons from that wrapper's copied text, but keep authored turns, sign-in UI and other ambiguous text.
+  A turn with native message identity still blocks auto-paste when it repeats the exact words of a welcome label.
+  Real history and an unsent draft keep the existing manual copy path; a blank composer receives a single draft.
+  Local synthetic destination fixtures cover all five platforms without signing in, sending a message or contacting a provider.
+
+- Preserve code indentation inside expanded, numbered pasted-text card rows in Claude and ChatGPT page capture. Per-row trimming previously flattened indented bodies, and later cleanup also stripped the first line of nested code. Preserve its leading spaces even when the card is the entire user message. The ordinary panel cleanup, card ownership, native JSON capture and destination paste paths are unchanged.
+
 ## 2026-12-19
+
+- **Keep document boundaries in generated code examples.** A valid generated summary could contain a two-document YAML example, but the backend removed the literal `---` between its documents as decorative formatting. The formatter now preserves dash-only lines inside matched Markdown fences, including examples nested in list items; separators outside, section checks and the fixed final greeting are unchanged. Verified with synthetic structured output, not a live provider or deployment.
+- **Keep full recovery controls reachable in a short window (#249).** At high zoom, the centered panel could place Close above the page and Copy Context below it.
+  The summary preview had a minimum height, but the surrounding panel could not scroll.
+  Limit the panel to the available viewport height and let its contents scroll when necessary, just as the draft-present variant does.
+  Normal windows retain the same dimensions when the contents fit. The summary, clipboard and transfer actions are unchanged.
+  The installed-browser regression checks actual pointer targets in a 320 × 180 viewport and an unscrolled 1280 × 720 control using synthetic text.
+
+- **Avoid installing the page scripts twice on a single browser startup.** Overlapping worker and browser initialization still discover all open AI tabs. Each unchanged tab receives one set of scripts, not two; a reload or update still gets a fresh installation, and a partial failure retains its repair opportunity.
+
+- **Ignore welcome labels, not the user's message.** On Claude, Grok and DeepSeek landing pages an actual user turn that mentioned “new chat” was dropped from the check for an empty conversation. With a ready editor this allowed automatic paste beside the message. The same fixture stopped on changing “new” to “different”. The destination check now retains a structurally marked user turn with additional words; standalone labels, greeting controls and ambiguous wrappers keep their prior behavior. The carry remains available for manual copy without modifying the editor.
+
+- **Release the transfer when its source chat changes during an online summary (#298).** A second chat in the same tab could stay locked while the original summary was pending.
+  The page noticed the chat change, but the source transfer held its lock until the outstanding summary replied.
+  Release that lock on navigation and cancel the old summary waiter while keeping the destination tab open.
+  The next chat still requires a destination click. A late reply cannot paste, focus a tab or unlock the next transfer.
+  The regression deliberately holds the first reply while starting the second transfer, then delivers both a late success and a late failure in separate runs.
+
+- **Preserve visible line breaks when reading a source chat from the page.** A short handoff could join list items or two lines of code before a summary was ever requested.
+  Reading a detached copy lost browser layout and could also include labels hidden on the page.
+  Read the visible source turn directly if it has no extension UI or welcome block to exclude.
+  Keep the filtered path for turns that require exclusions; native history and destination paste checks are unchanged.
+  Chromium fixtures cover lists, paragraphs, explicit line breaks, preformatted code, hidden labels and inline text.
+
+- **Teach the orb once per browser profile.** Clicking the orb, opening its picker from the toolbar or dismissing the first-use tip keeps the same tip from reappearing on another supported AI site. This stores one boolean on this device, never chat text; it does not delay the orb or transfer. Previously dismissed tips on a site stay dismissed there.
+
+- **Do not replay an unconfirmed draft after the destination changes chats (#178).** A conversation change while verifying a paste could leave the full draft in the original tab and trigger a second write in a fresh tab.
+  The worker treated a change before editor discovery like a change after a possible write. It now requires an explicit pre-editor stop before retaining the existing fresh-tab recovery.
+  If the first editor might hold the carry, keep the existing unconfirmed result and manual copy. Do not open, focus or write to another destination.
+  Older or incomplete replies cannot grant a replay. Other destination errors and ordinary pastes are unchanged.
+  A synthetic worker/content-script regression covers navigation during verification, navigation before the first editor and an old receiver without proof. No live-site frequency is inferred.
+
+- **Keep a different chat open when Escape cancels a transfer (#171, #289).** A tab ID survives a chat switch, so cancelling could close a saved conversation the user had opened.
+  A regression on master reproduced the closure after a switch to another Claude chat.
+  The worker now stops delivery immediately and checks current and pending navigation before closing a transfer-created tab.
+  A switch observed during the transfer still protects the tab if the user returns to the landing page.
+  Claude’s normal redirect to `/new` remains eligible for closure. Typing in the same chat does not prevent closure.
+  Worker tests cover those route changes and cancellation without a second paste. They simulate browser events and do not verify live Claude.
+
+- **Avoid freezing the original chat to align an unchanged capture window.** Scrolling through long replies can leave exactly the same messages mounted. Page capture was still aligning every turn against every other turn.
+  An equal-length window now checks roles, source IDs and full text in order before taking the existing alignment path. It never assumes that equal counts or matching previews mean identical content.
+  When an identified ChatGPT window grows or moves, unique role/ID matches that are already in the same order give the exact existing alignment without a full table. Ambiguous matches still use that table. Empty gaps no longer build a set of every collected message.
+  Local Chromium rendered 600 synthetic turns (322,200 characters); one repeat comparison held up the page timer for 361–461 ms before, and under one millisecond after. This is the matching step, not a full transfer timing.
+  Tests cover repeated words under different IDs, a growing answer, and moved windows. The collected transcript stays the same; no changes to summarization, navigation or paste.
+- After Gemini receives a line-dense handoff, typing a follow-up now appends it instead of replacing the entire draft. A changed focus or selection is left alone.
 
 - **Keep a waiting paste bound to the selected source chat (#168).** Switching the original tab to another conversation before writing cancels the handoff without opening or closing a tab. Changing just the URL fragment is not a chat switch. If the destination already confirmed the paste, Latest Run keeps the completed result without showing the old summary in the new source chat.
 
+
+- **Wake an unloaded DeepSeek destination before paste (#180).** An inactive tab could have the right URL while the browser had discarded or frozen its page.
+  Ordinary background delivery expects a running script, so it could exhaust its wait without writing.
+  When the transfer owns that tab and its summary is ready, select it once and verify its source and exact destination again before dispatch.
+  A failed wake or route change leaves the copy fallback; it does not open a replacement or replay. A healthy background tab follows its old path with no added poll.
+  Deterministic worker checks cover discarded, frozen, never-wakes, wrong-chat and healthy states, asserting the number of tabs and writes.
 
 - **Keep an inline picker open on resize (#256).** An ordinary window resize was mistaken for a change of composer on recognized ChatGPT, Gemini, Grok and DeepSeek toolbars. The same open picker now adjusts to the pane. A real owner replacement or chat switch still dismisses it; floating and Claude picker behavior is unchanged.
 
@@ -20,9 +81,9 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 - **Report a destination that closed before its first reveal (#176).** DeepSeek can receive an unsent draft in the background before CapContext shows the tab.
   A failed tab lookup previously looked like the harmless route change that happens after a user sends; both paths could report a completed handoff.
-  The reveal step now distinguishes a real, navigated tab from one the browser explicitly says is gone. Other lookup errors do not pretend the tab closed.
-  Keep the prior insertion evidence and the source copy. Do not paste again, create a replacement or refocus a chat the user already handled.
-  Focused fixtures exercise a lost tab and the still-open post-Send control. They do not identify who closed a tab in any real incident.
+  The reveal step recognizes missing-tab responses from Chromium and Firefox. A temporary lookup or focus error does not say the tab closed or deny the verified paste.
+  Leave a verified draft that was already shown alone, including when the destination was woken first. Otherwise update the exact source copy in place, even if it appeared at ten seconds, without reopening a dismissed box.
+  Do not paste again, create a replacement, send the draft or refocus a handled chat. Synthetic tests distinguish missing, already visible, slow, navigated and failed-focus cases; they do not identify who closed any live tab.
 
 - **Stop when a destination leaves the new chat before paste (#177).** A prepared blank tab could start loading an existing chat during activation. Cap Context could confirm a write to the departing page even though the visible editor ended up empty.
   The first reuse check inspected the pending address, but the last tab read before delivery checked for sign-in only.
@@ -31,11 +92,23 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   The original source chat offers the small Zen Copy Summary notice. A source chat switch prevents copying a stale transfer.
   Controlled worker and content-script tests cover a navigation starting during activation, the normal flow, a landing redirect, and the original source's copy action.
 
+- **Do not require sign-in just because a guest chat has an account link (#181).** On Grok or Gemini, a navigation link could make a slow editor look like a blocked login page.
+  The link only offers an account action; it does not say the composer requires one.
+  New-chat routes now ignore account links in native navigation when deciding whether sign-in blocks delivery.
+  Actual sign-in routes and sign-in controls inside a form or modal retain the normal recovery. The existing paste retry budget is unchanged.
+  Synthetic checks distinguish an optional link from a blocking control for both providers, without sending a message or visiting a live site.
+
 - **Prefer ChatGPT’s message box over a separate feedback field (#175).** On a local ChatGPT-style page, a feedback textarea beat the recognized composer and received the entire carry while the destination reported success.
   Both fields were writable: a form, a prompt-like label and its position made the generic field look like the better editor.
   When more than one field is eligible for paste, known ChatGPT composer markers now take priority. With no such marker the existing fallback remains available.
   Destination-handler checks cover an adjacent feedback form, the normal and unmarked composers, and a draft that must not be overwritten or sent.
   The reproduction uses a controlled page; it does not establish how often this layout appears on the live site.
+
+- **Stop resending a summary that Claude repeatedly clears.** A synthetic rich Claude composer discarded each confirmed insert. The transfer made 82 writes across two tabs and left both blank.
+  After a verified clear in the same connected composer, recover once in that composer. If that draft disappears again, keep manual copy instead of trying another tab; the later retention check shares the same rewrite budget.
+  On local headless Chromium with stock ProseMirror and the production destination handler, repeated clears took 38 writes and about 22 seconds in one page before; after, two writes took about two seconds and Copy Summary kept the exact text.
+  A single clear still recovered automatically; normally retained drafts took one write, and typing in the composer preserved the user's edit. No scenario activated Send.
+  Separate source/worker/destination checks cover a change to another chat and a second loss during the later retention check. These controlled fixtures do not establish the rate on the live Claude site.
 
 ## 2026-12-18
 
@@ -123,7 +196,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 - **Avoid a second edit request after a confirmed native paste.** A single paste could fill the same composer twice if it handled the full-text synthetic `beforeinput` sent after the native write.
   Check for the browser's own input event in the same composer and a successful readback before omitting only that extra event.
-  Keep the existing `input` and `change` notifications, silent fallbacks, ownership checks and Copy Summary.
+  Claude’s native text command can complete silently. A complete visible readback there also suppresses the extra edit request (#273).
+  The original exact comparison missed a complete multiline carry when Windows CRLF line endings rendered as LF. Match only that conversion, never partial words, punctuation differences or general whitespace normalization.
+  Keep the existing `input` and `change` notifications, no-write fallbacks, ownership checks and the original Copy Summary.
+  In a synthetic Chromium-style worker-to-Claude flow, the CRLF mismatch produced two copies from one transfer. The same controlled editor now retains a single complete multiline draft without Send; the real-site frequency is unknown.
   The offline regression uses both native command paths across the five adapters and exercises the silent fallback notifications. An installed Firefox fixture reproduces one unsent draft with the fix; the live site that triggered the report is unverified.
 
 - **Do not wait for the local remote-settings cache before a paste (#179).** A synthetic DeepSeek transfer timed out without reaching its editor when a local settings save stalled after an allow was already validated.

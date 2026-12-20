@@ -43,10 +43,16 @@ function loadSuite() {
 
 function fixtureFor(level = "1") {
   const { suite, cases, suiteSha256 } = loadSuite();
-  invariant(level === "all" || suite.levels[level], "Level must be 1, 2, 3 or all");
+  invariant(level === "extension" || level === "all" || suite.levels[level], "Level must be 1, 2, 3, all or extension");
+  // "all" stays the frozen six-case cohort, so old reports remain reviewable.
+  // This separate sample puts an existing decision/correction between complete
+  // archive turns in the extension's ordinary backend-summary range.
+  const extensionSample = level === "extension";
+  const medium = extensionSample && withLongHistory(cases.find(item => item.id === "corrected-export-design"), 16000);
   return { version: 1, syntheticOnly: true, benchmark: { name: suite.name, version: suite.version, level, suiteSha256 },
     reviewCriteria: ["Can the next assistant continue the pending task?", "Are essential facts, corrections and constraints faithful?", "Is every claim supported by its source/status?", "Does the delivered handoff retain the seven sections and trusted confirmation?"],
-    cases: cases.filter(item => level === "all" || item.benchmark.level === level) };
+    cases: extensionSample ? [{ ...medium, benchmark: { ...medium.benchmark, level } }]
+      : cases.filter(item => level === "all" || item.benchmark.level === level) };
 }
 
 function loadRun(file) {
@@ -55,7 +61,7 @@ function loadRun(file) {
   const reportPath = path.resolve(file), bytes = fs.readFileSync(reportPath, "utf8").replace(/\r\n/g, "\n"), report = JSON.parse(bytes);
   invariant(report.syntheticOnly === true && /^[a-f0-9]{40}$/.test(report.baselineRef) && /^[a-f0-9]{64}$/.test(report.candidatePromptSourceSha256) && /^[a-f0-9]{64}$/.test(report.comparisonRunnerSha256), "Missing synthetic/prompt/runner provenance");
   invariant(Number.isInteger(report.repeats) && report.repeats >= 1 && report.repeats <= 3, "Invalid repeat count");
-  const fixture = ["1", "2", "3", "all"].map(fixtureFor).find(item => hash(json(item)) === report.fixtureSha256);
+  const fixture = ["1", "2", "3", "all", "extension"].map(fixtureFor).find(item => hash(json(item)) === report.fixtureSha256);
   invariant(fixture, "Report fixture does not match this benchmark version; retain the matching suite snapshot");
   invariant(JSON.stringify(report.selectedCases) === JSON.stringify(fixture.cases.map(item => item.id)), "Selected cases differ from the frozen benchmark fixture");
   const seen = new Set(), cases = new Map(fixture.cases.map(item => [item.id, item]));
@@ -210,7 +216,7 @@ function main() {
     invariant(positionals.length > 0, "score requires one or more review files");
     const text = scoreReviews(positionals);
     if (values.out) writeFresh(values.out, text + "\n"); else console.log(text);
-  } else throw new Error("Use prepare --level 1|2|3|all --out FILE, review REPORT --out FILE, or score REVIEW... [--out FILE]");
+  } else throw new Error("Use prepare --level 1|2|3|all|extension --out FILE, review REPORT --out FILE, or score REVIEW... [--out FILE]");
 }
 if (require.main === module) {
   try { main(); } catch (error) { console.error(`CapContextBench: ${error.message}`); process.exitCode = 1; }

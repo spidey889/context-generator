@@ -13,7 +13,7 @@ const source = fs.readFileSync(path.join(__dirname, "..", "extension", "user-not
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "extension", "manifest.json"), "utf8"));
 const compiledBackground = new vm.Script(source, { filename: "extension/background.js" });
 
-function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], injectionError = false, cssCalls = [], cssError = false, onMessage = () => {}, clock = Date, progressMessages = [], importScripts, consent = null } = {}) {
+function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], injectionError = false, bootstrapHooks = null, cssCalls = [], cssError = false, onMessage = () => {}, clock = Date, progressMessages = [], importScripts, consent = null } = {}) {
   let messageListener = null;
   let tabRemovedListener;
   const closedTabs = new Set();
@@ -47,8 +47,8 @@ function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], i
         ...(consent ? { getManifest: () => ({ browser_specific_settings: { gecko: {
           data_collection_permissions: { optional: ["technicalAndInteraction"] }
         } } }) } : {}),
-        onInstalled: event,
-        onStartup: event,
+        onInstalled: bootstrapHooks ? { addListener: fn => { bootstrapHooks.install = fn; } } : event,
+        onStartup: bootstrapHooks ? { addListener: fn => { bootstrapHooks.startup = fn; } } : event,
         onMessage: {
           addListener(listener) {
             messageListener = listener;
@@ -57,7 +57,11 @@ function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], i
         }
       },
       scripting: {
-        executeScript: async args => { injections.push(args); if (injectionError) throw new Error("not available"); },
+        executeScript: async args => {
+          injections.push(args);
+          if (bootstrapHooks?.execute) await bootstrapHooks.execute(args);
+          if (injectionError) throw new Error("not available");
+        },
         insertCSS: async args => { cssCalls.push({ operation: "apply", ...args }); if (cssError) throw new Error("not available"); },
         removeCSS: async args => { cssCalls.push({ operation: "remove", ...args }); if (cssError) throw new Error("not available"); }
       },
@@ -75,8 +79,9 @@ function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], i
           return tab;
         },
         onRemoved: { addListener: listener => { tabRemovedListener = listener; } },
+        ...(bootstrapHooks ? { onUpdated: { addListener: fn => { bootstrapHooks.updated = fn; } } } : {}),
         create: async () => ({}),
-        query: async () => tabs,
+        query: async () => bootstrapHooks?.query ? bootstrapHooks.query() : tabs,
         sendMessage: async (tabId, message) => {
           if (message.type === "SUMMARY_NEAR_END") progressMessages.push({ tabId, message });
           return {};
@@ -1083,11 +1088,10 @@ test("manual takeover after worker state loss latches cancellation without claim
   assert.deepEqual(harness.operations.removed, []);
 });
 
-for (const result of ["missing", "unknown", "rejected", "timeout"]) test(`manual takeover handles ${result} cancellation acknowledgement without closing tabs`, async () => {
+for (const result of ["missing", "unknown", "rejected"]) test(`manual takeover handles ${result} cancellation acknowledgement without closing tabs`, async () => {
   const sourceTab = { id: 9, windowId: 1, index: 0 };
   const harness = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true, sendMessageImpl: (_tabId, message) => {
     if (message.type !== "CANCEL_TRANSFER") return { ok: true };
-    if (result === "timeout") return new Promise(() => {});
     if (result === "rejected") return { ok: false };
     throw new Error(result === "missing" ? "Could not establish connection. Receiving end does not exist." : "Message port closed");
   } });
@@ -1096,13 +1100,56 @@ for (const result of ["missing", "unknown", "rejected", "timeout"]) test(`manual
   assert.deepEqual(harness.operations.removed, []);
 });
 
+test("manual takeover handles timeout cancellation acknowledgement without closing tabs", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const sourceTab = { id: 9, windowId: 1, index: 0 };
+  const sent = Promise.withResolvers();
+  const harness = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true, sendMessageImpl: (_tabId, message) => {
+    if (message.type !== "CANCEL_TRANSFER") return { ok: true };
+    sent.resolve();
+    return new Promise(() => {});
+  } });
+  await harness.prepare("chatgpt", sourceTab);
+  let settled = false;
+  const stopping = harness.cancel(9, {}, { preserveDestination: true }).then(value => { settled = true; return value; });
+  await sent.promise;
+  t.mock.timers.tick(2999);
+  await new Promise(setImmediate);
+  assert.equal(settled, false, "A missing reply must not end takeover before the full acknowledgement window.");
+  t.mock.timers.tick(1);
+  assert.equal((await stopping).ok, false);
+  assert.deepEqual(harness.operations.removed, []);
+});
+
+test("Escape cancels Claude delivery but keeps a tab that switched chats", async () => {
+  const landing = "https://claude.ai/new", other = "https://claude.ai/chat/other";
+  for (const [name, url, pendingUrl, close] of [
+    ["redirect", landing, null, true],
+    ["fragment", landing + "/#editor", null, true],
+    ["loading", "about:blank", landing, true],
+    ["saved chat", other, null, false],
+    ["switch in progress", landing, other, false],
+    ["switched and returned", landing, null, false]
+  ]) {
+    const sourceTab = { id: 9, windowId: 1, index: 0 };
+    const h = loadBackgroundForTransferTest({ sourceTab });
+    const { tabId } = await h.prepare("claude", sourceTab);
+    if (name === "switched and returned") h.changeTabUrl(tabId, other);
+    Object.assign(h.operations.created[0].tab, { url, pendingUrl });
+    if (url === landing) h.changeTabUrl(tabId, url);
+    assert.equal((await h.cancel(sourceTab.id)).ok, true, name);
+    assert.deepEqual(h.operations.removed, close ? [tabId] : [], name);
+    assert.equal((await h.sendTransfer("claude", tabId, false, null, sourceTab)).code, "user_cancelled", name);
+  }
+});
+
 for (const from of ["source", "destination"]) test(`Escape from the ${from} closes its created destination and revokes delivery`, async () => {
   const sourceTab = { id: 9, windowId: 1, index: 0 };
   const harness = loadBackgroundForTransferTest({ sourceTab });
   const prepared = await harness.prepare("gemini", sourceTab);
   assert.equal((await harness.cancel(from === "source" ? sourceTab.id : prepared.tabId)).ok, true);
   assert.deepEqual(harness.operations.removed, [prepared.tabId]);
-  assert.equal(harness.operations.cancellationOrder[0], "remove", "Native closure is issued before cancellation notifications.");
+  assert.equal(harness.operations.cancellationOrder[0], "notify", "Stop the paste while checking the tab URL.");
   assert.equal((await harness.sendTransfer("gemini", prepared.tabId, false, null, sourceTab)).code, "user_cancelled");
   assert.equal(harness.operations.created.length, 1);
   assert.equal(harness.operations.updated.length, 0);
@@ -1814,6 +1861,48 @@ test("a destination navigating after reuse gets no carry, no replacement tab, an
   }
 });
 
+clockTest("wake a discarded or frozen owned DeepSeek destination before writing, never replay on a failed wake", async () => {
+  for (const state of ["discarded", "frozen", "stays discarded", "changes chat", "normal"]) {
+    const sourceTab = { id: 9, windowId: 1, url: "https://chatgpt.com/c/source" };
+    let tab, woken = false;
+    const writes = [];
+    const worker = loadBackgroundForTransferTest({ sourceTab,
+      createTabImpl: created => {
+        tab = created;
+        if (state !== "normal") tab[state === "frozen" ? "frozen" : "discarded"] = true;
+        return tab;
+      },
+      tabUpdateImpl: id => {
+        if (id === tab.id) {
+          woken = true;
+          if (state !== "stays discarded") { tab.discarded = false; tab.frozen = false; }
+          if (state === "changes chat") tab.url = "https://chat.deepseek.com/a/chat/s/existing";
+        }
+        return tab;
+      },
+      sendMessageImpl: (_id, message) => {
+        if (message.type !== "PASTE_CONTEXT") return { ok: true };
+        if (tab.discarded || tab.frozen) throw new Error("The message port closed before a response was received");
+        assert.ok(state === "normal" || woken);
+        writes.push(message.text);
+        return { ok: true };
+      } });
+    const prepared = await worker.prepare("deepseek", sourceTab, Date.now() + 30000, "transfer-test");
+    assert.equal(prepared.ok, true);
+    const result = await worker.sendTransfer("deepseek", tab.id, true, Date.now() + 30000, sourceTab);
+    const safe = !["stays discarded", "changes chat"].includes(state);
+    assert.equal(result.ok, safe, state);
+    assert.equal(writes.length, safe ? 1 : 0, state);
+    assert.equal(worker.operations.sent.filter(({message}) => message.type === "PASTE_CONTEXT").length, safe ? 1 : 0, state);
+    assert.equal(worker.operations.created.length, 1, state);
+    assert.equal(worker.operations.updated.length, state === "normal" ? 0 : 1, state);
+    if (safe) {
+      assert.equal((await worker.activateDestination("deepseek", tab.id, null, sourceTab)).ok, true, state);
+      assert.equal(worker.operations.updated.length, 1, `${state}: only one browser focus for the full handoff`);
+    }
+  }
+});
+
 test("prepared-tab recovery opens at most one fresh destination", async () => {
   const harness = loadBackgroundForTransferTest({
     preparedTab: { id: 41, url: "https://chatgpt.com/", windowId: 1 },
@@ -1884,6 +1973,61 @@ clockTest("the original inactive DeepSeek tab must still exist when revealing a 
   assert.equal(worker.operations.updated.length, 0);
   assert.equal(worker.operations.created.length, 0);
   assert.equal(worker.operations.sent.filter(({message}) => message.type === "PASTE_CONTEXT").length, 1);
+});
+
+clockTest("DeepSeek reports only a confirmed missing unrevealed tab, never a shown paste or a focus error as closed", async () => {
+  const cases = [
+    ["Firefox missing tab", "destination_tab_closed", 0],
+    ["lookup unavailable", "destination_tab_unavailable", 0],
+    ["tab closes during activation", "destination_tab_closed", 1],
+    ["window focus unavailable", "destination_activation_failed", 1],
+    ["verified visible then closes", null, 0],
+    ["woken and then closes", null, 1],
+    ["woken but hidden at verification then closes", "destination_tab_closed", 1]
+  ];
+  for (const [scenario, code, activations] of cases) {
+    const sourceTab = { id: 9, windowId: 1, url: "https://chatgpt.com/c/source" };
+    let tab = { id: 41, windowId: 1, url: "https://chat.deepseek.com/", active: false };
+    let revealing = false;
+    const woken = scenario.startsWith("woken");
+    const writes = [];
+    const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab: woken ? null : tab,
+      createTabImpl: created => { tab = created; tab.discarded = true; return tab; },
+      tabGetImpl: id => {
+        if (!revealing || id !== tab.id) return;
+        if (scenario === "Firefox missing tab") throw new Error(`Invalid tab ID: ${id}`);
+        if (scenario === "lookup unavailable") throw new Error("The browser could not look up the tab right now");
+      },
+      tabUpdateImpl: id => {
+        if (revealing && scenario === "tab closes during activation") throw new Error(`No tab with id: ${id}`);
+        if (id === tab.id) { tab.active = true; tab.discarded = false; }
+        return tab;
+      },
+      windowUpdateImpl: () => {
+        if (revealing && scenario === "window focus unavailable") throw new Error("No window with id: 1");
+        return {};
+      },
+      sendMessageImpl: (_id, message) => {
+        if (message.type !== "PASTE_CONTEXT") return { ok: true };
+        writes.push(message.text);
+        const visibility = scenario === "verified visible then closes" ? "visible"
+          : scenario === "woken but hidden at verification then closes" ? "hidden" : undefined;
+        return { ok: true, ...(visibility ? { diagnostics: { version: 1, visibility } } : {}) };
+      }
+    });
+    if (woken) assert.equal((await worker.prepare("deepseek", sourceTab, Date.now() + 30000, "transfer-test")).ok, true);
+    const pasted = await worker.sendTransfer("deepseek", tab.id, true, Date.now() + 30000, sourceTab);
+    assert.equal(pasted.ok, true, scenario);
+    revealing = true;
+    if (woken || scenario === "verified visible then closes") await worker.closeTab(tab.id);
+    const reveal = await worker.activateDestination("deepseek", tab.id, null, sourceTab);
+    assert.equal(reveal.ok, code === null, scenario);
+    if (code) assert.equal(reveal.diagnostics.error_code, code, scenario);
+    assert.equal(worker.operations.updated.length, activations, scenario);
+    assert.equal(worker.operations.created.length, woken ? 1 : 0, scenario);
+    assert.equal(worker.operations.sent.filter(x => x.message.type === "PASTE_CONTEXT").length, 1, scenario);
+    assert.equal(writes.length, 1, scenario);
+  }
 });
 
 test("DeepSeek Send after verified paste cannot fail its deferred activation", async () => {
@@ -2160,6 +2304,104 @@ test("JSON scripts reinstall in MAIN then isolated on the matching platform tabs
     assert.deepEqual(platform.map(item => [...item.files]), [["json-capture-metrics-main.js", "network-json-data.js", "network-fetch-main.js"], ["transfer-diagnostics.js", "json-capture-metrics.js", "network-json-capture.js"], ["transfer-diagnostics.js", "remote-controls.js", "platform-content.js"]]);
     assert.equal(platform[0].world, "MAIN");
   }
+});
+
+test("overlapping worker bootstrap and browser startup repair supported open tabs only once", async () => {
+  const tabs = ["claude.ai", "chatgpt.com", "gemini.google.com", "grok.com", "chat.deepseek.com", "example.invalid"]
+    .map((host, i) => ({ id: i + 1, url: "https://" + host + "/" }));
+  let scans = 0, release;
+  const held = new Promise(resolve => { release = resolve; });
+  const ops = { query: async () => { scans++; return tabs; }, execute: () => held };
+  const injections = [];
+  loadBackgroundForSummaryTest(async () => {}, { tabs, injections, bootstrapHooks: ops });
+  await new Promise(setImmediate);
+  assert.equal(injections.length, 5, "Each supported tab's page hook is started; unrelated tabs stay untouched.");
+  ops.startup();
+  await new Promise(setImmediate);
+  release();
+  await new Promise(setImmediate);
+  assert.deepEqual([scans, injections.length], [2, 15],
+    "Both events discover newly opened tabs; overlapping tabs get three ordered injection calls, not six.");
+  assert.equal(injections.some(i => i.target.tabId === 6), false);
+  for (const tab of tabs.slice(0, 5)) {
+    const steps = injections.filter(i => i.target.tabId === tab.id);
+    assert.equal(steps[0].world, "MAIN");
+    assert.equal(steps.at(-1).files.at(-1), "platform-content.js");
+  }
+  // A later explicit update must still refresh every supported open tab.
+  ops.install({ reason: "update" });
+  await new Promise(setImmediate);
+  assert.equal(scans, 3);
+  assert.equal(injections.length, 30);
+});
+
+test("overlapping startup repair retains a second chance for a missing page hook but not for a navigated tab", async () => {
+  for (const changed of [false, true]) {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const tabs = [{ id: 17, url: "https://claude.ai/" }];
+    let mainAttempts = 0;
+    const ops = { execute: async call => {
+      if (call.world === "MAIN" && ++mainAttempts === 1) { await held; throw Error("Page was not yet ready"); }
+    } };
+    const injections = [];
+    loadBackgroundForSummaryTest(async () => {}, { tabs, injections, bootstrapHooks: ops });
+    await new Promise(setImmediate);
+    ops.install({ reason: "update" });
+    await new Promise(setImmediate);
+    if (changed) tabs[0].url = "https://claude.ai/chat/different";
+    release();
+    await new Promise(setImmediate);
+    assert.equal(mainAttempts, changed ? 1 : 2);
+    assert.equal(injections.length, changed ? 3 : 6);
+  }
+});
+
+test("a reloaded document at the same URL and a newly opened source each get a full independent repair", async () => {
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const tabs = [{ id: 1, url: "https://claude.ai/" }];
+  const ops = { execute: () => held };
+  const injections = [];
+  loadBackgroundForSummaryTest(async () => {}, { tabs, injections, bootstrapHooks: ops });
+  await new Promise(setImmediate);
+  ops.updated(1, { status: "loading" });
+  tabs.push({ id: 2, url: "https://chatgpt.com/" });
+  ops.startup();
+  await new Promise(setImmediate);
+  release();
+  await new Promise(setImmediate);
+  assert.deepEqual(tabs.map(tab => injections.filter(i => i.target.tabId === tab.id).length), [6, 3]);
+});
+
+test("a stuck old startup repair never prevents a later repair of the same tab", async () => {
+  let now = 0, release;
+  class Clock extends Date { static now() { return now; } }
+  const held = new Promise(resolve => { release = resolve; });
+  let calls = 0;
+  const ops = { execute: () => ++calls === 1 ? held : undefined };
+  const tabs = [{ id: 17, url: "https://claude.ai/" }], injections = [];
+  loadBackgroundForSummaryTest(async () => {}, { tabs, injections, bootstrapHooks: ops, clock: Clock });
+  await new Promise(setImmediate);
+  now = 20000;
+  ops.startup();
+  await new Promise(setImmediate);
+  assert.equal(injections.length, 4, "Three fresh stages completed even though the old first stage never replied.");
+  release(); await new Promise(setImmediate);
+  assert.equal(injections.length, 6);
+});
+
+test("a failed startup tab query can be repaired by a later lifecycle event", async () => {
+  let scans = 0;
+  const tabs = [{ id: 17, url: "https://claude.ai/" }];
+  const ops = { query: async () => { if (++scans === 1) throw Error("Tabs unavailable"); return tabs; } };
+  const injections = [];
+  loadBackgroundForSummaryTest(async () => {}, { tabs, injections, bootstrapHooks: ops });
+  await new Promise(setImmediate);
+  assert.equal(injections.length, 0);
+  ops.install({ reason: "install" });
+  await new Promise(setImmediate);
+  assert.equal(injections.length, 3);
 });
 
 test("handoff palette uses USER origin on the sending AI document and removes only its exact CSS", async () => {

@@ -2,7 +2,7 @@
 
 A small, manual benchmark for the question that matters to CapContext: **can the next assistant continue the user's pending task correctly from the delivered handoff alone?** A fluent summary with all headings can still lose a draft, grant permission that was never given, or invent work. Those are handoff failures.
 
-Everything lives in this directory, outside `test/`. Nothing is connected to npm scripts, push hooks, GitHub Actions or production monitoring. Start a level only while working on summaries. This CLI prepares cases, creates source-review sheets and scores reviewed outputs; it never calls a model itself. Generation reuses the existing production comparison runner through the encrypted testing-key wrapper.
+Everything lives in this directory, outside `test/`. No generation or scoring runs from npm scripts, push hooks, GitHub Actions or production monitoring. An offline extension test checks that the optional extension sample reaches its intended path. Start a level only while working on summaries. This CLI prepares cases, creates source-review sheets and scores reviewed outputs; it never calls a model itself. Generation reuses the existing production comparison runner through the encrypted testing-key wrapper.
 
 ## Why this design
 
@@ -20,7 +20,17 @@ The first principle is information sufficient for safe continuation, not similar
 
 Run level 1 first, fix/review failures, then level 2 and finally level 3. One repeat is a cheap initial screen; use two complete repeats before treating a failure pattern as repeatable. All six cases with two repeats cost **24 generation requests per model**, including both prompts. Do not silently switch keys, relax privacy/free routing, retry until success, or pick the best repeat. The existing guard counts failed requests and caps each local key ledger at 50 rolling-day requests; account/provider limits may also apply.
 
-All cases exceed the production 1,200-character tiny-carry boundary and use real generated-summary profiles. Long history keeps complete original turns and places the correction between unrelated archive blocks. Level 3 also changes the production output allowance, so a short/long difference alone cannot isolate context-window ability from profile/prompt-budget effects. We deliberately omit 280k stress, broad task coverage, online customer measurement and statistical model rankings from v1.
+The comparison runner calls the **API** directly. All six cases exceed its 1,200-character tiny-carry boundary. The **extension** uses a different rule: below 10,000 captured characters it carries the source text locally without asking a model. Five of the six cases fall in that local range. Their scores measure a generated API summary, not what a browser user would receive from those short chats. Long history keeps complete original turns and places the correction between unrelated archive blocks. Level 3 also changes the production output allowance, so a short/long difference alone cannot isolate context-window ability from profile/prompt-budget effects. We deliberately omit 280k stress, broad task coverage, online customer measurement and statistical model rankings from v1.
+
+## Optional extension case (separate from v1 scores)
+
+To investigate a normal-sized chat that the browser actually sends for a summary, prepare the **extension** sample instead of a numbered level:
+
+```powershell
+node evaluation/capcontext-bench/bench.cjs prepare --level extension --out evaluation/capcontext-bench/runs/extension-medium/medium.cases.json
+```
+
+Preparation is offline. This pairs the existing short export-worker task with an approximately 16k-character variant: the user replaces six simultaneous uploads with two; both retry options remain unresolved, the patch is only a proposal, and deployment is not approved. Unrelated complete archive turns surround the correction. The same source-review rubric and exact file path/error string apply. The extension test checks that the short original remains intact without a summary request, and the medium variant reaches the worker once, unchanged. It does **not** grade a model reply. If generation is separately approved, use the medium file in the usual generation/review steps below and report it as its own cohort, never as a seventh v1 case.
 
 ## What the score means
 
@@ -111,4 +121,4 @@ Shared errors on master are evidence against blaming the new prompt alone. They 
 node --test evaluation/capcontext-bench/checks.cjs
 ```
 
-These eight opt-in checks use controlled mock data and no API keys/network. They verify source selection, exact text/structure loss, unreviewed/availability handling, repeat/pair accounting, review tampering and cross-model comparison controls. They test measurement integrity, not whether an LLM produces good summaries. The usual tests, CI and push behavior stay unchanged.
+These opt-in checks use controlled mock data and no API keys/network. They verify source selection, exact text/structure loss, unreviewed/availability handling, repeat/pair accounting, review tampering and cross-model comparison controls. They test measurement integrity, not whether an LLM produces good summaries. The usual tests, CI and push behavior stay unchanged.

@@ -192,10 +192,12 @@ function initializeRemoteControls() {
   remoteControls.refresh().catch(() => {});
 }
 
+const openSourceRepairs = new Map();
 chrome.runtime.onInstalled.addListener(initializeBackground);
 chrome.runtime.onStartup.addListener(initializeBackground);
 
 chrome.tabs.onRemoved?.addListener((tabId) => {
+  openSourceRepairs.delete(tabId);
   // Only losing the source cancels. A closed destination uses fresh-tab recovery
   // once the carry is ready, without discarding capture or provider work.
   for (const operation of transferOperations.values()) {
@@ -206,6 +208,14 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
 });
 
 chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
+  if (changeInfo.url || changeInfo.status === "loading") openSourceRepairs.delete(tabId);
+  if (changeInfo.url && changeInfo.url !== "about:blank") {
+    // A chat switch gives the tab to the user, even if they navigate back.
+    for (const operation of transferOperations.values()) {
+      const opened = operation.closeOnEscape.get(tabId);
+      if (opened && !sameDestinationLanding(opened, changeInfo.url)) operation.closeOnEscape.delete(tabId);
+    }
+  }
   if (changeInfo.status !== "loading") {
     // A same-document chat switch need not start a load. Remember a departure
     // even if the user comes back before the pending browser lookup resolves.
@@ -259,7 +269,7 @@ function getTransferOperation(transferId, sourceTab, deadlineAt) {
   let operation = transferOperations.get(transferId);
   if (!operation) {
     operation = { transferId, sourceTabId: sourceTab.id, sourceUrl: sourceTab.url, sourcePlatform: getPlatformFromUrl(sourceTab.url),
-      tabIds: new Set([sourceTab.id]), createdTabIds: new Set(),
+      tabIds: new Set([sourceTab.id]), createdTabIds: new Set(), closeOnEscape: new Map(),
       controller: new AbortController(), deadlineAt, expiresAt: deadlineAt || Date.now() + 360000 };
     transferOperations.set(transferId, operation);
   }
@@ -274,14 +284,31 @@ function checkTransferOperation(operation) {
   if (operation && remoteFeatureDisabled("transfers", operation.sourcePlatform, operation.destinationId)) throw remoteDisabledError("transfers");
 }
 
+function sameDestinationLanding(opened, observed) {
+  try {
+    const from = new URL(opened), to = new URL(observed);
+    // Claude redirects / to /new. Both represent the same new chat.
+    return from.origin === to.origin && from.search === to.search
+      && isDestinationLandingUrl(observed, getPlatformFromUrl(opened));
+  } catch { return false; }
+}
+
+async function closeCancelledDestination(operation, tabId, opened) {
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (!operation.closeOnEscape.has(tabId)) return;
+    if (tab.pendingUrl && !sameDestinationLanding(opened, tab.pendingUrl)) return;
+    const loading = (!tab.url || tab.url === "about:blank") && tab.pendingUrl;
+    if (loading || sameDestinationLanding(opened, tab.url)) await chrome.tabs.remove(tabId);
+  } catch { /* The tab is gone or its current chat cannot be checked. */ }
+}
+
 function cancelTransferOperation(operation, { closeDestinations = false, waitForDestinations = false, sourceTabLost = false } = {}) {
   const newlyCancelled = !operation.controller.signal.aborted;
   if (newlyCancelled) operation.controller.abort(createTransferCancelledError());
-  // Revoke ownership before touching browser tabs, then submit closure before
-  // notifications/receipts. A removed destination must never start recovery.
-  // Association alone never grants permission to close a pre-existing tab.
+  // Notify immediately, without waiting for the final navigation check.
   const closing = closeDestinations
-    ? Promise.all([...operation.createdTabIds].map(tabId => chrome.tabs.remove(tabId).catch(() => {}))) : undefined;
+    ? Promise.all([...operation.closeOnEscape].map(([id, url]) => closeCancelledDestination(operation, id, url))) : undefined;
   if (waitForDestinations) {
     // Manual takeover keeps tabs open. Acknowledge only after their guards are
     // revoked; aborting the worker alone cannot stop a paste already dispatched.
@@ -2695,7 +2722,15 @@ async function transferToDestinationObserved(
   // The destination has acknowledged verified delivery. Focused destinations
   // need no further source-tab API round trip before returning that success.
   checkTransferOperation(operation);
-  if (operation) operation.verifiedPaste = { tabId: destinationTabId, destination: destinationId };
+  if (operation) {
+    const observation = globalThis.CapTransferDiagnostics?.validate(pasteResult?.diagnostics);
+    // The visibility sample comes from the verified receiver, not an old
+    // tabs.get snapshot. Older receivers can retain the successful wake proof.
+    const revealed = destinationId === "deepseek" && (pasteResult.userSent === true || observation?.user_handled === true
+      || observation?.visibility === "visible" || (operation.earlyRevealedTabId === destinationTabId
+        && !["hidden", "prerender"].includes(observation?.visibility)));
+    operation.verifiedPaste = { tabId: destinationTabId, destination: destinationId, revealed };
+  }
   if (!deferFinalActivation && !destination.focusBeforePaste && !trace.localDirect && operation?.earlyRevealedTabId !== destinationTabId) {
     markBackgroundTrace(trace, "final tab activate start", { tabId: destinationTabId });
     await activateDestinationTab(destinationTabId, deadlineAt, operation);
@@ -2734,6 +2769,11 @@ function destinationChatChangedError() {
   });
 }
 
+function isMissingDestinationTabError(error) {
+  // These describe the tab object itself; losing a frame or focus does not.
+  return /^(?:No tab with id\b|Invalid tab ID\b)/i.test(String(error?.message || ""));
+}
+
 async function isPreparedDestinationTabUsable(tabId, destinationId, operation = null, diagnostics = null, forDelivery = false, verifyPresentation = false) {
   try {
     const tab = await chrome.tabs.get(tabId);
@@ -2761,7 +2801,7 @@ async function isPreparedDestinationTabUsable(tabId, destinationId, operation = 
     if (error?.code === "destination_chat_changed") throw error;
     if (verifyPresentation) {
       checkTransferOperation(operation);
-      const closed = /^No tab with id\b/i.test(String(error?.message || ""));
+      const closed = isMissingDestinationTabError(error);
       throw Object.assign(new Error(closed ? "The destination tab closed before it could be shown." : "Could not check the destination tab."),
         { code: "destination_open_failed", diagnosticCode: closed ? "destination_tab_closed" : "destination_tab_unavailable" });
     }
@@ -2864,6 +2904,12 @@ async function pasteIntoDestinationWithActivation(
   globalThis.CapTransferDiagnostics?.update(trace?.diagnostics, { message_reply: pasteResult?.ok ? "ack_success" : "ack_failed" });
   markBackgroundTrace(trace, "paste message done", { tabId, ok: pasteResult?.ok === true, responseTiming: pasteResult?.timing || null });
   if (pasteResult?.ok === false && pasteResult.code === "destination_chat_changed") throw destinationChatChangedError();
+  // A page can change routes while its first composer still holds the carry.
+  // Only an explicit pre-editor stop permits the ordinary fresh-tab recovery.
+  if (pasteResult?.ok === false && pasteResult.code === "conversation_changed"
+      && !(pasteDiagnostics?.editor_seen === false && pasteDiagnostics.editor_insert_attempted === false)) {
+    throw Object.assign(createUnconfirmedPasteError(), { diagnosticCode: "conversation_changed" });
+  }
   if (pasteResult?.ok === false && pasteResult.code === "paste_unconfirmed") {
     // The destination could not verify authority to write. Keep the same
     // no-replay/source-copy path as an unconfirmed delivery acknowledgement.
@@ -2987,6 +3033,7 @@ async function createDestinationTab(destination, options = {}) {
     }
     options.operation?.tabIds.add(destinationTab.id);
     options.operation?.createdTabIds.add(destinationTab.id);
+    options.operation?.closeOnEscape.set(destinationTab.id, destination.url);
     recordDestinationObservation(options.operation, "destination_open", {
       destination_prepared: true, destination_open_ms: Math.round(nowMs() - openedAt), destination_tab_status: destinationTab.status
     }, { destination, tabId: destinationTab.id });
@@ -3000,13 +3047,15 @@ async function createDestinationTab(destination, options = {}) {
   }
 }
 
-async function activateDestinationTab(tabId, deadlineAt = null, operation = null, completionOperation = operation, diagnostics = null) {
+async function activateDestinationTab(tabId, deadlineAt = null, operation = null, completionOperation = operation, diagnostics = null, verifiedReveal = false) {
   await checkTransferSource(operation);
   checkTransferDeadline(deadlineAt);
   const activatedAt = nowMs();
   recordDestinationObservation(completionOperation, "destination_activate", {}, { tabId });
+  let selected = false;
   try {
     const tab = await chrome.tabs.update(tabId, { active: true });
+    selected = true;
     if (tab?.url) globalThis.CapTransferDiagnostics?.update(diagnostics, {
       claude_page: globalThis.CapTransferDiagnostics.claudePage(tab.url)
     });
@@ -3027,9 +3076,11 @@ async function activateDestinationTab(tabId, deadlineAt = null, operation = null
     if (["transfer_timeout", "user_cancelled"].includes(error?.code)) throw error;
     // Focus is required for several composers to restore their native drafts.
     // Never report a successful switch or paste into a hidden tab after failure.
-    const activationError = new Error("Could not switch to the destination tab. Return to your original tab and try again.");
+    const closed = verifiedReveal && !selected && isMissingDestinationTabError(error);
+    const activationError = new Error(closed ? "The destination tab closed before it could be shown."
+      : "Could not switch to the destination tab. Return to your original tab and try again.");
     activationError.code = "destination_open_failed";
-    activationError.diagnosticCode = "destination_activation_failed";
+    activationError.diagnosticCode = closed ? "destination_tab_closed" : "destination_activation_failed";
     recordDestinationObservation(completionOperation, "failure", { activation_ms: Math.round(nowMs() - activatedAt) },
       { tabId, error: activationError, site: "destination_activate" });
     throw activationError;
@@ -3114,6 +3165,10 @@ async function activateVerifiedDestinationTab(tabId, destinationId, deadlineAt =
   if (!Number.isInteger(tabId) || !DESTINATIONS[destinationId]) {
     throw Object.assign(new Error("Destination tab was not available."), { diagnosticCode: "destination_tab_unavailable" });
   }
+  const verified = operation?.verifiedPaste?.tabId === tabId && operation.verifiedPaste.destination === destinationId;
+  // Once the verified draft was shown, closing or leaving that tab is not a
+  // failed handoff. In particular a DeepSeek wake can precede insertion.
+  if (verified && operation.verifiedPaste.revealed) return;
   const usable = await isPreparedDestinationTabUsable(tabId, destinationId, operation, null, false, true);
   checkTransferOperation(operation);
   checkTransferDeadline(deadlineAt);
@@ -3121,10 +3176,10 @@ async function activateVerifiedDestinationTab(tabId, destinationId, deadlineAt =
     // DeepSeek can be sent before deferred focus runs. Delivery is already
     // acknowledged for this exact attempt/tab; skip presentation after a route
     // change, without refocusing, repasting or relaxing any pre-write guard.
-    if (operation?.verifiedPaste?.tabId === tabId && operation.verifiedPaste.destination === destinationId) return;
+    if (verified) return;
     throw Object.assign(new Error("Destination tab changed before activation."), { diagnosticCode: "destination_not_new_chat" });
   }
-  if (operation?.earlyRevealedTabId !== tabId) await activateDestinationTab(tabId, deadlineAt, operation);
+  if (operation?.earlyRevealedTabId !== tabId) await activateDestinationTab(tabId, deadlineAt, operation, operation, null, verified);
 }
 
 function deepSeekReloadLandingUrl(tab, expectedUrl = tab?.url) {
@@ -3238,7 +3293,34 @@ async function pasteIntoDestinationTab(
       await waitForTransferWork(delay(Math.min(MESSAGE_RETRY_INTERVAL_MS, left)), operation);
     }
   }
-  const currentTab = await getDispatchTab();
+  let currentTab = await getDispatchTab();
+  // The owned DeepSeek tab normally receives its draft in the background. A
+  // browser-discarded/frozen document cannot run the receiver until selected.
+  if (destinationId === "deepseek" && operation?.createdTabIds.has(tabId)
+      && (currentTab.discarded === true || currentTab.frozen === true)) {
+    const landing = deepSeekReloadLandingUrl(currentTab);
+    if (!landing) throw destinationChatChangedError();
+    try {
+      await activateDestinationTab(tabId, deadline, operation);
+      // This wake already showed the destination. Do not take focus a second time after paste.
+      operation.earlyRevealedTabId = tabId;
+      const wakeDeadline = Math.min(deadline, Date.now() + DESTINATION_WARMUP_TIMEOUT_MS);
+      for (;;) {
+        await checkTransferSource(operation);
+        currentTab = await getDispatchTab();
+        if (!deepSeekReloadLandingUrl(currentTab, landing)) throw destinationChatChangedError();
+        if (!currentTab.discarded && !currentTab.frozen) break;
+        const remaining = wakeDeadline - Date.now();
+        if (remaining <= 0) throw createUnconfirmedPasteError();
+        await waitForTransferWork(delay(Math.min(MESSAGE_RETRY_INTERVAL_MS, remaining)), operation);
+      }
+    } catch (error) {
+      if (["user_cancelled", "transfer_timeout", "destination_chat_changed"].includes(error?.code) || isSignInRecovery(error?.diagnostics)) throw error;
+      // No write was dispatched; leave manual copy available rather than
+      // creating a new tab if the chosen one could not wake.
+      throw createUnconfirmedPasteError();
+    }
+  }
   const reloadUrl = destinationId === "deepseek" && operation?.createdTabIds.has(tabId) ? deepSeekReloadLandingUrl(currentTab) : null;
   const checkpoint = operation ? (operation.pasteCheckpoint = {
     tabId, destinationId, trace, textChars: text.length, startedAt: Date.now(), seen: new Set(), lastIndex: -1, events: [],
@@ -3382,18 +3464,42 @@ async function ensureNetworkJsonHook(tabId) {
   } catch { return false; }
 }
 
-async function ensureSourceContentScripts(tabId, platform) {
+async function ensureSourceContentScripts(tabId, platform, verifyAll = false) {
+  let hookReady, captureScript;
   if (platform === "claude") {
-    await ensureClaudeJsonHook(tabId);
-    await ensureContentScript(tabId, "claude-json-capture.js");
+    hookReady = await ensureClaudeJsonHook(tabId); captureScript = "claude-json-capture.js";
   } else if (platform === "chatgpt") {
-    await ensureChatGptJsonHook(tabId);
-    await ensureContentScript(tabId, "chatgpt-json-capture.js");
+    hookReady = await ensureChatGptJsonHook(tabId); captureScript = "chatgpt-json-capture.js";
   } else if (["gemini", "grok", "deepseek"].includes(platform)) {
-    await ensureNetworkJsonHook(tabId);
-    await ensureContentScript(tabId, "network-json-capture.js");
+    hookReady = await ensureNetworkJsonHook(tabId); captureScript = "network-json-capture.js";
   } else return false;
-  return ensureContentScript(tabId, PLATFORM_CONTENT_SCRIPT);
+  const captureReady = await ensureContentScript(tabId, captureScript);
+  const pageReady = await ensureContentScript(tabId, PLATFORM_CONTENT_SCRIPT);
+  return verifyAll ? hookReady && captureReady && pageReady : pageReady;
+}
+
+function repairOpenSourceTab(tab) {
+  const platform = getPlatformFromUrl(tab.url), previous = openSourceRepairs.get(tab.id);
+  // The worker boots to deliver install/startup. Both enumerate tabs; only share
+  // an actual in-flight repair of the very same URL, not a stale "ping succeeded".
+  if (previous?.url === tab.url && Date.now() - previous.at < SOURCE_MESSAGE_TIMEOUT_MS) {
+    previous.requestedAgain = true;
+    return previous.promise;
+  }
+  const job = { url: tab.url, at: Date.now(), requestedAgain: false };
+  openSourceRepairs.set(tab.id, job);
+  job.promise = (async () => {
+    if (await ensureSourceContentScripts(tab.id, platform, true) || !job.requestedAgain || openSourceRepairs.get(tab.id) !== job) return;
+    // A failed first stage still gets the independent lifecycle repair it would
+    // have had before, provided this is still the same supported page.
+    const here = await chrome.tabs.get(tab.id);
+    if (openSourceRepairs.get(tab.id) === job && here.url === job.url && (!here.pendingUrl || here.pendingUrl === job.url)) {
+      await ensureSourceContentScripts(tab.id, platform, true);
+    }
+  })().catch(() => {}).finally(() => {
+    if (openSourceRepairs.get(tab.id) === job) openSourceRepairs.delete(tab.id);
+  });
+  return job.promise;
 }
 
 async function injectIntoOpenSupportedTabs() {
@@ -3402,7 +3508,7 @@ async function injectIntoOpenSupportedTabs() {
     await Promise.all(
       tabs
         .filter((tab) => tab.id && getPlatformFromUrl(tab.url))
-        .map(tab => ensureSourceContentScripts(tab.id, getPlatformFromUrl(tab.url)))
+        .map(repairOpenSourceTab)
     );
   } catch (error) {
     console.debug("[Context Generator Relay] Startup content script injection skipped:", error?.message || error);
