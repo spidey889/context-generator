@@ -1655,23 +1655,44 @@ function normalizeContextCarrySections(text) {
 // headings, unsupported directives and trusted final instruction are untouched.
 function getFencedSeparatorLines(lines) {
   const literal = new Set();
-  let open = null, pending = [];
+  const listIndents = [0]; // Content column of each enclosing list item.
+  const fencePattern = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+  const itemPrefix = /^ {0,3}(?:[-+*]|\d{1,9}[.)]) {1,4}(?! )/;
+  let open = null;
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
-    const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (!open) {
-      // Inline backtick code, escaped fences and indented examples are not
-      // opening Markdown fences. Tilde fences can contain backticks in their info.
-      if (fence && !(fence[1][0] === "`" && fence[2].includes("`"))) open = fence[1];
-    } else if (fence && fence[1][0] === open[0] && fence[1].length >= open.length && !fence[2].trim()) {
-      for (const i of pending) literal.add(i);
-      open = null;
-      pending = [];
-    } else if (isContextCarryFooterSeparator(line)) {
-      pending.push(index);
+    if (!line.trim()) continue;
+    const indent = line.search(/[^ ]/);
+
+    if (open && indent >= open.base) {
+      const fence = fencePattern.exec(line.slice(open.base));
+      if (fence && fence[1][0] === open.marker[0] && fence[1].length >= open.marker.length && !fence[2].trim()) {
+        for (const i of open.separators) literal.add(i);
+        open = null;
+      } else if (isContextCarryFooterSeparator(line)) {
+        open.separators.push(index);
+      }
+      continue; // Never interpret a list or another opener inside literal code.
+    }
+    // Leaving the list before a closing fence makes that candidate unmatched.
+    open = null;
+    while (indent < listIndents.at(-1)) listIndents.pop();
+    let base = listIndents.at(-1);
+    let content = line.slice(base);
+    // A spaced thematic break is not a chain of list items.
+    if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,})$/.test(content)) continue;
+    let item;
+    while ((item = itemPrefix.exec(content))) {
+      base += item[0].length;
+      listIndents.push(base);
+      content = content.slice(item[0].length);
+    }
+    const fence = fencePattern.exec(content);
+    if (fence && !(fence[1][0] === "`" && fence[2].includes("`"))) {
+      open = { marker: fence[1], base, separators: [] };
     }
   }
-  return literal; // An unclosed fence cannot reclassify subsequent separators.
+  return literal; // Unmatched fences never reclassify separator lines.
 }
 
 function parseContextCarrySections(text, { preserveFencedSeparators = false } = {}) {

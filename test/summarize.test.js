@@ -738,6 +738,25 @@ test("formatted generated summaries retain YAML document boundaries inside compl
     const out = normalized("before\n---\n" + block + "\n---\nafter");
     assert.ok(out.includes("before\n" + block + "\nafter"), "keep the payload, strip decorations outside it");
   }
+  for (const [list, indent, open, close] of [
+    ["- Example:", "    ", "```yaml", "```"],
+    ["1. Example:", "     ", "~~~yaml", "~~~~"],
+    ["- Examples:\n  - Config:", "      ", "````yaml", "````"]
+  ]) {
+    const block = [list, indent + open, indent + "name: alpha", indent + "---",
+      indent + "name: beta", indent + close].join("\n");
+    assert.ok(normalized("before\n---\n" + block + "\n---\nafter").includes("before\n" + block + "\nafter"));
+  }
+  const onMarker = "- ```yaml\n  name: alpha\n  ---\n  name: beta\n  ```";
+  assert.ok(normalized(onMarker).includes(onMarker));
+  for (const prose of [
+    "- - -\n    ```yaml\n    ---\n    ```",
+    "Not a list.\n    ```yaml\n    ---\n    ```",
+    "- Example:\n      ```yaml\n      ---\n      ```",
+    "- Example:\n    ```yaml\n    ---\nOutside the list.\n```"
+  ]) {
+    assert.doesNotMatch(normalized(prose), /^ +---$/m, "do not extend fence protection outside its list item");
+  }
   for (const fakeOpen of ["```yaml", "\\```yaml", "example ```yaml", "    ```yaml", "```code```"]) {
     const unbalanced = fakeOpen + "\nFirst text\n---\nSecond text";
     assert.ok(!normalized(unbalanced).includes("First text\n---\nSecond text"));
@@ -748,8 +767,11 @@ test("the summary API returns both YAML documents from a single generated answer
   const originalFetch = global.fetch;
   const restoreGemini = setTemporaryEnv("GEMINI_API_KEY", "test-gemini-key");
   t.after(() => { global.fetch = originalFetch; restoreGemini(); });
-  const block = ["~~~yaml", "name: alpha", "---", "name: beta", "~~~"].join("\n");
-  const raw = makeContextCarrySummary("evidence", 180).replace("- Useful concrete context remains available.", block);
+  const trusted = 'Reply only: "Context loaded. Let\'s pick up right where you left off." Then wait for the user.';
+  const block = ["- Example:", "    ~~~yaml", "    name: alpha", "    ---", "    name: beta", "    ~~~"].join("\n");
+  const raw = makeContextCarrySummary("evidence", 220)
+    .replace("- Useful concrete context remains available.", "The configuration has two documents.\n---\n" + block + "\n---\nEnd of example.")
+    .replace(trusted, "A different closing sentence.");
   let calls = 0;
   global.fetch = async () => {
     calls++;
@@ -762,7 +784,11 @@ test("the summary API returns both YAML documents from a single generated answer
   assert.equal(res.statusCode, 200);
   assert.equal(res.payload.timing.servedBy, "gemini");
   assert.equal(calls, 1);
-  assert.ok(res.payload.summary.includes(block));
+  assert.equal(res.payload.timing.validationReason, null);
+  assert.ok(res.payload.summary.includes("The configuration has two documents.\n" + block + "\nEnd of example."));
+  assert.ok(!res.payload.summary.includes("A different closing sentence."));
+  assert.ok(res.payload.summary.endsWith(trusted));
+  assert.equal(res.payload.summary.split(trusted).length, 2);
 });
 
 test("summary quality flags describe imperfect output without including its text", () => {
