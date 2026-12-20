@@ -64,6 +64,18 @@ Deploy `20261030111450_paste_editor_diagnostics.sql`, the matching Edge validato
 and the Vercel relay before updating/reloading clients. Existing reports and the
 private table/column, outcome, receipt and counter contracts remain compatible.
 
+## Destination tab removal (#351, #382)
+
+Off by default. To opt in locally, run `chrome.storage.local.set({ destinationRemovalDiagnostics: true })` in the extension worker console. Set it to false to stop new observations. Firefox also requires optional technical and interaction data permission.
+
+The worker adds a destination-side `destination_tab` entry to the existing bounded recovery trail with elapsed milliseconds and one fixed event.
+
+- `tab_window_closing` means the browser reported that the containing window was closing.
+- `tab_extension_cleanup` means CapContext's removal call succeeded. Escape cancels work and may trigger cleanup.
+- `tab_removed_unknown` means an owned tab disappeared without a known cause.
+
+[Chrome](https://developer.chrome.com/docs/extensions/reference/api/tabs#event-onRemoved) and [Firefox](https://developer.mozilla.org/en-US/docs/Mozilla/Add-ons/WebExtensions/API/tabs/onRemoved) expose no initiator. Closing a copy box only dismisses UI. No current control explicitly requests closing a specific destination tab, so no user-close event is emitted. A missing tab lookup, discard, frozen state or message failure alone supplies no removal evidence. Missing events are inconclusive after worker restart or if the trail is full.
+
 ## Minimal login/signup clue
 
 `destination_auth_prompt` is an optional boolean in the existing diagnosis:

@@ -216,6 +216,70 @@ function recoveryCheckpoint(background, checkpoint, options = {}, sender = {}) {
   { id: "fixture-extension", frameId: 0, tab: { id: 42, url: "https://claude.ai/new" }, ...sender }, resolve));
 }
 
+test("destination removal uses only observed worker signals and explicit consent", async () => {
+  const relay = require("../api/telemetry-validation");
+  const edge = await import("../supabase/functions/transfer-telemetry/validation.mjs");
+  for (const [scenario, expected] of [
+    ["default off", null], ["revoked", null], ["unrelated", null], ["expired", null], ["completed", null],
+    ["discarded", null], ["failed cleanup", null], ["window", "tab_window_closing"],
+    ["unknown", "tab_removed_unknown"], ["missing flag", "tab_removed_unknown"],
+    ["cleanup first", "tab_extension_cleanup"], ["notification first", "tab_extension_cleanup"],
+    ["cleanup lost race", "tab_removed_unknown"], ["window during cleanup", "tab_window_closing"]
+  ]) {
+    const sent = [];
+    const consent = scenario === "revoked" || scenario === "window" ? { granted: true } : null;
+    const bg = worker(async (_, options) => { sent.push(JSON.parse(options.body)); return success(); },
+      profile(scenario === "default off" ? {} : { destinationRemovalDiagnostics: true }), NOW, "40.0.1", consent);
+    await bg.settled();
+    await bg.ack(event(1, { destinationPlatform: "gemini", lastStage: "paste_started" }));
+    await bg.settled();
+    const op = bg.evaluate('getTransferOperation("' + id(1) + '", { id: 42 })');
+    if (scenario === "default off") {
+      const forged = { event: "tab_window_closing", surface: "destination_tab", side: "destination", at_ms: 1 };
+      assert.equal((await bg.ack(event(1, { destinationPlatform: "gemini",
+        diagnostics: { version: 1, recovery_events: [forged] } }))).ok, false);
+    }
+    op.destinationId = "gemini";
+    op.tabIds.add(84);
+    op.createdTabIds.add(84);
+    const tabs = bg.evaluate("chrome.tabs");
+    const url = "https://gemini.google.com/app";
+    tabs.get = async id => ({ id, url });
+    op.closeOnEscape.set(84, url);
+    if (scenario === "expired") op.expiresAt = NOW;
+    if (scenario === "revoked") consent.granted = false;
+    if (scenario === "completed") await bg.ack(event(1, { destinationPlatform: "gemini", lastStage: "completed", status: "succeeded" }));
+    const removed = () => bg.listeners.removed(scenario === "unrelated" ? 85 : 84, scenario === "missing flag" ? undefined
+      : { windowId: 9999, isWindowClosing: scenario.startsWith("window"), url: "PRIVATE" });
+    if (scenario.includes("cleanup") || scenario === "notification first") {
+      tabs.remove = async tab => {
+        assert.equal(tab, 84);
+        if (!["cleanup first", "failed cleanup"].includes(scenario)) await removed();
+        if (["failed cleanup", "cleanup lost race"].includes(scenario)) throw new Error("PRIVATE");
+      };
+      await bg.evaluate('cancelTransferOperation(transferOperations.get("' + id(1) + '"), { closeDestinations: true })');
+      if (scenario === "cleanup first") await removed();
+    } else if (scenario === "discarded") bg.listeners.updated(84, { discarded: true });
+    else await removed();
+    await bg.settled();
+    const trail = sent.flatMap(report => report.diagnostics?.recovery_events || []);
+    assert.deepEqual(trail, expected ? [{ event: expected, surface: "destination_tab", side: "destination", at_ms: 60000 }] : [], scenario);
+    if (expected) {
+      assert.equal(sent.at(-1).status, "started");
+      assert.ok(relay.validateTelemetryPayload(sent.at(-1)));
+      assert.ok(edge.validateTelemetryPayload(sent.at(-1)));
+    }
+  }
+  for (const fields of [{ event: "tab_user_closed" }, { cause: "user" }, { side: "source" }, { tabId: 84 },
+    { url: "PRIVATE" }, { error: "PRIVATE" }, { method: "native" }, { surface: "dialog" }]) {
+    const input = payload(1, { diagnostics: { version: 1, recovery_events: [
+      { event: "tab_removed_unknown", surface: "destination_tab", side: "destination", at_ms: 1, ...fields }
+    ] } });
+    assert.equal(relay.validateTelemetryPayload(input), null);
+    assert.equal(edge.validateTelemetryPayload(input), null);
+  }
+});
+
 test("destination observations wait for cold identity storage and survive an already queued terminal report", async () => {
   const delivered = [];
   const background = worker(async (_url, options) => { delivered.push(JSON.parse(options.body)); return success(); });

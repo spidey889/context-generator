@@ -9,7 +9,7 @@ async function checkPasteRetention(db, sql) {
       'public.merge_transfer_recovery_events(jsonb,jsonb)'::regprocedure))) value`)).rows[0].value;
   const before = await state(); await db.exec(sql); assert.deepEqual(await state(), before);
   const def = (await db.query("select pg_get_functiondef('public.is_valid_client_transfer_diagnostics(jsonb,integer)'::regprocedure) value")).rows[0].value;
-  assert.deepEqual(JSON.parse(def.match(/recovery_rules constant jsonb := '([^']+)'::jsonb/)[1]), require("../extension/transfer-diagnostics").recoveryEventSchema);
+  assert.deepEqual(JSON.parse(def.match(/recovery_rules constant jsonb := '([^']+)'::jsonb/)[1]), require("./diagnostics-history").beforeTabRemoval(require("../extension/transfer-diagnostics").recoveryEventSchema));
   const base = { surface: "retention", side: "destination", at_ms: 50 };
   const good = [{ ...base, event: "retention_ok" }, { ...base, event: "retention_recovered" },
     { ...base, event: "retention_user_handled", cause: "user" },

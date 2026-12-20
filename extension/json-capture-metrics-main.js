@@ -162,8 +162,9 @@
   }
   const recoveryEventSchema = {
     event: { type: "string", values: ["box_shown", "copy_started", "copy_succeeded", "copy_failed", "copy_unconfirmed",
-      "retention_ok", "retention_user_handled", "retention_recovered", "retention_failed", "retention_unknown"] },
-    surface: { type: "string", values: ["dialog", "handoff_copy", "copy_notice", "retention"] },
+      "retention_ok", "retention_user_handled", "retention_recovered", "retention_failed", "retention_unknown",
+      "tab_removed_unknown", "tab_window_closing", "tab_extension_cleanup"] },
+    surface: { type: "string", values: ["dialog", "handoff_copy", "copy_notice", "retention", "destination_tab"] },
     side: { type: "string", values: ["source", "destination"] },
     method: { type: "string", values: ["clipboard", "native", "manual_selection"] },
     at_ms: { type: "number", max: 2147483647 }, stop_confirmed: { type: "boolean" },
@@ -243,7 +244,10 @@
     if (!input || typeof input !== "object" || Array.isArray(input)
       || !["event", "surface", "side", "at_ms"].every(key => Object.hasOwn(input, key))
       || Object.entries(input).some(([key, value]) => !validField(key, value, recoveryEventSchema))) return null;
-    if (input.event.startsWith("retention_")) {
+    if (input.event.startsWith("tab_") || input.surface === "destination_tab") {
+      if (!input.event.startsWith("tab_") || input.surface !== "destination_tab"
+        || input.side !== "destination" || Object.keys(input).length !== 4) return null;
+    } else if (input.event.startsWith("retention_")) {
       if (input.surface !== "retention" || input.side !== "destination" || input.method !== undefined || input.stop_confirmed !== undefined
         || input.event === "retention_failed" && (!input.reason || !["page", "extension"].includes(input.cause))
         || input.event === "retention_user_handled" && input.cause !== "user"

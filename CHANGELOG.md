@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-20
 
+- Add opt-in destination removal observations for #351 and #382. Fixed codes distinguish successful extension cleanup, window closure and unexplained removal without recording tab identifiers or attributing intent. The additive SQL validator update preserves access and existing rows.
+
 - The source handoff card now opens from the chosen destination in one short motion instead of traveling from the whole picker with staggered text. Its look, copy action and transfer timing are unchanged. Reduced motion skips the animation.
 
 - Restrict telemetry versions to three numeric manifest components and the published `40` exception. The relay and Edge previously allowed free-form text in version suffixes and rejected `40`.

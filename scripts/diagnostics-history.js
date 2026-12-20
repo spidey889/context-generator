@@ -21,8 +21,14 @@ function withoutPasteEditorFields(schema) {
     "editor_retained", "editor_insert_attempted", "editor_document_focused"]) delete result[key];
   return result;
 }
-function beforeRetentionRecovery(schema) {
+function beforeTabRemoval(schema) {
   const result = structuredClone(schema);
+  result.event.values = result.event.values.filter(value => !value.startsWith("tab_"));
+  result.surface.values = result.surface.values.filter(value => value !== "destination_tab");
+  return result;
+}
+function beforeRetentionRecovery(schema) {
+  const result = beforeTabRemoval(schema);
   result.event.values = result.event.values.filter(value => !value.startsWith("retention_"));
   result.surface.values = result.surface.values.filter(value => value !== "retention");
   delete result.reason; delete result.cause;
@@ -41,4 +47,4 @@ function beforeProviderLogging(schema) {
   for (const key of ["request_attempt", "max_output_tokens", "budget_ms"]) result[key].min = 1;
   return result;
 }
-module.exports = { withoutPasteEditorFields, beforePasteDiagnosis, beforeRetentionRecovery, beforeProviderLogging, historicalProviderModels };
+module.exports = { beforeTabRemoval, withoutPasteEditorFields, beforePasteDiagnosis, beforeRetentionRecovery, beforeProviderLogging, historicalProviderModels };

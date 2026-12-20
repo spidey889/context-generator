@@ -196,13 +196,22 @@ const openSourceRepairs = new Map();
 chrome.runtime.onInstalled.addListener(initializeBackground);
 chrome.runtime.onStartup.addListener(initializeBackground);
 
-chrome.tabs.onRemoved?.addListener((tabId) => {
+chrome.tabs.onRemoved?.addListener((tabId, removeInfo) => {
   openSourceRepairs.delete(tabId);
   // Only losing the source cancels. A closed destination uses fresh-tab recovery
   // once the carry is ready, without discarding capture or provider work.
   for (const operation of transferOperations.values()) {
     if (operation.sourceTabId === tabId) cancelTransferOperation(operation, { sourceTabLost: true });
-    else operation.tabIds.delete(tabId);
+    else {
+      const tracked = operation.tabIds.delete(tabId);
+      const cleanup = operation.pendingCleanup?.get(tabId);
+      if (cleanup) cleanup.removed = true;
+      if (!cleanup && (!tracked || operation.cleanedTabs?.has(tabId))) continue;
+      if (removeInfo?.isWindowClosing === true) {
+        if (cleanup) cleanup.windowClosing = true;
+        recordDestinationRemoval(operation, "tab_window_closing", Boolean(cleanup));
+      } else if (!cleanup) recordDestinationRemoval(operation, "tab_removed_unknown");
+    }
   }
   return recordUserCancelledTransfersForTab(tabId).catch(() => {});
 });
@@ -293,13 +302,56 @@ function sameDestinationLanding(opened, observed) {
   } catch { return false; }
 }
 
+// Neither browser identifies the actor. Escape cancels a transfer and the
+// copy dialog's Close button dismisses UI. Neither requests a specific tab close.
+function recordDestinationRemoval(operation, event, cleanup = false) {
+  const observedAt = Date.now();
+  if (operation.expiresAt <= observedAt) return;
+  enqueueTelemetryWork(async () => {
+    const active = activeTransferTelemetry.get(operation.transferId);
+    if (!active || transferOperations.get(operation.transferId) !== operation
+        || activeTransferSourceTabs.get(operation.transferId) !== operation.sourceTabId
+        || active.destinationPlatform !== operation.destinationId
+        || (active.status !== "started" && !(cleanup && operation.controller.signal.aborted && active.failureReason === "user_cancelled"))) return;
+    if ((await chrome.storage.local.get("destinationRemovalDiagnostics")).destinationRemovalDiagnostics !== true
+        || !await hasTelemetryConsent()) return;
+    const observation = { event, surface: "destination_tab", side: "destination",
+      at_ms: Math.max(0, Math.min(2147483647, observedAt - Date.parse(active.attemptedAt))) };
+    const recovery_events = globalThis.CapTransferDiagnostics.mergeRecoveryEvents(active.diagnostics?.recovery_events, [observation]);
+    if (recovery_events.length === (active.diagnostics?.recovery_events?.length || 0)) return;
+    const updated = { ...active, diagnostics: { version: 1, ...active.diagnostics, recovery_events } };
+    if (!globalThis.CapTransferDiagnostics.validate(updated.diagnostics)) return;
+    const installId = await getOrCreateTelemetryInstallId();
+    activeTransferTelemetry.set(operation.transferId, updated);
+    updatePreparedSummaryTelemetry(updated, installId);
+    await queueActiveTransferTelemetry(makeTelemetryPayload(updated, installId), operation.transferId);
+  }).catch(() => {});
+}
+
+// onRemoved can arrive before or after remove() settles. Only a successful
+// removal counts as our cleanup. A failed request alone proves nothing.
+async function removeTransferDestination(operation, tabId) {
+  const pending = operation.pendingCleanup ||= new Map();
+  const request = {};
+  pending.set(tabId, request);
+  try {
+    await chrome.tabs.remove(tabId);
+    if (!request.windowClosing) recordDestinationRemoval(operation, "tab_extension_cleanup", true);
+    (operation.cleanedTabs ||= new Set()).add(tabId);
+  } catch {
+    if (request.removed && !request.windowClosing) recordDestinationRemoval(operation, "tab_removed_unknown", true);
+  } finally {
+    pending.delete(tabId);
+  }
+}
+
 async function closeCancelledDestination(operation, tabId, opened) {
   try {
     const tab = await chrome.tabs.get(tabId);
     if (!operation.closeOnEscape.has(tabId)) return;
     if (tab.pendingUrl && !sameDestinationLanding(opened, tab.pendingUrl)) return;
     const loading = (!tab.url || tab.url === "about:blank") && tab.pendingUrl;
-    if (loading || sameDestinationLanding(opened, tab.url)) await chrome.tabs.remove(tabId);
+    if (loading || sameDestinationLanding(opened, tab.url)) await removeTransferDestination(operation, tabId);
   } catch { /* The tab is gone or its current chat cannot be checked. */ }
 }
 
@@ -684,6 +736,12 @@ function mergePasteCheckpointEvents(first = [], second = [], key = "paste_events
   return { [key]: [...early, ...late], events_truncated: true };
 }
 
+// Only the worker observes browser removals. Page checkpoints cannot opt in.
+function includesTabRemoval(diagnostics) {
+  return [diagnostics, diagnostics?.prepared_diagnostics].some(item =>
+    Array.isArray(item?.recovery_events) && item.recovery_events.some(entry => entry?.surface === "destination_tab"));
+}
+
 function mergeRecoveryDiagnostics(first, second) {
   return {
     ...((first?.recovery_events || second?.recovery_events) ? { version: 1,
@@ -929,7 +987,7 @@ function recordPasteCheckpoint(message, sender) {
       || activeTransferSourceTabs.get(message.transferId) !== operation.sourceTabId
       || Object.keys(message).some(key => !["type", "transferId", "destination", "checkpoint", "diagnostics"].includes(key))) return false;
   const safe = globalThis.CapTransferDiagnostics?.validate(message.diagnostics);
-  if (!safe || (index >= 1 && index <= 4) && safe.editor_seen !== true || index === 5 && safe.paste_populated !== true
+  if (!safe || includesTabRemoval(safe) || (index >= 1 && index <= 4) && safe.editor_seen !== true || index === 5 && safe.paste_populated !== true
     || index === 2 && safe.editor_insert_attempted !== true || index === 3 && !safe.insertion_blocked_reason) return false;
   // Each dispatched paste has bounded semantic observations. Duplicates and delayed
   // earlier milestones cannot overwrite newer progress or flood the outbox.
@@ -989,7 +1047,7 @@ async function recordRecoveryCheckpoint(message, sender) {
     const side = sender.tab.id === sourceTabId && platform === active.sourcePlatform ? "source"
       : operation?.sourceTabId === sourceTabId && operation.tabIds.has(sender.tab.id)
         && platform === active.destinationPlatform ? "destination" : null;
-    if (!side) return null;
+    if (!side || message.surface === "destination_tab") return null;
     const observation = globalThis.CapTransferDiagnostics.validateRecoveryEvent({ event: message.checkpoint, surface: message.surface, side,
       at_ms: Math.max(0, Math.min(2147483647, Date.now() - Date.parse(active.attemptedAt))),
       ...(message.reason !== undefined ? { reason: message.reason } : {}), ...(message.cause !== undefined ? { cause: message.cause } : {}),
@@ -1551,6 +1609,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === "RECORD_TRANSFER_TELEMETRY") {
+    if (includesTabRemoval(message.event?.diagnostics)) { sendResponse({ ok: false }); return false; }
     recordTransferTelemetry(message.event, sender?.tab?.id)
       .then(accepted => sendResponse({ ok: accepted === true }))
       .catch(() => sendResponse({ ok: false }));
@@ -3008,7 +3067,7 @@ async function createDestinationTab(destination, options = {}) {
       const current = await chrome.tabs.get(destinationTab.id).catch(() => null);
       if (current?.active === false && (current.pendingUrl || current.url) === destination.url
           && (!current.url || current.url === "about:blank" || current.url === destination.url)) {
-        await chrome.tabs.remove(destinationTab.id).catch(() => {});
+        await removeTransferDestination(options.operation, destinationTab.id);
       }
       checkTransferOperation(options.operation);
     }

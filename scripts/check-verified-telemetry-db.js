@@ -469,6 +469,22 @@ async function main() {
         // Exercise Windows input here, after the replay loop normalizes SQL to LF.
         const windowsSql = sql.replace(/\n/g, "\r\n");
         checks += await require("./check-manual-copy-cancellation-db.js").checkOlderStageRecovery(db, windowsSql);
+      } else if (name.endsWith("_destination_tab_removal.sql")) {
+        const snapshot = () => db.query("select oid, proacl, prosecdef, proconfig from pg_proc where oid = 'public.is_valid_client_transfer_diagnostics(jsonb,integer)'::regprocedure");
+        const before = (await snapshot()).rows;
+        await db.exec(sql);
+        assert.deepEqual((await snapshot()).rows, before);
+        const def = (await one("select pg_get_functiondef('public.is_valid_client_transfer_diagnostics(jsonb,integer)'::regprocedure) value")).value;
+        const rules = require("../extension/transfer-diagnostics").recoveryEventSchema;
+        assert.deepEqual(JSON.parse(def.match(/recovery_rules constant jsonb := '([^']+)'::jsonb/)[1]), rules);
+        const base = { surface: "destination_tab", side: "destination", at_ms: 2, event: "tab_removed_unknown" };
+        const sample = (fields, expected) => ({ label: JSON.stringify(fields), expected,
+          value: { version: 1, recovery_events: [{ ...base, ...fields }] } });
+        checks += 2 + await require("./check-diagnostics-samples").checkDiagnosticsSamples(db, [
+          ...rules.event.values.filter(event => event.startsWith("tab_")).map(event => sample({ event }, true)),
+          ...[{ side: "source" }, { event: "tab_user_closed" }, { event: "box_shown" }, { surface: "dialog" },
+            { tabId: 3 }, { method: "native" }, { cause: "user" }].map(fields => sample(fields, false))
+        ]);
       } else if (name.endsWith("_request_location_diagnostics.sql")) {
         checks += await require("./check-request-location-db.js").checkRequestLocation(db, sql);
       } else await db.exec(sql);
