@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-20
 
+- **Keep the source tab active while preparing a summary (#432).** Selecting a destination still starts loading its tab in the background.
+  Previously, reaching the last five seconds of an estimate or seeing the final headings in a preview could reveal the destination before a summary arrived.
+  Neither signal can switch tabs now. The source handoff keeps showing progress until the complete carry is ready and paste starts.
+  Focus happens inside the existing paste flow: editors that need it activate before writing; inactive delivery keeps its normal reveal behavior.
+  The synthetic browser checks hold both kinds of summary, then verify one exact draft and no Send. A terminal failure or a cancelled summary does not trigger a late switch.
+
 - **Preview a two-model Gemini race without changing production routing.** An enabled preview starts Gemini 3.6 Flash and Gemini 4 Hydrogen together, each with its own funded reservation. The first complete accepted result cancels the other request and no partial output is shown. Flash-Lite remains a sequential fallback if both fail and quota permits. Both initial requests may still be billed. Google routes regular 3.5 Flash to 3.6, so it would not be independent. Offline tests use fake timing and responses, not live Gemini speed or quality measurements.
   Latest Run distinguishes a cancelled peer from a genuine failure. A preview’s signed receipts now wait for their original configured backend if the extension is switched to production or another preview. Offline restarts verify that a receipt reaches only its issuing preview, including when a failed local queue write requires recovery from active storage.
 

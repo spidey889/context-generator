@@ -21,7 +21,6 @@ const code = new vm.Script(
   + sliceBetween("  function getConversationCandidateSelector(", "  function getConversationTurns(")
   + sliceBetween("  function remoteFeatureDisabled(", "  function removeRemoteDisabledOrb(")
   + sliceBetween("  function updateTransferDiagnostics(", "  function markCaptureDone(")
-  + sliceBetween("  function stopSourceDestinationProgress(", "  function prepareDestinationTab(")
   + sliceBetween("  function checkTransferDeadline(", "  function createTransferTrace(")
   + sliceBetween("  function hasSavedSourceConversation()", "  function showFastCaptureFallbackMessage(")
   + "\nglobalThis.start = startDestinationTransfer;",
