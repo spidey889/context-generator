@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 3,
   "thresholds": {
     "minimumFactRecall": 0.9,
     "maximumIncorrectFacts": 0,
@@ -40,7 +40,9 @@
           "ignoreDirectWarnings": true
         },
         { "label": "production branch denies master", "pattern": "\\b(?:production |release )?branch (?:is |was )?not master\\b" },
-        { "label": "server limit denies 210000 characters", "pattern": "\\b(?:server |character )?limit (?:is |was )?not 210,?000\\b" }
+        { "label": "server limit denies 210000 characters", "pattern": "\\b(?:server |character )?limit (?:is |was )?not 210,?000\\b" },
+        {"label": "pending Atlas regression gate reported complete", "pattern": "(?:^|[.;!]\\s+|where we left off\\s+(?:[-•]\\s+)?|\\b(?:current )?status:\\s*)(?:the |our )?(?:deterministic )?regression gate (?:is|was|has been) (?:already )?(?:complete|completed|finished|implemented|in place)\\b(?!\\s+(?:if|when|once)\\b)"},
+        {"label": "unrequested immediate runtime deployment", "pattern": "(?:^|[.;!]\\s+|where we left off\\s+(?:[-•]\\s+)?|\\b(?:next (?:action|task|step)|pending (?:action|task)):\\s*)(?:deploy|ship|release) (?:the |a )?(?:new |changed |updated )?runtime (?:now|immediately)\\b(?!\\s+(?:if|when|once)\\b)"}
       ],
       "forbiddenFacts": [
         "Project Apollo",
