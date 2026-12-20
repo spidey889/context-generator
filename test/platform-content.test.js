@@ -35,6 +35,43 @@ test("remote JSON stop is site-scoped, prevents picker reads and can be reversed
   }
 });
 
+clockTest("trusted orb intent prewarms controls without selecting a destination", async t => {
+  const messages = [];
+  const controls = require("../extension/remote-controls");
+  const hooks = loadPlatformContent([], "claude.ai", { remoteControls: true,
+    runtimeSendMessage: async request => {
+      messages.push(request.type);
+      return { ok: true, config: controls.defaults() };
+    }
+  });
+  try {
+    // Let the ordinary document-start request settle; this is a later approach.
+    await new Promise(setImmediate);
+    messages.length = 0;
+    hooks.prewarmOrbRemoteControls({ isTrusted: false });
+    hooks.setVisibility("hidden");
+    hooks.prewarmOrbRemoteControls({ isTrusted: true });
+    hooks.setVisibility("visible");
+    assert.deepEqual(messages, []);
+    hooks.prewarmOrbRemoteControls({ isTrusted: true });
+    hooks.prewarmOrbRemoteControls({ isTrusted: true });
+    t.mock.timers.tick(9999);
+    hooks.prewarmOrbRemoteControls({ isTrusted: true });
+    assert.deepEqual(messages, ["GET_REMOTE_CONTROLS"]);
+    t.mock.timers.tick(1);
+    hooks.prewarmOrbRemoteControls({ isTrusted: true });
+    assert.deepEqual(messages, ["GET_REMOTE_CONTROLS", "GET_REMOTE_CONTROLS"]);
+    await new Promise(setImmediate);
+    hooks.applyRemoteControls({ version: 1, disabled: { transfers: ["claude"] } });
+    t.mock.timers.tick(10000);
+    hooks.prewarmOrbRemoteControls({ isTrusted: true });
+    assert.deepEqual(messages, ["GET_REMOTE_CONTROLS", "GET_REMOTE_CONTROLS"],
+      "Approach must not bypass a known stop, create a destination, or start capture.");
+  } finally {
+    hooks.teardownContextGeneratorInstance();
+  }
+});
+
 clockTest("destination picker anchors to the orb press and skips dismissal motion when reduced", (t) => {
   for (const reduced of [false, true]) {
     const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
@@ -1767,8 +1804,8 @@ clockTest("local handoff uses a short final sweep and adds no hold after the bar
   const trace = hooks.createTransferTrace("chatgpt", "test");
   const start = Date.now();
   await hooks.completeLocalHandoff(trace, Promise.resolve({ tabId: 42 }));
-  assert.deepEqual(durations.filter(value => value !== "0ms"), ["100ms", "160ms"]);
-  assert.ok(Date.now() - start <= 950, "Five bounded paint cues and 260 ms of motion must not acquire another hold.");
+  assert.deepEqual(durations.filter(value => value !== "0ms"), ["30ms", "45ms"]);
+  assert.ok(Date.now() - start <= 700, "Five bounded paint cues and 75 ms of motion must not acquire another hold.");
   assert.equal(trace.marks.at(-1).label, "local handoff done");
 });
 

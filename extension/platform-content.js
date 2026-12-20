@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-confirm-empty-cancelled-tab-v329";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-faster-local-transfer-start-v330";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -104,6 +104,7 @@
   const DESTINATION_SHEET_WIDTH = 352;
   const DESTINATION_SHEET_CLOSED_TRANSFORM = "scale(0.94)";
   const DESTINATION_SHEET_ENTRY_OPACITY = 0.82;
+  const ORB_CONTROLS_PREWARM_INTERVAL_MS = 10000;
   const MAX_PICKER_PREFETCH_CANDIDATES = 160;
   const DESTINATION_SHEET_EXIT_MS = 200;
   const DESTINATION_TRANSFER_PRESS_MS = 150;
@@ -549,6 +550,7 @@
   let remoteControlsReady = Promise.resolve();
   let remoteControlsStorageListener = null;
   let remoteControlsRequest = 0, remoteControlsApplied = 0;
+  let nextOrbControlsPrewarmAt = 0;
 
   function remoteFeatureDisabled(feature, ...platforms) {
     return globalThis.CapRemoteControls?.disabled(remoteControlConfig, feature, ...(platforms.length ? platforms : [currentPlatform.id])) || false;
@@ -610,6 +612,17 @@
       }
       return true;
     } catch { return false; } finally { clearTimeout(timer); }
+  }
+
+  function prewarmOrbRemoteControls(event) {
+    if (!event?.isTrusted || !instanceActive || document.visibilityState !== "visible"
+        || isRunning || isDestinationSheetOpen() || remoteFeatureDisabled("transfers")) return;
+    const now = Date.now();
+    if (now < nextOrbControlsPrewarmAt) return;
+    // Intent warms settings only. The picker click still waits for policy and
+    // the worker still authorizes the exact source and destination before opening.
+    nextOrbControlsPrewarmAt = now + ORB_CONTROLS_PREWARM_INTERVAL_MS;
+    void refreshRemoteControls();
   }
 
   async function initializePageRemoteControls() {
@@ -1309,6 +1322,7 @@
       getHandoffProgressStatusText,
       showUserNotice,
       applyRemoteControls,
+      prewarmOrbRemoteControls,
       remoteFeatureDisabled,
       jsonCaptureEnabled,
       startPickerJsonCapture,
@@ -7318,8 +7332,9 @@
     addOwnedEventListener(reducedMotion, "change", updateMotion);
     // Picker/handoff owns the active scale; hover must not overwrite it.
     const canHover = () => !bubble.disabled && !isRunning && bubble.getAttribute("aria-expanded") !== "true";
-    addOwnedEventListener(bubble, "mouseenter", () => {
+    addOwnedEventListener(bubble, "mouseenter", (event) => {
       if (!canHover()) return;
+      prewarmOrbRemoteControls(event);
       updateMotion();
       bubble.style.filter = "brightness(1.1) saturate(1.08) drop-shadow(0 0 6px rgba(139,92,246,0.38)) drop-shadow(0 3px 5px rgba(0,0,0,0.18))";
       bubble.style.transform = "translate3d(0,-1px,0) scale(1.14)";
@@ -7330,7 +7345,11 @@
       bubble.style.filter = "none";
       bubble.style.transform = "translate3d(0,0,0) scale(1)";
     });
-    addOwnedEventListener(bubble, "pointerdown", () => {
+    addOwnedEventListener(bubble, "focus", (event) => {
+      if (canHover() && bubble.matches(":focus-visible")) prewarmOrbRemoteControls(event);
+    });
+    addOwnedEventListener(bubble, "pointerdown", (event) => {
+      if (canHover() && event.button === 0 && event.isPrimary !== false) prewarmOrbRemoteControls(event);
       if (!bubble.disabled && !isRunning && !reducedMotion?.matches) {
         bubble.style.transform = "translate3d(0,0,0) scale(0.95)";
       }
@@ -11009,7 +11028,9 @@
     await waitForHandoffPaint();
     checkTransferDeadline(trace);
     stopHandoffActivityProgress();
-    await completeHandoffStageLine("capture", 100);
+    // A verified short carry is already ready. Keep the existing stage order
+    // and final visible completion without pacing it like a remote summary.
+    await completeHandoffStageLine("capture", 30);
     // A timer can resolve between browser frames. Paint the finished capture
     // line before activating summary so their visible motion cannot overlap.
     await waitForHandoffPaint();
@@ -11022,7 +11043,7 @@
     await destinationPreparation;
     checkTransferDeadline(trace);
     stopHandoffActivityProgress();
-    await completeHandoffStageLine("summary", 160);
+    await completeHandoffStageLine("summary", 45);
     checkTransferDeadline(trace);
     await completeHandoffStageLine("summary", 0);
     checkTransferDeadline(trace);
