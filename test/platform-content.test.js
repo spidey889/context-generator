@@ -211,9 +211,12 @@ test("destination picker opens one authorized background tab without waiting on 
       assert.notEqual(tile.querySelector(".context-generator-tile-detail").textContent, "Opening…");
       const handoff = () => hooks.document.getElementById("context-generator-overlay");
       const cardVisible = () => handoff()?.getAttribute("aria-hidden") === "false";
-      assert.equal(cardVisible(), false, "selection must not show the handoff before admission");
+      assert.equal(cardVisible(), true, "same-click acknowledgement without claiming capture");
+      const selectedCard = handoff();
+      assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Transfer to Claude");
+      assert.ok(selectedCard.querySelectorAll(".context-generator-handoff-stage").every(stage => stage.dataset.state === "upcoming"));
       assert.notEqual(hooks.document.getElementById("context-generator-destination-backdrop")?.style.display, "block");
-      assert.notEqual(hooks.document.getElementById("context-generator-handoff-scrim")?.style.display, "block");
+      assert.equal(hooks.document.getElementById("context-generator-handoff-scrim")?.style.display, "block");
       await drain();
       if (!warm) {
         assert.equal(worker.operations.gotten.includes(source.id), false, "pending worker policy is not permission");
@@ -221,7 +224,7 @@ test("destination picker opens one authorized background tab without waiting on 
         await drain();
         assert.equal(fetches, 1, "both clicks and warmup share the worker check");
         assert.deepEqual(worker.operations.created, []);
-        assert.equal(cardVisible(), false, "cold settings must not display progress");
+        assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Transfer to Claude", "cold settings must not claim capture");
         if (cancelled) {
           hooks.dispatchDocumentEvent("keydown", { key: "Escape", isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });
           await drain();
@@ -235,6 +238,7 @@ test("destination picker opens one authorized background tab without waiting on 
         `${mode}: ${hooks.document.getElementById("context-generator-error-text")?.textContent ?? "no visible error"}`);
       if (admitted) {
         const card = handoff();
+        assert.equal(card, selectedCard, "admission advances the same mounted handoff");
         assert.equal(card.style.display, "flex");
         assert.equal(card.inert, false);
         assert.equal(card.style.pointerEvents, "auto");
@@ -286,8 +290,8 @@ clockTest("a source that becomes empty after selection never claims or announces
     picker.querySelector(".context-generator-destination-tile").click();
     assert.equal(picker.style.display, "none", "the picker closes on selection, not on the settings reply");
     const cardVisible = () => hooks.document.getElementById("context-generator-overlay")?.getAttribute("aria-hidden") === "false";
-    assert.equal(cardVisible(), false, "the silent wait cannot claim capture");
-    assert.equal(hooks.document.getElementById("context-generator-handoff-announcer")?.textContent || "", "");
+    assert.equal(cardVisible(), true, "only the selection is acknowledged");
+    assert.match(hooks.document.getElementById("context-generator-text-label").textContent, /^Transfer to /);
     turns.length = 0;
     const config = pathname === "/" ? defaults() : { version: 1, disabled: { jsonCapture: ["chatgpt"] } };
     settings.resolve({ ok: true, config });
@@ -1791,33 +1795,33 @@ test("handoff finish skips suspended frames in an already hidden source tab", { 
   assert.deepEqual(Array.from(trace.marks, (mark) => mark.label), ["handoff finish start", "handoff finish done"]);
 });
 
-clockTest("local handoff uses a short final sweep and adds no hold after the bars finish", async () => {
-  const hooks = loadPlatformContent([], "chatgpt.com", { visibilityState: "hidden" });
+test("a ready local carry never waits for a source frame or claims to have pasted", () => {
+  const { hooks, stages: [capture, summary, paste] } = createHandoffCompletionFixture("capture");
   hooks.document.visibilityState = "visible";
-  const durations = [];
-  const stage = new FakeElement();
-  stage.style.setProperty = (key, value) => {
-    if (key === "--context-generator-stage-progress-duration") durations.push(value);
-  };
-  hooks.document.querySelector = () => stage;
-  // Simulate a visible source with suspended frames: all paint waits are bounded.
-  const trace = hooks.createTransferTrace("chatgpt", "test");
-  const start = Date.now();
-  await hooks.completeLocalHandoff(trace, Promise.resolve({ tabId: 42 }));
-  assert.deepEqual(durations.filter(value => value !== "0ms"), ["30ms", "45ms"]);
-  assert.ok(Date.now() - start <= 700, "Five bounded paint cues and 75 ms of motion must not acquire another hold.");
+  const trace = hooks.createTransferTrace("gemini", "test");
+  // No frame or timer is advanced. The old path did not even finish capture.
+  assert.equal(hooks.completeLocalHandoff(trace), undefined);
+  assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Ready to paste");
+  assert.equal(capture.dataset.state, "complete");
+  assert.equal(summary.dataset.state, "complete");
+  assert.equal(paste.dataset.state, "upcoming");
+  assert.ok(capture.writes.some(([key, value]) => key.endsWith("duration") && value === "30ms"));
+  assert.ok(summary.writes.some(([key, value]) => key.endsWith("duration") && value === "45ms"));
+  assert.equal(summary.properties.get("--context-generator-stage-progress-delay"), "30ms");
   assert.equal(trace.marks.at(-1).label, "local handoff done");
 });
 
-test("a hidden local handoff skips motion and cancelled preparation cannot finish its bars", async () => {
-  const hooks = loadPlatformContent([], "chatgpt.com", { visibilityState: "hidden" });
-  hooks.document.querySelector = () => null;
-  const trace = hooks.createTransferTrace("chatgpt", "test");
-  await hooks.completeLocalHandoff(trace, Promise.resolve());
+test("hidden local completion needs no motion and cancelled work cannot announce readiness", () => {
+  const { hooks, stages: [capture, summary] } = createHandoffCompletionFixture("capture");
+  hooks.document.visibilityState = "hidden";
+  const cancelled = hooks.createTransferTrace("gemini", "test");
+  cancelled.cancelled = true;
+  assert.throws(() => hooks.completeLocalHandoff(cancelled), /cancelled/i);
+  assert.notEqual(summary.dataset.state, "complete");
+  hooks.completeLocalHandoff(hooks.createTransferTrace("gemini", "test"));
+  assert.equal(capture.properties.get("--context-generator-stage-progress-duration"), "0ms");
+  assert.equal(summary.properties.get("--context-generator-stage-progress-duration"), "0ms");
   assert.equal(hooks.animationFrameCallbacks.length, 0);
-  const cancelled = hooks.createTransferTrace("chatgpt", "test");
-  await assert.rejects(hooks.completeLocalHandoff(cancelled, Promise.resolve().then(() => { cancelled.cancelled = true; })), /cancelled/i);
-  assert.ok(!cancelled.marks.some(mark => mark.label === "local handoff done"));
 });
 
 function createHandoffMotionFixture(stageId = "capture", hostname = "chatgpt.com") {
@@ -1942,8 +1946,8 @@ test("summary handoff activity keeps moving beyond its estimate and preserves pr
   }
 });
 
-function createHandoffCompletionFixture(activeStage = "summary") {
-  const hooks = loadPlatformContent([]);
+function createHandoffCompletionFixture(activeStage = "summary", options = {}) {
+  const hooks = loadPlatformContent([], "chatgpt.com", options);
   const stageIds = ["capture", "summary", "paste"];
   const stages = stageIds.map((id, index) => {
     const stage = new FakeElement();
@@ -1973,7 +1977,39 @@ function createHandoffCompletionFixture(activeStage = "summary") {
   return { hooks, stage: stages[stageIds.indexOf(activeStage)], stages };
 }
 
-test("local capture and carry preparation leave presentation stages for the sequential handoff", async () => {
+test("the real short-transfer flow reports ready during a pending tab and dispatches without a frame", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const prep = Promise.withResolvers(), messages = [];
+  const { hooks } = createHandoffCompletionFixture("capture", { initialScript, pathname: "/c/tiny",
+    visibilityState: "visible", runtimeSendMessage: async message => {
+      messages.push(message);
+      if (message.type === "TRANSFER_TO_DESTINATION") return { ok: true, timing: {tabId: 41}, userSent: true };
+      return { ok: true };
+    } });
+  const label = () => hooks.document.getElementById("context-generator-text-label").textContent;
+  hooks.document.getElementById("context-generator-overlay").setAttribute("aria-hidden", "false");
+  const transcript = "ChatGPT conversation:\n\nUser: Hi bro";
+  const trace = hooks.beginTransferAttempt("gemini", "test");
+  try {
+    const flow = hooks.runContextFlow("gemini", prep.promise, transcript, trace);
+    await new Promise(setImmediate);
+    assert.equal(label(), "Ready to paste");
+    assert.ok(!messages.some(m => m.type === "TRANSFER_TO_DESTINATION"), "wait for the actual tab");
+    assert.ok(!messages.some(m => m.type === "SUMMARIZE_WITH_BACKEND"));
+    prep.resolve({tabId: 41});
+    await new Promise(setImmediate); // No timer tick or rAF callback.
+    const sends = messages.filter(m => m.type === "TRANSFER_TO_DESTINATION");
+    assert.equal(sends.length, 1);
+    assert.equal(sends[0].localDirect, true);
+    assert.equal(sends[0].preparedTabId, 41);
+    assert.ok(sends[0].text.includes(transcript));
+    await flow;
+  } finally { hooks.teardownContextGeneratorInstance(); }
+});
+
+test("only acceptance of the complete local carry, not capture alone, may mark it ready", async () => {
   const { hooks, stages: [capture, summary] } = createHandoffCompletionFixture("capture");
   const transcript = "ChatGPT conversation:\n\nUser: Preserve this exact local conversation.";
   const trace = hooks.createTransferTrace("chatgpt", "test");

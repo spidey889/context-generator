@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-capture-first-handoff-v331";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-instant-handoff-v332";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -598,12 +598,12 @@
     scheduleFloatingButtonUpdate();
   }
 
-  async function refreshRemoteControls() {
+  async function refreshRemoteControls(prewarm = false) {
     if (!globalThis.CapRemoteControls) return false;
     const request = ++remoteControlsRequest;
     let timer;
     try {
-      const result = await Promise.race([extensionRuntime.sendMessage({ type: "GET_REMOTE_CONTROLS" }),
+      const result = await Promise.race([extensionRuntime.sendMessage({ type: "GET_REMOTE_CONTROLS", ...(prewarm ? { prewarm: true } : {}) }),
         new Promise(resolve => { timer = setTimeout(() => resolve(null), 4000); })]);
       if (!result?.ok || !globalThis.CapRemoteControls.validate(result.config)) return false;
       if (request > remoteControlsApplied) {
@@ -622,7 +622,7 @@
     // Intent warms settings only. The picker click still waits for policy and
     // the worker still authorizes the exact source and destination before opening.
     nextOrbControlsPrewarmAt = now + ORB_CONTROLS_PREWARM_INTERVAL_MS;
-    void refreshRemoteControls();
+    void refreshRemoteControls(true);
   }
 
   async function initializePageRemoteControls() {
@@ -1413,13 +1413,10 @@
         return;
       }
       if (remoteFeatureDisabled("automaticPaste", currentPlatform.id, destinationId)) throw remoteDisabledError("automaticPaste");
-      const localPresentation = localDirect ? completeLocalHandoff(transferTrace, destinationPrepPromise) : null;
-      // Preparation/cancellation may settle while the same tab promise is awaited below.
-      localPresentation?.catch(() => {});
+      if (localDirect) completeLocalHandoff(transferTrace);
       checkTransferDeadline(transferTrace);
       transferStage = "destination";
       const preparedDestination = destinationPrepPromise ? await destinationPrepPromise : null;
-      await localPresentation;
       checkTransferDeadline(transferTrace);
       markTransferTrace(transferTrace, "tab open done", {
         tabId: preparedDestination?.tabId || null,
@@ -8903,7 +8900,7 @@
     }
     // Warm only the worker’s settings cache. This does not select a destination,
     // start a transfer, or create a tab. A later click still asks for current policy.
-    void refreshRemoteControls();
+    void refreshRemoteControls(true);
     scheduleDestinationPickerWarmup();
   }
 
@@ -9612,11 +9609,11 @@
       // if that disk read hasn't finished. Without a reply, retain the startup
       // barrier: an unread cached stop must not become an implicit allow.
       const controls = refreshRemoteControls();
-      // Dismiss the picker immediately, but leave the page clear until capture
-      // has been admitted. Keep the origin and prefetch with this selection.
+      // One handoff, from selection to paste. A selected destination is a fact;
+      // capture, tab creation and progress remain gated by the current policy.
       const origin = pressOrigin || getDestinationSheetOrigin(selectedTile);
       hideDestinationSheet({ immediate: true, restoreFocus: false });
-      if (isHandoffOverlayVisible()) hideOverlay({ immediate: true });
+      showOverlay(destinationId, { origin, selected: true });
       if (!await controls) await remoteControlsReady;
       checkTransferDeadline(trace);
       const hasSavedConversation = hasSavedSourceConversation();
@@ -9644,7 +9641,7 @@
       // Only the admitted attempt may advance the card or announce capture.
       // Presentation never gates the authorized tab or the capture.
       checkTransferDeadline(trace);
-      showOverlay(destinationId, { origin });
+      setHandoffProgress("capture", "active");
       reportCaptureProgress(trace, useClaudeJson || useChatGptJson || useNetworkJson ? `${currentPlatform.id}-json` : "structured");
       advanceTransferTelemetryStage(trace, "capture_started");
       if (!useClaudeJson && !useChatGptJson && !useNetworkJson) await prepareSourceForCapture();
@@ -10263,7 +10260,7 @@
             box-shadow:2px 0 9px rgba(159,125,216,0.36) !important;
             transform:scaleX(var(--context-generator-stage-progress-ratio,0));
             transform-origin:left center;
-            transition:transform var(--context-generator-stage-progress-duration,1.35s) var(--context-generator-stage-progress-easing,linear);
+            transition:transform var(--context-generator-stage-progress-duration,1.35s) var(--context-generator-stage-progress-easing,linear) var(--context-generator-stage-progress-delay,0ms);
             will-change:transform;
           }
           #context-generator-handoff-progress .context-generator-handoff-stage-progress-head{
@@ -10274,7 +10271,7 @@
             height:2px;
             opacity:0;
             transform:translate3d(var(--context-generator-stage-progress-position,0%),0,0);
-            transition:transform var(--context-generator-stage-progress-duration,1.35s) var(--context-generator-stage-progress-easing,linear),opacity 160ms ease;
+            transition:transform var(--context-generator-stage-progress-duration,1.35s) var(--context-generator-stage-progress-easing,linear) var(--context-generator-stage-progress-delay,0ms),opacity 160ms ease;
             will-change:transform;
           }
           #context-generator-handoff-progress .context-generator-handoff-stage-progress-head::after{
@@ -10486,7 +10483,7 @@
     announcer.textContent = message;
   }
 
-  function showOverlay(destinationId = null, { origin = pendingHandoffOrigin } = {}) {
+  function showOverlay(destinationId = null, { origin = pendingHandoffOrigin, selected = false } = {}) {
     traceChatGptCapture("handoff");
     hideErrorOverlay(undefined, { immediate: true });
     ensureFloatingOverlay();
@@ -10508,10 +10505,10 @@
       announceHandoffStage(`Starting transfer to ${destinationName}.`);
       const capturePresentation = { paintedAt: null };
       handoffCapturePresentation = capturePresentation;
-      setHandoffProgress("capture", "active", destinationName);
+      setHandoffProgress(selected ? "selected" : "capture", "active", destinationName);
       stopHandoffCountdown();
       overlay.classList.remove("context-generator-handoff-entering");
-      // Once capture is admitted the card and controls are ready immediately.
+      // A selection acknowledgement is visible before any background reply.
       // CSS animates presentation only; capture never waits for a frame.
       overlay.inert = false;
       overlay.style.pointerEvents = "auto";
@@ -10620,7 +10617,7 @@
 
   function getHandoffProgressState(stageId, phase = "active", destinationName = "destination") {
     const requestedIndex = HANDOFF_STAGES.findIndex((stage) => stage.id === stageId);
-    const currentIndex = Math.max(0, requestedIndex);
+    const currentIndex = stageId === "selected" ? -1 : Math.max(0, requestedIndex);
     const currentIsDone = phase === "done";
 
     return HANDOFF_STAGES.map((stage, index) => {
@@ -10641,6 +10638,7 @@
 
   function getHandoffProgressStatusText(stageId, phase = "active", destinationName = "destination", trace = activeTransferTrace) {
     const safeDestinationName = destinationName || "destination";
+    if (stageId === "selected") return `Transfer to ${safeDestinationName}`;
     if (phase === "done") {
       if (stageId === "capture") return "Chat captured";
       if (stageId === "summary") return "Summary ready";
@@ -10855,7 +10853,7 @@
     handoffSummaryLabelTimer = setTimeout(advance, HANDOFF_SUMMARY_LABELS[0].durationMs);
   }
 
-  function setHandoffProgress(stageId, phase = "active", destinationName = null, inputChars = 0) {
+  function setHandoffProgress(stageId, phase = "active", destinationName = null, inputChars = 0, localReady = false) {
     stopHandoffSummaryLabels();
     const overlay = document.getElementById(OVERLAY_ID);
     const progress = document.getElementById("context-generator-handoff-progress");
@@ -10889,7 +10887,7 @@
         return;
       }
     }
-    if (stageId !== "capture" && stageId !== "checking") handoffCapturePresentation = null;
+    if (stageId !== "capture" && stageId !== "selected") handoffCapturePresentation = null;
     if (stageId !== "capture" || phase === "done") clearDomCaptureNotice();
 
     const resolvedDestinationName = destinationName
@@ -10917,11 +10915,15 @@
           void stageElement.offsetWidth;
           const skipMotion = document.visibilityState === "hidden"
             || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-          stageElement.style.setProperty("--context-generator-stage-progress-duration", skipMotion ? "0ms" : `${HANDOFF_LINE_COMPLETE_MS}ms`);
+          const duration = localReady ? (stage.id === "capture" ? 30 : 45) : HANDOFF_LINE_COMPLETE_MS;
+          // Keep the visible short sweeps in order without requiring JS timers or a frame on the source.
+          stageElement.style.setProperty("--context-generator-stage-progress-delay", localReady && stage.id === "summary" && !skipMotion ? "30ms" : "0ms");
+          stageElement.style.setProperty("--context-generator-stage-progress-duration", skipMotion ? "0ms" : `${duration}ms`);
           stageElement.style.setProperty("--context-generator-stage-progress-easing", "ease-out");
           setHandoffStageLineProgress(stage.id, 1);
         }
       } else {
+        stageElement.style.setProperty("--context-generator-stage-progress-delay", "0ms");
         stageElement.style.setProperty("--context-generator-stage-progress-duration", "0ms");
         stageElement.style.setProperty("--context-generator-stage-progress-easing", "linear");
         setHandoffStageLineProgress(stage.id, previousState === "active" && stage.state === "active"
@@ -10938,8 +10940,8 @@
       if (label) label.textContent = stage.label;
     });
 
-    const currentStatus = getHandoffProgressStatusText(stageId, phase, resolvedDestinationName);
-    const shouldAnimateHeadline = statusLabel.textContent !== currentStatus
+    const currentStatus = localReady ? "Ready to paste" : getHandoffProgressStatusText(stageId, phase, resolvedDestinationName);
+    const shouldAnimateHeadline = stageId !== "selected" && statusLabel.textContent !== currentStatus
       && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     statusText.style.animation = "none";
     statusLabel.textContent = currentStatus;
@@ -11001,37 +11003,15 @@
     }
   }
 
-  async function completeLocalHandoff(trace, destinationPreparation = null) {
+  function completeLocalHandoff(trace) {
+    checkTransferDeadline(trace);
     markTransferTrace(trace, "local handoff start");
-    // Work is ready. Do not re-enter the ordinary 400 ms capture caption hold.
-    clearTimeout(handoffStageAdvanceTimer);
-    handoffStageAdvanceTimer = null;
+    // The exact local carry is ready now. A browser tab can still be opening;
+    // neither that wait nor the source's animation frames are summarization.
+    // CSS may finish the lines while the existing prepared tab is verified.
+    // It must never hold a ready transfer or claim that anything was pasted.
     handoffCapturePresentation = null;
-    await waitForHandoffPaint();
-    checkTransferDeadline(trace);
-    stopHandoffActivityProgress();
-    // A verified short carry is already ready. Keep the existing stage order
-    // and final visible completion without pacing it like a remote summary.
-    await completeHandoffStageLine("capture", 30);
-    // A timer can resolve between browser frames. Paint the finished capture
-    // line before activating summary so their visible motion cannot overlap.
-    await waitForHandoffPaint();
-    checkTransferDeadline(trace);
-    // A delayed compositor can retain a little motion after the timer. Settle
-    // the finished line before changing stage identity; never overlap sweeps.
-    await completeHandoffStageLine("capture", 0);
-    checkTransferDeadline(trace);
-    setHandoffProgress("summary", "active");
-    await destinationPreparation;
-    checkTransferDeadline(trace);
-    stopHandoffActivityProgress();
-    await completeHandoffStageLine("summary", 45);
-    checkTransferDeadline(trace);
-    await completeHandoffStageLine("summary", 0);
-    checkTransferDeadline(trace);
-    setHandoffProgress("summary", "done");
-    await waitForHandoffPaint();
-    checkTransferDeadline(trace);
+    setHandoffProgress("summary", "done", null, 0, true);
     markTransferTrace(trace, "local handoff done");
   }
 

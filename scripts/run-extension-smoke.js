@@ -1849,16 +1849,18 @@ async function verifyEarlyHandoff({ sourceSession, devToolsPort, origin, state, 
       pickerGone: getComputedStyle(picker).display === "none",
       openingShown: tile.textContent.includes("Opening…"),
       handoffVisible: card?.getAttribute("aria-hidden") === "false",
+      headline: document.getElementById("context-generator-text-label")?.textContent,
       pickerBackdropVisible: document.getElementById("context-generator-destination-backdrop")?.style.display === "block"
     };
   })()`);
   assert.equal(transition.pickerGone, true);
   assert.equal(transition.openingShown, false);
-  assert.equal(transition.handoffVisible, false, "the page stays clear before admission");
+  assert.equal(transition.handoffVisible, true);
+  assert.equal(transition.headline, "Transfer to Claude", "same-click feedback makes no premature capture or delivery claim");
   assert.equal(transition.pickerBackdropVisible, false);
   const captureCard = await waitFor(() => sourceSession.evaluate(`(() => {
     const card = document.getElementById("context-generator-overlay");
-    if (card?.getAttribute("aria-hidden") !== "false") return null;
+    if (card?.getAttribute("aria-hidden") !== "false" || document.getElementById("context-generator-text-label")?.textContent !== "Capturing chat") return null;
     const [tileX, tileY] = ${JSON.stringify(transition.tileCenter)};
     const css = getComputedStyle(card), [x, y] = css.transformOrigin.split(" ").map(parseFloat);
     const clamp = (value, max) => Math.max(0, Math.min(max, value));
@@ -4186,7 +4188,9 @@ async function run() {
         pickerStyleIgnored: sheet.ownerDocument.getElementById("context-generator-destination-sheet-styles")?.classList.contains("darkreader"),
         pickerGone: getComputedStyle(sheet).display === "none" && sheet.getAttribute("aria-hidden") === "true",
         openingShown: destinationTile.textContent.includes("Opening…"),
-        handoffVisible: document.getElementById("context-generator-overlay")?.getAttribute("aria-hidden") === "false"
+        handoffVisible: document.getElementById("context-generator-overlay")?.getAttribute("aria-hidden") === "false",
+        selectedName: destinationTile.querySelector(".context-generator-destination-tile-name")?.textContent,
+        handoffTitle: document.getElementById("context-generator-text-label")?.textContent
       };
       return result;
     })()`);
@@ -4195,7 +4199,10 @@ async function run() {
     assert.equal(clickResult.hoverPreserved, true, `Dark Reader must not recolor the picker's hover palette: ${JSON.stringify(clickResult.backgrounds)}`);
     assert.equal(clickResult.pickerGone, true, "A selected tile must close the picker before yielding.");
     assert.equal(clickResult.openingShown, false, "The picker no longer shows an Opening state.");
-    assert.equal(clickResult.handoffVisible, false, "The picker click does not show a checking modal.");
+    assert.equal(clickResult.handoffVisible, true, "Show the actual handoff before the destination click yields.");
+    assert.ok(clickResult.selectedName, "The tile names the user's chosen destination.");
+    assert.equal(clickResult.handoffTitle, "Transfer to " + clickResult.selectedName,
+      "Acknowledge only the selected destination; do not claim that capture or summarizing has started.");
     const palette = await waitFor(() => sourceSession.evaluate("window.__capSmokeFirstHandoffPalette"), "the first admitted handoff palette");
     assert.deepEqual(palette, { visible: true, palettePreserved: true }, "The visible handoff must keep its existing colors.");
     assert.equal(clickResult.pickerStyleIgnored, true, "Dark Reader must leave the picker stylesheet alone.");
@@ -4692,22 +4699,23 @@ async function run() {
       await destinationSession.evaluate('document.querySelector("textarea").value = ""');
       await sourceSession.call("Page.bringToFront");
       await sourceSession.evaluate(`(() => {
-        // Sample rendered frames through the real direct transfer. Settled
-        // data-state checks miss a card that first paints already completed.
-        window.__capDirectHandoffFrames = [];
-        const startedAt = performance.now();
-        const sample = () => {
-          const overlay = document.getElementById("context-generator-overlay");
-          if (overlay?.getAttribute("aria-hidden") === "false") {
-            window.__capDirectHandoffFrames.push([...overlay.querySelectorAll(".context-generator-handoff-stage")].slice(0, 2).map(stage => ({
-              state: stage.dataset.state,
-              progress: stage.querySelector(".context-generator-handoff-stage-connector-fill").getBoundingClientRect().width
-                / stage.querySelector(".context-generator-handoff-stage-connector").getBoundingClientRect().width
-            })));
+        // The browser is allowed to focus the destination before the source
+        // gets another paint. Observe actual state, not a required animation frame.
+        window.__capDirectReady = false;
+        window.__capDirectProgress = false;
+        const readyObserver = new MutationObserver(() => {
+          const card = document.getElementById('context-generator-overlay');
+          const stages = card?.querySelectorAll('.context-generator-handoff-stage');
+          if (card?.getAttribute('aria-hidden') === 'false' && stages?.length === 3 &&
+              [...stages].slice(0, 2).every(stage => stage.dataset.state === 'complete')) {
+            window.__capDirectReady = true;
+            if (stages[2].dataset.contextGeneratorStage === 'paste' && stages[2].dataset.state === 'active' &&
+                document.getElementById('context-generator-text-label')?.textContent === 'Pasting into Claude') {
+              window.__capDirectProgress = true; readyObserver.disconnect();
+            }
           }
-          if (performance.now() - startedAt < 10000) requestAnimationFrame(sample);
-        };
-        requestAnimationFrame(sample);
+        });
+        readyObserver.observe(document.documentElement, {subtree:true, attributes:true, attributeFilter:['data-state']});
         document.querySelector('article[data-message-author-role="user"]').textContent = ${JSON.stringify(userText)};
         document.getElementById("context-generator-bubble").click();
         [...document.querySelectorAll(".context-generator-destination-tile")].find(tile => tile.textContent.includes("Claude")).click();
@@ -4718,9 +4726,12 @@ async function run() {
         return receipt?.rawScrapedText === transcript ? receipt : null;
       }, "the exact direct text transfer receipt");
       assert.equal(stats.status, "completed");
-      const directFrames = await sourceSession.evaluate("window.__capDirectHandoffFrames");
-      assert.ok(directFrames.some(stages => stages.every(stage => stage.state === "complete")),
-        "The quick local handoff must finish its bars before switching destinations.");
+      assert.equal(await sourceSession.evaluate("window.__capDirectReady"), true,
+        "The local carry is ready before delivery, without waiting for a painted source frame.");
+      assert.equal(await sourceSession.evaluate("window.__capDirectProgress"), true,
+        "Keep the progress bar: capture and local preparation complete, then Paste is active in the visible card.");
+      await waitFor(() => sourceSession.evaluate("document.getElementById('context-generator-overlay')?.getAttribute('aria-hidden') === 'true'"),
+        "the local handoff closes after the completed receipt");
       assert.equal(stats.summary.source, "local");
       assert.equal(stats.summary.model, "local-direct");
       assert.equal(stats.summary.profile, "direct");
