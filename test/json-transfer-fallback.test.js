@@ -98,7 +98,7 @@ test("tile selection prepares before a diagnostics-only DOM scan, but never befo
     assert.deepEqual(order, mode === "saved JSON" ? ["prepare", "count"] :
       mode === "DOM" ? ["count", "count", "prepare"] : ["count", "count"]);
     const admitted = mode !== "DOM emptied during settings";
-    assert.equal(calls.handoff, admitted ? 1 : 0, "only an admitted transfer displays capture");
+    assert.equal(calls.handoff, 1, "the selection has one handoff, including when the chat becomes empty");
     assert.equal(calls.flows.length, admitted ? 1 : 0);
   }
 });
@@ -379,7 +379,7 @@ test("picker handoff preserves ready and pending JSON with either motion prefere
         assert.equal(attributes.get("aria-hidden"), "true");
         assert.equal(context.pickerJsonCapture, originalRead, "a dismissed picker must preserve the read selected by this attempt");
         assert.equal(originalRead.trace, context.activeTransferTrace);
-        assert.equal(calls.handoff, 0, "no card before settings settle");
+        assert.equal(calls.handoff, 1, "selection is acknowledged on its own card before settings settle");
         controls.resolve(true);
         response.resolve({ text: "Orb snapshot", messageTurnCount: 2 });
         await transfer;
@@ -1448,7 +1448,8 @@ test("source navigation during destination preparation cancels before capture or
   const { context, calls, navigate, prepared } = harness("chatgpt", { enabled: false });
   context.prepareDestinationTab = () => {
     calls.destination++;
-    assert.equal(calls.handoff, 0, "no capture is presented until source ownership is checked");
+    assert.equal(calls.handoff, 1, "only the click acknowledgement has been presented");
+    assert.equal(calls.json + calls.prepare + calls.dom, 0);
     navigate("/c/other"); navigate("/c/source");
     return prepared;
   };

@@ -16,7 +16,7 @@ function harness({ storage = {}, fetchImpl = async () => json(stopped), save, ..
   } } };
   const client = create({ chrome, endpoint: () => "https://example.invalid/extension-controls.json",
     now: () => time, fetchImpl: (...args) => { calls.push(args); return fetchImpl(...args); }, ...options });
-  return { client, calls, storage, advance: () => { time += INTERVAL_MS; } };
+  return { client, calls, storage, advance: (ms = INTERVAL_MS) => { time += ms; } };
 }
 
 test("controls accept only packaged features and sites; missing lists enable and explicit invalid lists reject", () => {
@@ -43,6 +43,28 @@ test("anonymous bounded checks deduplicate across tabs and persist across worker
   assert.equal(options.body, undefined); assert.deepEqual(options.headers, {});
   const restart = harness({ storage: h.storage, fetchImpl: () => assert.fail("fresh durable cache must avoid a request") });
   assert.deepEqual(await restart.client.refresh(), one);
+});
+
+test("a minute alarm arriving just before expiry renews without stalling a still-fresh transfer", async () => {
+  const update = Promise.withResolvers();
+  let n = 0;
+  const h = harness({ fetchImpl: () => ++n === 1 ? json(defaults()) : update.promise });
+  await h.client.refresh();
+  h.advance(INTERVAL_MS - 1000);
+  const worker = require("./helpers/background-transfer").loadBackgroundForTransferTest({ remoteClient: h.client });
+  worker.lifecycle.alarm({ name: controls.ALARM });
+  assert.deepEqual(await h.client.refresh(), defaults(), "the previous allow is still fresh");
+  assert.equal(h.calls.length, 2, "the alarm did not silently skip the next minute");
+  h.advance(1001);
+  let resolved = false;
+  const click = h.client.refresh().then(config => { resolved = true; return config; });
+  await new Promise(setImmediate);
+  assert.equal(resolved, false, "no expired allow while the renewal is pending");
+  update.resolve(json(stopped));
+  assert.deepEqual(await click, validate(stopped));
+  h.advance(5000);
+  assert.deepEqual(await h.client.refresh(), validate(stopped));
+  assert.equal(h.calls.length, 2, "no duplicate fetch or cold wait on the next click");
 });
 
 test("stalled cache saves never block a newer pause and write only the latest waiting snapshot", async () => {

@@ -2,6 +2,9 @@
   const STORAGE_KEY = "context-generator-remote-controls-v1";
   const ALARM = "refresh-cap-context-remote-controls";
   const INTERVAL_MS = 60000;
+  // A minute alarm can land just before a one-minute TTL (fetch time, wake jitter).
+  // Renew on that tick instead of making a later transfer start the request.
+  const RENEW_AHEAD_MS = 5000;
   const FEATURES = ["transfers", "inlineOrb", "jsonCapture", "automaticPaste"];
   const PLATFORMS = ["*", "claude", "chatgpt", "gemini", "grok", "deepseek"];
   const defaults = () => ({ version: 1, disabled: Object.fromEntries(FEATURES.map(key => [key, []])) });
@@ -56,10 +59,13 @@
       }
     }).catch(() => {});
 
-    async function refresh() {
+    async function refresh({ proactive = false } = {}) {
       await ready;
+      const age = now() - checkedAt;
+      // A renewal of a still-valid decision must not stall a click. Once the
+      // original minute expires, callers must join it, including paused sites.
+      if (checkedAt && age >= 0 && age < INTERVAL_MS - (proactive ? RENEW_AHEAD_MS : 0)) return config;
       if (inflight) return inflight;
-      if (checkedAt && now() >= checkedAt && now() - checkedAt < INTERVAL_MS) return config;
       inflight = (async () => {
         const controller = new AbortController();
         let timer, reader;

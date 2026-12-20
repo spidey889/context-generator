@@ -75,7 +75,7 @@ function loadBackgroundForTransferTest({
       alarms: {
         clear: async () => true,
         create: () => {},
-        onAlarm: event
+        onAlarm: { addListener: listener => { lifecycle.alarm = listener; } }
       },
       runtime: {
         id: "cap-context-test",

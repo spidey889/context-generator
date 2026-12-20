@@ -6,6 +6,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-21
 
+- **Keep the handoff visible from selection and stop a missed settings refresh delaying the next tab.**
+  A click acknowledged the selection only after settings returned, so closing the picker could leave the original chat looking idle for seconds.
+  The periodic worker alarm could arrive just before its 60-second cache expired, skip the check and leave the next click to start the fetch.
+  Renew up to five seconds early on the existing alarm or picker intent, without extending the lifetime of a decision. A genuinely cold click still waits before a tab can open.
+  The existing handoff card acknowledges the chosen destination immediately with all stages pending; capture starts after admission, and the destination still stays in the background until paste.
+  An already-complete local carry used to be labeled “Summarizing” while waiting for the destination; holding only that reply reproduced over ten seconds of false progress. The card now says “Ready to paste”, and its CSS sweeps no longer hold the paste request.
+  In a synthetic Chromium Claude-to-Gemini transfer with the staggered alarm and stalled endpoint, time to create the inactive tab fell from about 2.8 seconds to 9 ms. A genuinely expired decision still took about 2.8 seconds, with visible acknowledgement in 10 ms. These are fixture timings, not measurements of a user's network.
+
 - **Start short local transfers sooner.** A stale settings check could keep “Checking chat” visible before any destination tab opened; the carry itself had not reached a model.
   A trusted approach to the orb starts the existing worker refresh early, with one prewarm per source page per 10 seconds and no background polling.
   It does not start capture or create a tab. Selection and the worker still verify settings, source ownership, and the existing empty-chat rules.
