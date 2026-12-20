@@ -8,10 +8,16 @@ const { clockTest } = require("./helpers/clock");
 const transferId = "4bad0000-0000-4000-8000-000000000001";
 
 test("large partitions cover exact Unicode/CRLF input once and stay below both JSON wire bounds", () => {
-  for (const input of ["x".repeat(4000000), "\ud83d\ude00\r\n".repeat(1000000), "\0\"\\".repeat(1333333) + "z"]) {
+  const legacyBoundary = "x".repeat(3999999) + " ";
+  for (const input of [legacyBoundary, "\ud83d\ude00\r\n".repeat(1000000), "\0\"\\".repeat(1333333) + "z"]) {
     const parts = large.split(input);
     assert.equal(parts.map(part => part.conversation).join(""), input);
     assert.ok(parts.length >= 2 && parts.length <= 16);
+    if (input === legacyBoundary) {
+      // Also exercises the exact 4M legacy boundary; the next test starts at 4M+1.
+      assert.equal(parts.length, 8);
+      assert.ok(parts.every(part => part.conversation.trim().length > 8000));
+    }
     let offset = 0;
     for (const part of parts) {
       assert.equal(part.offset, offset);
@@ -28,7 +34,7 @@ test("large partitions cover exact Unicode/CRLF input once and stay below both J
 });
 
 test("above 4M, only the new path uses 2M parts, preserving boundaries and both wire budgets", () => {
-  for (const [length, count] of [[4000000, 8], [4000001, 3], [6000000, 3], [6000001, 4], [7999999, 4], [8000000, 4]]) {
+  for (const [length, count] of [[4000001, 3], [6000000, 3], [6000001, 4], [7999999, 4], [8000000, 4]]) {
     const input = "a".repeat(length - 1) + " ";
     const parts = large.split(input);
     assert.equal(parts.length, count);
@@ -319,7 +325,7 @@ test("large checkpoints persist each concurrent part and final result without re
   assert.doesNotMatch(JSON.stringify(state.checkpoints), /PRIVATE|receipt|summaryProof|https:/);
 });
 
-test("background cannot count completed parts after final summary failure", async () => {
+clockTest("background cannot count completed parts after final summary failure", { tickMs: 50 }, async () => {
   const state = backgroundFixture(async (_url, options) => {
     const payload = JSON.parse(options.body);
     return payload.large.phase === "part"
@@ -356,7 +362,7 @@ test("Firefox: large transfers recheck consent for each part and the final reque
   assert.equal(requests.length, 7);
 });
 
-test("large fetch failures retain safe dispatch evidence before local recovery and sibling cancellation", async () => {
+clockTest("large fetch failures retain safe dispatch evidence before local recovery and sibling cancellation", { tickMs: 50 }, async () => {
   const state = backgroundFixture(async () => { throw new TypeError("PRIVATE_FETCH_ERROR https://PRIVATE/file.txt"); });
   await assert.rejects(state.run(), error => {
     assert.equal(error.diagnostics?.error_code, "summary_transport_failed");
@@ -417,7 +423,7 @@ function interruptedBody() {
     }) } };
 }
 
-for (const phase of ["part", "final"]) test(`large interrupted ${phase} response retries only that request and retains completed work`, async () => {
+for (const phase of ["part", "final"]) clockTest(`large interrupted ${phase} response retries only that request and retains completed work`, { tickMs: 50 }, async () => {
   const requests = [], tries = new Map();
   const state = backgroundFixture(async (_url, options) => {
     const payload = JSON.parse(options.body), key = `${payload.large.phase}:${payload.large.index ?? "final"}`;
@@ -443,7 +449,7 @@ for (const phase of ["part", "final"]) test(`large interrupted ${phase} response
   assert.doesNotMatch(JSON.stringify(state.checkpoints), /PRIVATE|Complete accepted result|proof-|https:/);
 });
 
-test("large repeated body disconnects stop after one retry without finalizing partial results", async () => {
+clockTest("large repeated body disconnects stop after one retry without finalizing partial results", { tickMs: 50 }, async () => {
   const calls = [];
   const state = backgroundFixture(async (_url, options) => {
     const payload = JSON.parse(options.body); calls.push(payload.large);

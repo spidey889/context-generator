@@ -66,6 +66,20 @@ test("regular CI always includes the incident-shaped DeepSeek many-file transfer
   assert.ok(check.timeoutMs > 60000, "The fixture must outlive the full capture allowance.");
 });
 
+test("each Brave plan groups the exclusive checks before one uninterrupted two-worker queue", () => {
+  for (const extended of [false, true]) {
+    for (const pasteRecovery of [false, true]) {
+      const checks = getBrowserChecks(extended, pasteRecovery);
+      assert.equal(new Set(checks.map(check => check.id)).size, checks.length, "Fixture IDs must be unique.");
+      const firstShared = checks.findIndex(check => !check.exclusive);
+      assert.deepEqual(checks.slice(0, firstShared).map(check => check.id),
+        ["escape-source", "escape-destination", "local-transfer"]);
+      assert.ok(checks.slice(firstShared).every(check => !check.exclusive),
+        "An exclusive fixture in the middle would drain both displays.");
+    }
+  }
+});
+
 test("the real CI queue isolates local handoff motion from every other browser fixture", async () => {
   for (const extended of [false, true]) {
     const active = new Set();
@@ -195,4 +209,27 @@ test("native-input fixtures wait for both workers and run alone before the queue
   assert.deepEqual(started, ["a", "b", "native", "after"]);
   releases.get("after")();
   assert.equal((await running).every(result => result.passed), true);
+});
+
+test("three isolated worker slots drain before exclusive input and run every case after failure", async () => {
+  const active = new Set();
+  const checked = [];
+  let max = 0;
+  const cases = ["one", "fails", "three", "native", "after"].map(id => ({ id, name: id, exclusive: id === "native" }));
+  const results = await runChecks(cases, async item => {
+    active.add(item.id);
+    checked.push(item.id);
+    max = Math.max(max, active.size);
+    try {
+      await new Promise(setImmediate);
+      if (item.exclusive) assert.deepEqual([...active], ["native"]);
+      else assert.equal(active.has("native"), false);
+      if (item.id === "fails") throw new Error("fixture failed");
+      return { ...item, passed: true };
+    } finally { active.delete(item.id); }
+  }, { concurrency: 3 });
+  assert.equal(max, 3);
+  assert.deepEqual(checked, cases.map(item => item.id));
+  assert.deepEqual(results.map(item => item.passed), [true, false, true, true, true]);
+  assert.equal(results[1].reason, "fixture failed");
 });
