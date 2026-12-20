@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-handoff-motion-copy-feedback-v324";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-closed-paste-recovery-v325";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1618,6 +1618,7 @@
       // the draft-specific explanation where the existing input is visible.
       return showFallbackModal(summary, destinationName, false, error?.code === "paste_unconfirmed", false,
         { destinationCopy: isSignInRecovery(error), signInRequired: isSignInRecovery(error),
+          destinationClosed: stage === "paste" && error?.diagnostics?.error_code === "destination_tab_closed",
           recovery: { transferId: details.transferId, destination: details.destinationId } });
     }
 
@@ -11654,7 +11655,7 @@
   }
 
   function showFallbackModal(text, destinationName, isBackup = false, pasteUnconfirmed = false, draftPresent = false,
-    { destinationCopy = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false } = {}) {
+    { destinationCopy = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false, destinationClosed = false } = {}) {
     // A new destination recovery owns the carry. A pending Copy again from an
     // older notice must not reopen its text over this dialog after rejection.
     const copyNotice = document.getElementById("context-generator-error-overlay");
@@ -12063,7 +12064,7 @@
     modal.contextGeneratorPreviousFocus = document.activeElement;
 
     const title = document.getElementById("context-generator-fallback-title");
-    if (title) title.textContent = signInRequired ? `Sign in to ${destinationName}` : draftPresent ? "Your draft is safe" : pasteUnconfirmed ? "Check your destination tab" : pasteFailed ? "Pasting failed" : pendingSourceCopy ? "Your context is ready to copy" : isBackup ? "In case the paste didn't work" : "Context is ready to copy";
+    if (title) title.textContent = signInRequired ? `Sign in to ${destinationName}` : draftPresent ? "Your draft is safe" : destinationClosed ? "Destination tab closed" : pasteUnconfirmed ? "Check your destination tab" : pasteFailed ? "Pasting failed" : pendingSourceCopy ? "Your context is ready to copy" : isBackup ? "In case the paste didn't work" : "Context is ready to copy";
 
     const desc = document.getElementById("context-generator-fallback-desc");
     if (desc) {
@@ -12077,6 +12078,8 @@
         ? "This chat has an unsent draft. Here’s your conversation, ready to be copied."
         : handoffCopyMissed
         ? "Copy wasn’t confirmed. Check your destination first. If it’s empty, select Copy Context to try again."
+        : destinationClosed
+        ? `The ${destinationName} tab closed before we could confirm the paste. Your summary is ready to copy.`
         : pasteUnconfirmed
         ? `The paste into ${destinationName} wasn't confirmed. Check that tab first. If the context is missing, copy it from here.`
         : pasteFailed

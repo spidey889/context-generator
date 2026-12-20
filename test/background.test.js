@@ -645,14 +645,15 @@ for (const scenario of ["changed", "second reload", "lost reply"]) test(`ChatGPT
   assert.equal(harness.operations.created.length, 0);
 });
 
-test("closing the prepared destination during paste uses one fresh tab with the same carry", async () => {
+for (const rejection of ["Could not establish connection. Receiving end does not exist.", "No tab with id: 41."])
+test(`a confirmed closed prepared tab recovers once when the receiver never got a paste (${rejection})`, async () => {
   const sourceTab = { id: 9, windowId: 1, index: 0 };
   const harness = loadBackgroundForTransferTest({ sourceTab,
     preparedTab: { id: 41, url: "https://gemini.google.com/app" },
     sendMessageImpl: async (tabId, message) => {
       if (tabId === 41 && message.type === "PASTE_CONTEXT") {
         await harness.closeTab(tabId);
-        throw new Error("The message port closed before a response was received");
+        throw new Error(rejection);
       }
       return { ok: true };
     }
@@ -666,6 +667,38 @@ test("closing the prepared destination during paste uses one fresh tab with the 
   assert.equal(pastes[0].message.transferId, pastes[1].message.transferId);
   assert.ok(harness.operations.sent.every(({ message }) => message.type !== "CANCEL_TRANSFER"));
 });
+
+for (const scenario of ["prepared", "replacement", "uncertain lookup"]) {
+  test(`DeepSeek to ChatGPT does not replay possible writes after a lost destination reply (${scenario})`, async () => {
+    const sourceTab = { id: 9, windowId: 1, index: 0, url: "https://chat.deepseek.com/a/chat/s/source" };
+    const preparedTab = { id: 41, url: "https://chatgpt.com/", status: "complete" };
+    const writeTabs = [];
+    const failedTab = scenario === "replacement" ? 100 : preparedTab.id;
+    const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab,
+      tabGetImpl: id => {
+        if (id === failedTab && writeTabs.length && scenario === "uncertain lookup") throw new Error("Temporary lookup failure.");
+      },
+      sendMessageImpl: async (tabId, message) => {
+        if (message.type !== "PASTE_CONTEXT") return { ok: true };
+        // The native content listener received the carry and could write it; only its final reply is lost.
+        writeTabs.push(tabId);
+        if (tabId !== failedTab) return { ok: true };
+        if (scenario !== "uncertain lookup") await worker.closeTab(tabId);
+        throw new Error("The message port closed before a response was received.");
+      }
+    });
+    if (scenario === "replacement") await worker.closeTab(preparedTab.id);
+    const response = await worker.sendTransfer("chatgpt", preparedTab.id, false, null, sourceTab);
+    assert.equal(response.ok, false);
+    assert.equal(response.code, "paste_unconfirmed");
+    assert.equal(response.diagnostics.error_code, scenario === "uncertain lookup" ? "message_transport_failed" : "destination_tab_closed");
+    assert.equal(response.diagnostics.message_reply, "transport_failed");
+    assert.deepEqual(writeTabs, [failedTab], "a possible draft must not be written to another tab");
+    assert.equal(worker.operations.created.length, scenario === "replacement" ? 1 : 0);
+    assert.deepEqual(worker.operations.removed, [], "the worker must not close the user's destination");
+    assert.equal(worker.operations.fetched.length, 0);
+  });
+}
 
 for (const stop of ["source closure", "Escape"]) test(`a tab creation already submitted before ${stop} is cleaned up without delivery`, async () => {
   let finishCreation, creationStarted;
