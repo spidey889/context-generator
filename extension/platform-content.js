@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-confirm-empty-cancelled-tab-v329";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-capture-first-handoff-v331";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -104,6 +104,7 @@
   const DESTINATION_SHEET_WIDTH = 352;
   const DESTINATION_SHEET_CLOSED_TRANSFORM = "scale(0.94)";
   const DESTINATION_SHEET_ENTRY_OPACITY = 0.82;
+  const ORB_CONTROLS_PREWARM_INTERVAL_MS = 10000;
   const MAX_PICKER_PREFETCH_CANDIDATES = 160;
   const DESTINATION_SHEET_EXIT_MS = 200;
   const DESTINATION_TRANSFER_PRESS_MS = 150;
@@ -549,6 +550,7 @@
   let remoteControlsReady = Promise.resolve();
   let remoteControlsStorageListener = null;
   let remoteControlsRequest = 0, remoteControlsApplied = 0;
+  let nextOrbControlsPrewarmAt = 0;
 
   function remoteFeatureDisabled(feature, ...platforms) {
     return globalThis.CapRemoteControls?.disabled(remoteControlConfig, feature, ...(platforms.length ? platforms : [currentPlatform.id])) || false;
@@ -610,6 +612,17 @@
       }
       return true;
     } catch { return false; } finally { clearTimeout(timer); }
+  }
+
+  function prewarmOrbRemoteControls(event) {
+    if (!event?.isTrusted || !instanceActive || document.visibilityState !== "visible"
+        || isRunning || isDestinationSheetOpen() || remoteFeatureDisabled("transfers")) return;
+    const now = Date.now();
+    if (now < nextOrbControlsPrewarmAt) return;
+    // Intent warms settings only. The picker click still waits for policy and
+    // the worker still authorizes the exact source and destination before opening.
+    nextOrbControlsPrewarmAt = now + ORB_CONTROLS_PREWARM_INTERVAL_MS;
+    void refreshRemoteControls();
   }
 
   async function initializePageRemoteControls() {
@@ -1309,6 +1322,7 @@
       getHandoffProgressStatusText,
       showUserNotice,
       applyRemoteControls,
+      prewarmOrbRemoteControls,
       remoteFeatureDisabled,
       jsonCaptureEnabled,
       startPickerJsonCapture,
@@ -7318,8 +7332,9 @@
     addOwnedEventListener(reducedMotion, "change", updateMotion);
     // Picker/handoff owns the active scale; hover must not overwrite it.
     const canHover = () => !bubble.disabled && !isRunning && bubble.getAttribute("aria-expanded") !== "true";
-    addOwnedEventListener(bubble, "mouseenter", () => {
+    addOwnedEventListener(bubble, "mouseenter", (event) => {
       if (!canHover()) return;
+      prewarmOrbRemoteControls(event);
       updateMotion();
       bubble.style.filter = "brightness(1.1) saturate(1.08) drop-shadow(0 0 6px rgba(139,92,246,0.38)) drop-shadow(0 3px 5px rgba(0,0,0,0.18))";
       bubble.style.transform = "translate3d(0,-1px,0) scale(1.14)";
@@ -7330,7 +7345,11 @@
       bubble.style.filter = "none";
       bubble.style.transform = "translate3d(0,0,0) scale(1)";
     });
-    addOwnedEventListener(bubble, "pointerdown", () => {
+    addOwnedEventListener(bubble, "focus", (event) => {
+      if (canHover() && bubble.matches(":focus-visible")) prewarmOrbRemoteControls(event);
+    });
+    addOwnedEventListener(bubble, "pointerdown", (event) => {
+      if (canHover() && event.button === 0 && event.isPrimary !== false) prewarmOrbRemoteControls(event);
       if (!bubble.disabled && !isRunning && !reducedMotion?.matches) {
         bubble.style.transform = "translate3d(0,0,0) scale(0.95)";
       }
@@ -9048,16 +9067,15 @@
     // can expand from the same place instead of popping into the viewport center.
     await delay(DESTINATION_TRANSFER_PRESS_MS);
     checkTransferDeadline(trace);
-    rememberDestinationSheetOrigin();
+    pendingHandoffOrigin = getDestinationSheetOrigin();
     hideDestinationSheet({ preserveBackdrop: true, restoreFocus: false });
     await delay(DESTINATION_HANDOFF_OVERLAP_MS);
   }
 
-  function rememberDestinationSheetOrigin(selectedTile = null) {
+  function getDestinationSheetOrigin(selectedTile = null) {
     const tile = selectedTile?.getBoundingClientRect?.();
     if (tile?.width > 0 && tile.height > 0) {
-      pendingHandoffOrigin = { centerX: tile.left + tile.width / 2, centerY: tile.top + tile.height / 2 };
-      return;
+      return { centerX: tile.left + tile.width / 2, centerY: tile.top + tile.height / 2 };
     }
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
     // A fast selection must hand off from the picker's settled placement, not
@@ -9066,7 +9084,7 @@
       ? { left: parseFloat(sheet.style.left), top: parseFloat(sheet.style.top),
           width: sheet.offsetWidth, height: sheet.offsetHeight }
       : sheet?.getBoundingClientRect?.();
-    pendingHandoffOrigin = sheetRect?.width > 0 && sheetRect.height > 0
+    return sheetRect?.width > 0 && sheetRect.height > 0
       ? {
           centerX: sheetRect.left + sheetRect.width / 2,
           centerY: sheetRect.top + sheetRect.height / 2
@@ -9594,9 +9612,11 @@
       // if that disk read hasn't finished. Without a reply, retain the startup
       // barrier: an unread cached stop must not become an implicit allow.
       const controls = refreshRemoteControls();
-      // Replace the picker on the same click without claiming capture yet:
-      // updated controls can require the DOM even for an initially saved chat.
-      showOverlay(destinationId, { replacePicker: true, checkingSource: true, selectedTile, pressOrigin });
+      // Dismiss the picker immediately, but leave the page clear until capture
+      // has been admitted. Keep the origin and prefetch with this selection.
+      const origin = pressOrigin || getDestinationSheetOrigin(selectedTile);
+      hideDestinationSheet({ immediate: true, restoreFocus: false });
+      if (isHandoffOverlayVisible()) hideOverlay({ immediate: true });
       if (!await controls) await remoteControlsReady;
       checkTransferDeadline(trace);
       const hasSavedConversation = hasSavedSourceConversation();
@@ -9624,7 +9644,7 @@
       // Only the admitted attempt may advance the card or announce capture.
       // Presentation never gates the authorized tab or the capture.
       checkTransferDeadline(trace);
-      startHandoffCapturePresentation(destinationId);
+      showOverlay(destinationId, { origin });
       reportCaptureProgress(trace, useClaudeJson || useChatGptJson || useNetworkJson ? `${currentPlatform.id}-json` : "structured");
       advanceTransferTelemetryStage(trace, "capture_started");
       if (!useClaudeJson && !useChatGptJson && !useNetworkJson) await prepareSourceForCapture();
@@ -10466,20 +10486,7 @@
     announcer.textContent = message;
   }
 
-  function startHandoffCapturePresentation(destinationId) {
-    const destinationName = getPlatform(destinationId)?.name || "destination";
-    // Start the existing capture cue at admission, not during a slow settings
-    // reply. When it is still pending, the first paint can refine this timestamp.
-    if (handoffCapturePresentation) handoffCapturePresentation.paintedAt = getNow();
-    announceHandoffStage(`Starting transfer to ${destinationName}.`);
-    setHandoffProgress("capture", "active", destinationName);
-  }
-
-  function showOverlay(destinationId = null, { replacePicker = false, checkingSource = false, selectedTile = null, pressOrigin = null } = {}) {
-    if (replacePicker) {
-      if (pressOrigin) pendingHandoffOrigin = pressOrigin;
-      else rememberDestinationSheetOrigin(selectedTile);
-    }
+  function showOverlay(destinationId = null, { origin = pendingHandoffOrigin } = {}) {
     traceChatGptCapture("handoff");
     hideErrorOverlay(undefined, { immediate: true });
     ensureFloatingOverlay();
@@ -10498,17 +10505,17 @@
       overlay.dataset.contextGeneratorDestinationName = destinationName;
       overlay.setAttribute("aria-hidden", "false");
       overlay.setAttribute("aria-busy", "true");
-      announceHandoffStage(checkingSource ? "Checking chat." : `Starting transfer to ${destinationName}.`);
+      announceHandoffStage(`Starting transfer to ${destinationName}.`);
       const capturePresentation = { paintedAt: null };
       handoffCapturePresentation = capturePresentation;
-      setHandoffProgress(checkingSource ? "checking" : "capture", "active", destinationName);
+      setHandoffProgress("capture", "active", destinationName);
       stopHandoffCountdown();
       overlay.classList.remove("context-generator-handoff-entering");
-      // The settled card and its controls exist on the selecting click. CSS
-      // animates presentation only; capture never waits for a frame or a timer.
+      // Once capture is admitted the card and controls are ready immediately.
+      // CSS animates presentation only; capture never waits for a frame.
       overlay.inert = false;
       overlay.style.pointerEvents = "auto";
-      overlay.style.transformOrigin = getHandoffTransformOrigin();
+      overlay.style.transformOrigin = getHandoffTransformOrigin(origin);
       pendingHandoffOrigin = null;
       overlay.style.display = "flex";
       overlay.style.opacity = "1";
@@ -10527,11 +10534,6 @@
       }
     }
 
-    if (replacePicker) {
-      hideDestinationSheet({ immediate: true, preserveBackdrop: true, restoreFocus: false });
-      releaseDestinationSheetBackdrop();
-    }
-
     if (bubble) {
       bubble.disabled = true;
       bubble.setAttribute("aria-expanded", "false");
@@ -10547,12 +10549,12 @@
     }
   }
 
-  function getHandoffTransformOrigin() {
-    if (!pendingHandoffOrigin) return "50% 50%";
+  function getHandoffTransformOrigin(origin) {
+    if (!origin) return "50% 50%";
     // The settled card is centered at (50vw, 47vh). Clamp an off-card
     // destination to its nearest edge instead of flying across the chat.
-    const x = Math.round(pendingHandoffOrigin.centerX - window.innerWidth / 2);
-    const y = Math.round(pendingHandoffOrigin.centerY - window.innerHeight * 0.47);
+    const x = Math.round(origin.centerX - window.innerWidth / 2);
+    const y = Math.round(origin.centerY - window.innerHeight * 0.47);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return "50% 50%";
     return `clamp(0%, calc(50% + ${x}px), 100%) clamp(0%, calc(50% + ${y}px), 100%)`;
   }
@@ -10618,7 +10620,7 @@
 
   function getHandoffProgressState(stageId, phase = "active", destinationName = "destination") {
     const requestedIndex = HANDOFF_STAGES.findIndex((stage) => stage.id === stageId);
-    const currentIndex = stageId === "checking" ? -1 : Math.max(0, requestedIndex);
+    const currentIndex = Math.max(0, requestedIndex);
     const currentIsDone = phase === "done";
 
     return HANDOFF_STAGES.map((stage, index) => {
@@ -10639,7 +10641,6 @@
 
   function getHandoffProgressStatusText(stageId, phase = "active", destinationName = "destination", trace = activeTransferTrace) {
     const safeDestinationName = destinationName || "destination";
-    if (stageId === "checking") return "Checking chat";
     if (phase === "done") {
       if (stageId === "capture") return "Chat captured";
       if (stageId === "summary") return "Summary ready";
@@ -11009,7 +11010,9 @@
     await waitForHandoffPaint();
     checkTransferDeadline(trace);
     stopHandoffActivityProgress();
-    await completeHandoffStageLine("capture", 100);
+    // A verified short carry is already ready. Keep the existing stage order
+    // and final visible completion without pacing it like a remote summary.
+    await completeHandoffStageLine("capture", 30);
     // A timer can resolve between browser frames. Paint the finished capture
     // line before activating summary so their visible motion cannot overlap.
     await waitForHandoffPaint();
@@ -11022,7 +11025,7 @@
     await destinationPreparation;
     checkTransferDeadline(trace);
     stopHandoffActivityProgress();
-    await completeHandoffStageLine("summary", 160);
+    await completeHandoffStageLine("summary", 45);
     checkTransferDeadline(trace);
     await completeHandoffStageLine("summary", 0);
     checkTransferDeadline(trace);

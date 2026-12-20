@@ -1844,23 +1844,35 @@ async function verifyEarlyHandoff({ sourceSession, devToolsPort, origin, state, 
     tile.click();
     const picker = document.getElementById("context-generator-destination-sheet");
     const card = document.getElementById("context-generator-overlay");
+    return {
+      tileCenter: [tileBounds.left + tileBounds.width / 2, tileBounds.top + tileBounds.height / 2],
+      pickerGone: getComputedStyle(picker).display === "none",
+      openingShown: tile.textContent.includes("Opening…"),
+      handoffVisible: card?.getAttribute("aria-hidden") === "false",
+      pickerBackdropVisible: document.getElementById("context-generator-destination-backdrop")?.style.display === "block"
+    };
+  })()`);
+  assert.equal(transition.pickerGone, true);
+  assert.equal(transition.openingShown, false);
+  assert.equal(transition.handoffVisible, false, "the page stays clear before admission");
+  assert.equal(transition.pickerBackdropVisible, false);
+  const captureCard = await waitFor(() => sourceSession.evaluate(`(() => {
+    const card = document.getElementById("context-generator-overlay");
+    if (card?.getAttribute("aria-hidden") !== "false") return null;
+    const [tileX, tileY] = ${JSON.stringify(transition.tileCenter)};
     const css = getComputedStyle(card), [x, y] = css.transformOrigin.split(" ").map(parseFloat);
     const clamp = (value, max) => Math.max(0, Math.min(max, value));
-    const expectedX = clamp(card.offsetWidth / 2 + tileBounds.left + tileBounds.width / 2 - innerWidth / 2, card.offsetWidth);
-    const expectedY = clamp(card.offsetHeight / 2 + tileBounds.top + tileBounds.height / 2 - innerHeight * .47, card.offsetHeight);
+    const expectedX = clamp(card.offsetWidth / 2 + tileX - innerWidth / 2, card.offsetWidth);
+    const expectedY = clamp(card.offsetHeight / 2 + tileY - innerHeight * .47, card.offsetHeight);
     return {
       anchored: Math.abs(x - expectedX) <= 2 && Math.abs(y - expectedY) <= 2,
       readable: Number(css.opacity) * Number(getComputedStyle(document.getElementById("context-generator-status-group")).opacity) >= .85,
       allowsInput: !card.inert && css.pointerEvents !== "none",
       expectedMotion: css.animationName === (matchMedia("(prefers-reduced-motion: reduce)").matches ? "none" : "contextGeneratorHandoffCardIn"),
-      pickerGone: getComputedStyle(picker).display === "none",
-      openingShown: tile.textContent.includes("Opening…"),
-      handoffVisible: Boolean(card?.getBoundingClientRect().width && Number(getComputedStyle(card).opacity) > 0),
       headline: document.getElementById("context-generator-text-label")?.textContent
     };
-  })()`);
-  assert.deepEqual(transition, { anchored: true, readable: true, allowsInput: true, expectedMotion: true,
-    pickerGone: true, openingShown: false, handoffVisible: true, headline: "Checking chat" });
+  })()`), "the first capture handoff after admission");
+  assert.deepEqual(captureCard, { anchored: true, readable: true, allowsInput: true, expectedMotion: true, headline: "Capturing chat" });
   await waitFor(() => state.summaryRequests.length === 1, "the single pending handoff summary request");
   if (HANDOFF_SCREENSHOT_PATH) {
     const shot = await sourceSession.call("Page.captureScreenshot", { format: "png" });
@@ -4150,9 +4162,21 @@ async function run() {
       destinationTile.dispatchEvent(new Event("mouseleave"));
       // ChatGPT may have moved into a project since the fixture opened.
       const sourceUrlAtSelection = location.href;
+      // Admission is asynchronous. Keep the palette override until the first
+      // visible capture card, even if a fast carry advances before the next CDP call.
+      const handoffObserver = new MutationObserver(() => {
+        const card = document.getElementById("context-generator-overlay");
+        if (card?.getAttribute("aria-hidden") !== "false") return;
+        const style = getComputedStyle(card);
+        window.__capSmokeFirstHandoffPalette = {
+          visible: card.getBoundingClientRect().width > 0 && Number(style.opacity) > 0,
+          palettePreserved: style.backgroundColor === "rgb(17, 16, 18)" && style.backgroundImage.includes("radial-gradient")
+        };
+        handoffObserver.disconnect();
+        darkReaderRules.remove();
+      });
+      handoffObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-hidden"] });
       destinationTile.click();
-      const card = document.getElementById("context-generator-overlay");
-      const cardStyle = card && getComputedStyle(card);
       const result = {
         ok: true,
         sourceUrlAtSelection,
@@ -4162,10 +4186,8 @@ async function run() {
         pickerStyleIgnored: sheet.ownerDocument.getElementById("context-generator-destination-sheet-styles")?.classList.contains("darkreader"),
         pickerGone: getComputedStyle(sheet).display === "none" && sheet.getAttribute("aria-hidden") === "true",
         openingShown: destinationTile.textContent.includes("Opening…"),
-        card: cardStyle ? { visible: card.getBoundingClientRect().width > 0 && Number(cardStyle.opacity) > 0,
-          palettePreserved: cardStyle.backgroundColor === "rgb(17, 16, 18)" && cardStyle.backgroundImage.includes("radial-gradient") } : null
+        handoffVisible: document.getElementById("context-generator-overlay")?.getAttribute("aria-hidden") === "false"
       };
-      darkReaderRules.remove();
       return result;
     })()`);
     assert.equal(clickResult?.ok, true, `Expected destination tile was unavailable: ${JSON.stringify(clickResult)}`);
@@ -4173,7 +4195,9 @@ async function run() {
     assert.equal(clickResult.hoverPreserved, true, `Dark Reader must not recolor the picker's hover palette: ${JSON.stringify(clickResult.backgrounds)}`);
     assert.equal(clickResult.pickerGone, true, "A selected tile must close the picker before yielding.");
     assert.equal(clickResult.openingShown, false, "The picker no longer shows an Opening state.");
-    assert.deepEqual(clickResult.card, { visible: true, palettePreserved: true }, "The visible handoff must keep its existing colors.");
+    assert.equal(clickResult.handoffVisible, false, "The picker click does not show a checking modal.");
+    const palette = await waitFor(() => sourceSession.evaluate("window.__capSmokeFirstHandoffPalette"), "the first admitted handoff palette");
+    assert.deepEqual(palette, { visible: true, palettePreserved: true }, "The visible handoff must keep its existing colors.");
     assert.equal(clickResult.pickerStyleIgnored, true, "Dark Reader must leave the picker stylesheet alone.");
 
     if (JSON_HANDOFF_SMOKE) {

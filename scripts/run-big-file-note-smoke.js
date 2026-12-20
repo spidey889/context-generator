@@ -169,10 +169,14 @@ async function run() {
       const frames = await source.evaluate("window.__localHandoffFrames");
       const sweeps = await source.evaluate("window.__localSweeps");
       console.log('Local sweep evidence:', JSON.stringify(sweeps));
-      assert.ok(hasLocalSweep(frames, sweeps, 0, 100), `Capture must have its own visible completion sweep: ${JSON.stringify(frames.slice(0, 12))}`);
+      // Validate the intended durations when checking browser transitions, not
+      // a timing read back from the implementation.
+      const captureSweepMs = 30, summarySweepMs = 45;
+      assert.ok(hasLocalSweep(frames, sweeps, 0, captureSweepMs),
+        `Capture must have its own visible completion sweep: ${JSON.stringify(frames.slice(0, 12))}`);
       assert.ok(frames.every(([capture, summary]) => summary.state === 'upcoming' || capture.progress >= 0.999),
         `Summary must wait until capture has visibly finished: ${JSON.stringify(frames.filter(([capture, summary]) => summary.state !== 'upcoming' && capture.progress < 0.999).slice(0, 6))}`);
-      assert.ok(hasLocalSweep(frames, sweeps, 1, 160), "Summary must have its own visible completion sweep.");
+      assert.ok(hasLocalSweep(frames, sweeps, 1, summarySweepMs), "Summary must have its own visible completion sweep.");
       assert.ok(frames.some(([, , paste]) => paste.state === 'active'), "Paint the paste stage after both lines finish.");
       assert.ok(frames.every(([, summary, paste]) => paste.state !== 'active' || summary.progress >= 0.999),
         "Paste must wait until summary has visibly finished.");
