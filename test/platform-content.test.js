@@ -65,8 +65,8 @@ clockTest("trusted orb intent prewarms controls without selecting a destination"
     hooks.applyRemoteControls({ version: 1, disabled: { transfers: ["claude"] } });
     t.mock.timers.tick(10000);
     hooks.prewarmOrbRemoteControls({ isTrusted: true });
-    assert.deepEqual(messages, ["GET_REMOTE_CONTROLS", "GET_REMOTE_CONTROLS"],
-      "Approach must not bypass a known stop, create a destination, or start capture.");
+    assert.deepEqual(messages, ["GET_REMOTE_CONTROLS", "GET_REMOTE_CONTROLS", "GET_REMOTE_CONTROLS"],
+      "Obsolete transfer stops cannot disable intent; approaching still only warms settings.");
   } finally {
     hooks.teardownContextGeneratorInstance();
   }
@@ -166,116 +166,83 @@ test("large pickers skip optional history warmup but still read the whole source
 
 // Run the tile, page and worker handlers with the clock frozen. Release only
 // prerequisites; the native create must happen while optional work is still held.
-test("destination picker opens one authorized background tab without waiting on stale page startup", async t => {
+test("the picker opens one inactive tab before stale settings settle; independent JSON pause still blocks native reads", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
   const controls = require("../extension/remote-controls");
   const drain = () => new Promise(setImmediate);
-  const gate = () => Promise.withResolvers();
-  for (const mode of ["warm allow", "warm reduced motion", "cold allow", "cold pause", "cold Escape"]) {
-    const pageCache = gate(), workerCache = gate(), policy = gate(), placement = gate(), capture = gate();
+  for (const mode of ["legacy stop", "json stop", "Escape"]) {
+    const disk = Promise.withResolvers(), policy = Promise.withResolvers(), placement = Promise.withResolvers();
     const source = { id: 8, url: "https://chatgpt.com/c/source", index: 1, windowId: 4 };
     const sender = { id: "cap-context-test", frameId: 0, tab: source, url: source.url };
-    const allow = controls.defaults();
-    const cached = { [controls.STORAGE_KEY]: { config: allow, checkedAt: Date.now() } };
-    const warm = mode.startsWith("warm"), paused = mode === "cold pause", cancelled = mode === "cold Escape";
-    let fetches = 0, checks = 0;
+    let fetches = 0, reads = 0;
     const client = controls.create({
-      chrome: { storage: { local: { get: () => workerCache.promise, set: async () => {} } } },
+      chrome: { storage: { local: { get: () => disk.promise, set: async () => {} } } },
       endpoint: () => "https://controls.invalid", fetchImpl: () => { fetches++; return policy.promise; }
     });
-    if (warm) workerCache.resolve(cached);
     const worker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: client,
       tabGetImpl: id => id === source.id ? placement.promise : undefined });
-    const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", remoteControls: true,
-      storageGet: () => pageCache.promise,
+    const turns = [new FakeElement({ text: "This is a real user message.", attrs: { "data-message-author-role": "user" } })];
+    const hooks = loadPlatformContent(turns, "chatgpt.com", { pathname: "/c/source", remoteControls: true,
+      storageGet: () => disk.promise,
       runtimeSendMessage: async message => {
-        if (message.type === "GET_REMOTE_CONTROLS") checks++;
         if (["GET_REMOTE_CONTROLS", "PREPARE_DESTINATION", "CANCEL_TRANSFER"].includes(message.type)) return worker.request(message, sender);
         return { ok: true };
       }
     });
     try {
       installRecoveryDialogDom(hooks);
-      hooks.window.matchMedia = () => ({ matches: mode === "warm reduced motion" });
-      hooks.window.__capCaptureChatGptJson = () => capture.promise;
+      hooks.window.__capCaptureChatGptJson = () => { reads++; return new Promise(() => {}); };
       hooks.toggleDestinationSheet();
       await drain();
-      assert.ok(checks >= 1, "opening the picker warms the worker");
-      assert.deepEqual(worker.operations.created, [], "opening the picker alone cannot open a tab");
+      assert.deepEqual(worker.operations.created, [], "opening only the picker cannot open a tab");
       const picker = hooks.document.getElementById("context-generator-destination-sheet");
       const tile = picker.querySelectorAll(".context-generator-destination-tile")[1];
-      tile.rect = { left: 700, top: 380, width: 160, height: 48 }; // Keyboard activation has no pointer coordinates.
+      tile.rect = { left: 700, top: 380, width: 160, height: 48 };
       tile.click(); tile.click();
-      assert.equal(picker.getAttribute("aria-hidden"), "true", "selection dismisses the picker before any async work completes");
       assert.equal(picker.style.display, "none");
-      assert.notEqual(tile.querySelector(".context-generator-tile-detail").textContent, "Opening…");
-      const handoff = () => hooks.document.getElementById("context-generator-overlay");
-      const cardVisible = () => handoff()?.getAttribute("aria-hidden") === "false";
-      assert.equal(cardVisible(), true, "same-click acknowledgement without claiming capture");
-      const selectedCard = handoff();
+      const card = hooks.document.getElementById("context-generator-overlay");
+      assert.equal(card.getAttribute("aria-hidden"), "false");
       assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Transfer to Claude");
-      assert.ok(selectedCard.querySelectorAll(".context-generator-handoff-stage").every(stage => stage.dataset.state === "upcoming"));
-      assert.notEqual(hooks.document.getElementById("context-generator-destination-backdrop")?.style.display, "block");
-      assert.equal(hooks.document.getElementById("context-generator-handoff-scrim")?.style.display, "block");
+      assert.equal(card.style.transformOrigin, "clamp(0%, calc(50% + 140px), 100%) clamp(0%, calc(50% + 66px), 100%)");
+      assert.ok(card.querySelectorAll(".context-generator-handoff-stage").every(stage => stage.dataset.state === "upcoming"));
       await drain();
-      if (!warm) {
-        assert.equal(worker.operations.gotten.includes(source.id), false, "pending worker policy is not permission");
-        workerCache.resolve({}); // No valid worker cache: the real client must fetch.
-        await drain();
-        assert.equal(fetches, 1, "both clicks and warmup share the worker check");
-        assert.deepEqual(worker.operations.created, []);
-        assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Transfer to Claude", "cold settings must not claim capture");
-        if (cancelled) {
-          hooks.dispatchDocumentEvent("keydown", { key: "Escape", isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });
-          await drain();
-        }
-        policy.resolve(Response.json(paused ? { version: 1, disabled: { transfers: ["*"] } } : allow));
-        await drain();
-      }
-      assert.equal(fetches, warm ? 0 : 1);
-      const admitted = !paused && !cancelled;
-      assert.equal(cardVisible(), admitted,
-        `${mode}: ${hooks.document.getElementById("context-generator-error-text")?.textContent ?? "no visible error"}`);
-      if (admitted) {
-        const card = handoff();
-        assert.equal(card, selectedCard, "admission advances the same mounted handoff");
-        assert.equal(card.style.display, "flex");
-        assert.equal(card.inert, false);
-        assert.equal(card.style.pointerEvents, "auto");
-        assert.equal(card.style.transformOrigin, "clamp(0%, calc(50% + 140px), 100%) clamp(0%, calc(50% + 66px), 100%)",
-          "the origin from before picker dismissal survives admission and keyboard activation");
-        assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Capturing chat");
-        assert.equal(hooks.document.getElementById("context-generator-handoff-announcer")?.textContent, "Starting transfer to Claude.");
-        assert.equal(card.style.opacity, "1", "admission advances immediately, without an animation frame");
-        assert.equal(card.className.includes("context-generator-handoff-entering"), mode !== "warm reduced motion");
-      }
-      assert.equal(worker.operations.gotten.includes(source.id), admitted, mode);
-      assert.deepEqual(worker.operations.created, [], "an unresolved placement lookup cannot open the tab");
+      assert.equal(worker.operations.gotten.includes(source.id), true);
+      assert.equal(worker.operations.created.length, 0, "browser ownership still needs to be established");
       placement.resolve(source);
-      await drain(); // No timer tick, page cache read, capture, summary or handoff completion.
-      assert.equal(worker.operations.created.length, admitted ? 1 : 0, mode);
-      if (admitted) {
-        const { options } = worker.operations.created[0];
-        assert.equal(options.active, false);
-        assert.equal(options.openerTabId, source.id);
+      await drain();
+      assert.equal(fetches, 0, "even unread caches cannot delay tab creation");
+      assert.equal(worker.operations.created.length, 1);
+      assert.equal(worker.operations.created[0].options.active, false);
+      assert.equal(worker.operations.created[0].options.openerTabId, source.id);
+      assert.equal(reads, 0, "native reads still need their separate control");
+      if (mode === "Escape") {
+        hooks.dispatchDocumentEvent("keydown", { key: "Escape", isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });
+        await drain();
       }
+      disk.resolve({});
+      await drain();
+      assert.equal(fetches, 1, "native checks share the in-flight settings request");
+      policy.resolve(Response.json({ version: 1, disabled: { transfers: ["*"],
+        ...(mode === "json stop" ? { jsonCapture: ["chatgpt"] } : {}) } }));
+      await drain();
+      assert.equal(reads, mode === "legacy stop" ? 1 : 0);
+      assert.equal(worker.operations.created.length, 1);
       assert.deepEqual(worker.operations.updated, []);
-      assert.ok(worker.operations.sent.every(({message}) => message.type !== "PASTE_CONTEXT"));
+      assert.ok(worker.operations.sent.every(({ message }) => message.type !== "PASTE_CONTEXT"));
     } finally {
+      disk.resolve({});
+      policy.resolve(Response.json(controls.defaults()));
       hooks.teardownContextGeneratorInstance();
       loadedInstances.delete(hooks);
-      pageCache.resolve(cached);
     }
   }
 });
 
-clockTest("a source that becomes empty after selection never claims or announces capture", async () => {
-  const { defaults } = require("../extension/remote-controls");
-  for (const pathname of ["/", "/c/source"]) for (const reduceMotion of [false, true]) {
-    const turns = [new FakeElement({ text: "A real source message was visible on selection.", attrs: { "data-message-author-role": "user" } })];
+clockTest("a chat without mounted turns cannot open a tab if its separate native capture control is disabled", async () => {
+  for (const reduceMotion of [false, true]) {
     const settings = Promise.withResolvers();
     const sent = [];
-    const hooks = loadPlatformContent(turns, "chatgpt.com", { pathname, remoteControls: true,
+    const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", remoteControls: true,
       runtimeSendMessage: async message => {
         sent.push(message);
         if (message.type === "GET_REMOTE_CONTROLS") return settings.promise;
@@ -286,21 +253,17 @@ clockTest("a source that becomes empty after selection never claims or announces
     hooks.window.matchMedia = () => ({ matches: reduceMotion });
     hooks.toggleDestinationSheet();
     const picker = hooks.document.getElementById("context-generator-destination-sheet");
-    assert.ok(hooks.getDetectedConversationMessageCount() > 0);
     picker.querySelector(".context-generator-destination-tile").click();
-    assert.equal(picker.style.display, "none", "the picker closes on selection, not on the settings reply");
+    assert.equal(picker.style.display, "none");
     const cardVisible = () => hooks.document.getElementById("context-generator-overlay")?.getAttribute("aria-hidden") === "false";
-    assert.equal(cardVisible(), true, "only the selection is acknowledged");
+    assert.equal(cardVisible(), true);
     assert.match(hooks.document.getElementById("context-generator-text-label").textContent, /^Transfer to /);
-    turns.length = 0;
-    const config = pathname === "/" ? defaults() : { version: 1, disabled: { jsonCapture: ["chatgpt"] } };
-    settings.resolve({ ok: true, config });
+    settings.resolve({ ok: true, config: { version: 1, disabled: { jsonCapture: ["chatgpt"] } } });
     await new Promise(setImmediate);
-    assert.equal(cardVisible(), false, "a rejected transfer never shows capture");
+    assert.equal(cardVisible(), false);
     assert.equal(hooks.document.getElementById("context-generator-handoff-announcer")?.textContent || "", "");
     assert.equal(hooks.document.getElementById("context-generator-error-overlay")?.getAttribute("aria-hidden"), "false");
     assert.equal(sent.filter(message => message.type === "PREPARE_DESTINATION").length, 0);
-    assert.equal(sent.filter(message => message.type === "PASTE_CONTEXT").length, 0);
     assert.equal(sent.filter(message => message.event?.failureReason === "no_conversation").length, 1);
   }
 });
@@ -363,7 +326,7 @@ clockTest("picker preparation rejects a changed source chat during the worker lo
     if (scenario === "hash only") { current.url += "#turn-2"; worker.changeTabUrl(8, current.url); }
     if (scenario === "new pause") config.disabled.transfers = ["*"];
     release(current);
-    const result = await prepare, allowed = ["same chat", "hash only"].includes(scenario);
+    const result = await prepare, allowed = ["same chat", "hash only", "new pause"].includes(scenario);
     assert.equal(worker.operations.created.length, allowed ? 1 : 0, scenario);
     assert.equal(result.ok, allowed, scenario);
     if (allowed) {
@@ -420,13 +383,14 @@ clockTest("a late picker create result must not close a destination the user rep
   }
 });
 
-clockTest("an unanswered or malformed picker settings reply must wait for the cached pause", async () => {
+clockTest("a stale cached transfer pause cannot stop a picker click or a prepared tab", async () => {
   const { STORAGE_KEY } = require("../extension/remote-controls");
   for (const reply of [undefined, { ok: true, config: { version: -1 } }]) {
-    let releaseCache, prepares = 0;
-    const cache = new Promise(resolve => { releaseCache = resolve; });
-    const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", remoteControls: true,
-      storageGet: () => cache,
+    const cache = Promise.withResolvers();
+    let prepares = 0;
+    const turns = [new FakeElement({ text: "A rendered source message.", attrs: { "data-message-author-role": "user" } })];
+    const hooks = loadPlatformContent(turns, "chatgpt.com", { pathname: "/c/source", remoteControls: true,
+      storageGet: () => cache.promise,
       runtimeSendMessage: async message => {
         if (message.type === "GET_REMOTE_CONTROLS") return reply;
         if (message.type === "PREPARE_DESTINATION") prepares++;
@@ -434,13 +398,15 @@ clockTest("an unanswered or malformed picker settings reply must wait for the ca
       }
     });
     installRecoveryDialogDom(hooks);
+    hooks.window.__capCaptureChatGptJson = () => new Promise(() => {});
     hooks.toggleDestinationSheet();
     hooks.document.getElementById("context-generator-destination-sheet").querySelector(".context-generator-destination-tile").click();
     await new Promise(setImmediate);
-    assert.equal(prepares, 0, "never treat a missing response as an allow");
-    releaseCache({ [STORAGE_KEY]: { config: { version: 1, disabled: { transfers: ["*"] } } } });
+    assert.equal(prepares, 1, "settings cannot block tab preparation");
+    cache.resolve({ [STORAGE_KEY]: { config: { version: 1, disabled: { transfers: ["*"] } } } });
     await new Promise(setImmediate);
-    assert.equal(prepares, 0, "never prepare a tab when startup recovers a pause");
+    assert.equal(prepares, 1, "loading old caches cannot cancel or repeat the request");
+    assert.equal(hooks.document.getElementById("context-generator-overlay")?.getAttribute("aria-hidden"), "false");
   }
 });
 

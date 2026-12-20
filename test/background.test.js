@@ -190,31 +190,39 @@ test("a settled backup survives when source lookup notices closure before the ta
   assert.equal(harness.operations.updated.length, 0);
 });
 
-test("source closure while controls are pending cannot start preparation or direct delivery afterward", async () => {
+test("source closure during placement or while paste settings are pending never opens or pastes late", async () => {
   for (const stage of ["prepare", "delivery"]) {
-    let release;
-    const settings = new Promise(resolve => { release = resolve; });
+    const gate = Promise.withResolvers();
     const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
     const remoteConfig = { version: 1, disabled: {} };
-    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig, remoteRefresh: () => settings });
+    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig,
+      remoteRefresh: async () => stage === "delivery" ? gate.promise : remoteConfig,
+      tabGetImpl: id => stage === "prepare" && id === sourceTab.id ? gate.promise : undefined });
     const pending = stage === "prepare" ? worker.prepare("claude", sourceTab)
       : worker.sendTransfer("claude", null, false, null, sourceTab);
     await worker.closeTab(5);
-    release(remoteConfig);
+    gate.resolve(stage === "prepare" ? sourceTab : remoteConfig);
     assert.equal((await pending).code, "user_cancelled", stage);
     assert.equal(worker.operations.created.length, 0);
     assert.equal(worker.operations.sent.filter(entry => entry.message?.type === "PASTE_CONTEXT").length, 0);
   }
 });
 
-test("remote transfer stops check both source and destination before opening a tab", async () => {
+test("old source, destination and global transfer pauses cannot block tab creation or delivery", async () => {
   const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
   for (const site of ["chatgpt", "claude", "*"]) {
-    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig: { version: 1, disabled: { transfers: [site] } } });
+    const release = Promise.withResolvers();
+    const remoteConfig = { version: 1, disabled: { transfers: [site] } };
+    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig, remoteRefresh: () => release.promise });
     const result = await worker.prepare("claude", sourceTab);
-    assert.equal(result.code, "feature_disabled", site);
-    assert.equal(worker.operations.created.length, 0);
+    assert.equal(result.ok, true, site);
+    assert.equal(worker.operations.created.length, 1);
+    assert.equal(worker.operations.created[0].options.active, false);
     assert.equal(worker.operations.fetched.length, 0);
+    release.resolve(remoteConfig);
+    assert.equal((await worker.sendTransfer("claude", result.tabId, true, null, sourceTab)).ok, true);
+    assert.equal(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 1);
+    assert.equal(worker.operations.created.length, 1);
   }
 });
 
@@ -623,29 +631,32 @@ test("a trusted picker opens one inactive tab without waiting for another native
   } finally { tabRead.resolve(source); }
 });
 
-test("a trusted picker with a cold decision waits and honors pause or source navigation", async () => {
-  const { create, defaults } = require("../extension/remote-controls");
-  for (const pause of [false, true]) {
-    const source = { id: 9, windowId: 7, index: 3, active: true, status: "complete", url: "https://chatgpt.com/c/selected" };
-    const policy = Promise.withResolvers();
-    const client = create({
-      chrome: { storage: { local: { get: async () => ({}), set: async () => {} } } },
-      endpoint: () => "https://example.invalid/controls",
-      fetchImpl: () => policy.promise
-    });
-    const worker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: client });
+test("a trusted picker opens once when both settings and source lookup are stalled", async () => {
+  const { create } = require("../extension/remote-controls");
+  const source = { id: 9, windowId: 7, index: 3, active: true, status: "complete", url: "https://chatgpt.com/c/selected" };
+  const policy = Promise.withResolvers(), lookup = Promise.withResolvers();
+  const client = create({
+    chrome: { storage: { local: { get: async () => ({}), set: async () => {} } } },
+    endpoint: () => "https://example.invalid/controls",
+    fetchImpl: () => policy.promise
+  });
+  let lookedUpAtCreate;
+  const worker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: client,
+    tabGetImpl: id => id === source.id ? lookup.promise : undefined,
+    createTabImpl: tab => { lookedUpAtCreate = worker.operations.gotten.includes(source.id); return tab; } });
+  try {
     const pending = worker.request({ type: "PREPARE_DESTINATION", destination: "gemini", transferId: "picker-cold", pickerClick: true },
       { id: "cap-context-test", frameId: 0, tab: source, url: source.url });
     await new Promise(setImmediate);
-    assert.equal(worker.operations.created.length, 0);
-    if (!pause) {
-      worker.changeTabUrl(source.id, "https://chatgpt.com/c/other");
-      worker.changeTabUrl(source.id, source.url);
-    }
-    policy.resolve(Response.json(pause ? { version: 1, disabled: { transfers: ["gemini"] } } : defaults()));
-    assert.equal((await pending).code, pause ? "feature_disabled" : "user_cancelled");
-    assert.equal(worker.operations.created.length, 0);
+    assert.equal(worker.operations.created.length, 1);
+    assert.equal(worker.operations.created[0].options.active, false);
+    assert.equal(lookedUpAtCreate, false, "no native placement lookup before creating the tab");
+    assert.equal((await pending).ok, true);
+    assert.deepEqual(worker.operations.updated, []);
     assert.equal(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 0);
+  } finally {
+    policy.resolve(Response.json({ version: 1, disabled: { transfers: ["gemini"] } }));
+    lookup.resolve(source);
   }
 });
 

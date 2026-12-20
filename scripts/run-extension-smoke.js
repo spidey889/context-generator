@@ -4164,7 +4164,7 @@ async function run() {
       destinationTile.dispatchEvent(new Event("mouseleave"));
       // ChatGPT may have moved into a project since the fixture opened.
       const sourceUrlAtSelection = location.href;
-      // Admission is asynchronous. Keep the palette override until the first
+      // Admission can finish in the same click. Keep the palette override until the first
       // visible capture card, even if a fast carry advances before the next CDP call.
       const handoffObserver = new MutationObserver(() => {
         const card = document.getElementById("context-generator-overlay");
@@ -4190,7 +4190,9 @@ async function run() {
         openingShown: destinationTile.textContent.includes("Opening…"),
         handoffVisible: document.getElementById("context-generator-overlay")?.getAttribute("aria-hidden") === "false",
         selectedName: destinationTile.querySelector(".context-generator-destination-tile-name")?.textContent,
-        handoffTitle: document.getElementById("context-generator-text-label")?.textContent
+        handoffTitle: document.getElementById("context-generator-text-label")?.textContent,
+        captureState: document.querySelector("[data-context-generator-stage='capture']")?.dataset.state,
+        summaryState: document.querySelector("[data-context-generator-stage='summary']")?.dataset.state
       };
       return result;
     })()`);
@@ -4201,8 +4203,10 @@ async function run() {
     assert.equal(clickResult.openingShown, false, "The picker no longer shows an Opening state.");
     assert.equal(clickResult.handoffVisible, true, "Show the actual handoff before the destination click yields.");
     assert.ok(clickResult.selectedName, "The tile names the user's chosen destination.");
-    assert.equal(clickResult.handoffTitle, "Transfer to " + clickResult.selectedName,
-      "Acknowledge only the selected destination; do not claim that capture or summarizing has started.");
+    assert.equal(clickResult.summaryState, "upcoming", "Do not claim summarization on selection.");
+    assert.equal(clickResult.handoffTitle, clickResult.captureState === "active"
+      ? "Capturing chat" : "Transfer to " + clickResult.selectedName,
+      "Acknowledge the selected destination or its real capture stage, not a separate waiting screen.");
     const palette = await waitFor(() => sourceSession.evaluate("window.__capSmokeFirstHandoffPalette"), "the first admitted handoff palette");
     assert.deepEqual(palette, { visible: true, palettePreserved: true }, "The visible handoff must keep its existing colors.");
     assert.equal(clickResult.pickerStyleIgnored, true, "Dark Reader must leave the picker stylesheet alone.");

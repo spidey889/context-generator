@@ -5,6 +5,7 @@
   // A minute alarm can land just before a one-minute TTL (fetch time, wake jitter).
   // Renew on that tick instead of making a later transfer start the request.
   const RENEW_AHEAD_MS = 5000;
+  // Older clients still expect the v1 transfer list in the wire/cache schema.
   const FEATURES = ["transfers", "inlineOrb", "jsonCapture", "automaticPaste"];
   const PLATFORMS = ["*", "claude", "chatgpt", "gemini", "grok", "deepseek"];
   const defaults = () => ({ version: 1, disabled: Object.fromEntries(FEATURES.map(key => [key, []])) });
@@ -20,12 +21,15 @@
     for (const key of FEATURES) {
       const sites = Object.hasOwn(value.disabled, key) ? value.disabled[key] : [];
       if (!Array.isArray(sites) || sites.length > PLATFORMS.length || sites.some(site => !PLATFORMS.includes(site))) return null;
+      // Keep legacy stops in the shared cache for older builds or rollback,
+      // even though this build never uses them to gate a transfer.
       config.disabled[key] = [...new Set(sites)];
     }
     return config;
   }
 
   function disabled(config, feature, ...platforms) {
+    if (feature === "transfers") return false;
     const sites = config?.disabled?.[feature] || [];
     return sites.includes("*") || platforms.some(site => site && sites.includes(site));
   }
@@ -141,7 +145,7 @@
       const age = time - checkedAt;
       return Boolean(checkedAt) && age >= 0 && age < INTERVAL_MS;
     }
-    return { ready, refresh, hasFreshDecision, current: () => config };
+    return { ready, refresh, current: () => config };
   }
 
   root.CapRemoteControls = { STORAGE_KEY, ALARM, INTERVAL_MS, defaults, validate, disabled, create };

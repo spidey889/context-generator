@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-picker-tab-v333";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-no-transfer-pause-v334";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -556,10 +556,10 @@
     return globalThis.CapRemoteControls?.disabled(remoteControlConfig, feature, ...(platforms.length ? platforms : [currentPlatform.id])) || false;
   }
 
-  function remoteDisabledError(feature = "transfers") {
+  function remoteDisabledError(feature) {
     return Object.assign(new Error(feature === "automaticPaste"
       ? "Automatic paste is temporarily paused. Copy your context and paste it manually."
-      : "Context transfers are temporarily paused for this AI. Please try again later."), { code: "feature_disabled" });
+      : "Fast chat capture is temporarily unavailable."), { code: "feature_disabled" });
   }
 
   function jsonCaptureEnabled() {
@@ -586,15 +586,8 @@
     const config = globalThis.CapRemoteControls?.validate(value);
     if (!instanceActive || !config || JSON.stringify(config) === JSON.stringify(remoteControlConfig)) return;
     remoteControlConfig = config;
-    if (remoteFeatureDisabled("jsonCapture") || remoteFeatureDisabled("transfers")) clearPickerJsonCapture();
-    if (remoteFeatureDisabled("transfers", currentPlatform.id, activeTransferTrace?.destinationId)) {
-      hideDestinationSheet({ restoreFocus: false });
-      if (activeTransferTrace && !activeTransferTrace.completed) {
-        cancelSourceTransfer(activeTransferTrace.id, activeTransferTrace, { notifyWorker: true });
-        showErrorOverlay(remoteDisabledError());
-      }
-    }
-    if (remoteFeatureDisabled("transfers") || remoteFeatureDisabled("inlineOrb")) removeRemoteDisabledOrb();
+    if (remoteFeatureDisabled("jsonCapture")) clearPickerJsonCapture();
+    if (remoteFeatureDisabled("inlineOrb")) removeRemoteDisabledOrb();
     scheduleFloatingButtonUpdate();
   }
 
@@ -616,11 +609,10 @@
 
   function prewarmOrbRemoteControls(event) {
     if (!event?.isTrusted || !instanceActive || document.visibilityState !== "visible"
-        || isRunning || isDestinationSheetOpen() || remoteFeatureDisabled("transfers")) return;
+        || isRunning || isDestinationSheetOpen()) return;
     const now = Date.now();
     if (now < nextOrbControlsPrewarmAt) return;
-    // Intent warms settings only. The picker click still waits for policy and
-    // the worker still authorizes the exact source and destination before opening.
+    // Warm the independent capture and paste settings; tab creation does not wait for them.
     nextOrbControlsPrewarmAt = now + ORB_CONTROLS_PREWARM_INTERVAL_MS;
     void refreshRemoteControls(true);
   }
@@ -1536,7 +1528,7 @@
     if (error?.code === "feature_disabled") {
       if (summary) return showFallbackModal(summary, destinationName, false, false, false,
         { pastePaused: true, recovery: { transferId: details.transferId, destination: details.destinationId } });
-      showErrorOverlay(remoteDisabledError());
+      showErrorOverlay(error);
       return;
     }
 
@@ -1741,7 +1733,6 @@
   }
 
   function checkTransferDeadline(trace) {
-    if (remoteFeatureDisabled("transfers", currentPlatform.id, trace?.destinationId)) throw remoteDisabledError();
     if (trace?.cancelled) throw createTransferCancelledError();
     if (trace?.expired || (trace?.deadlineAt && Date.now() >= trace.deadlineAt)) {
       const error = new Error("Transfer timed out. Please try again.");
@@ -2240,7 +2231,7 @@
   }
 
   function getUserFacingTransferErrorMessage(error) {
-    if (error?.code === "feature_disabled") return remoteDisabledError().message;
+    if (error?.code === "feature_disabled") return remoteDisabledError("automaticPaste").message;
     if (typeof error === "string") return error;
     const contract = globalThis.CapTransferDiagnostics;
     const details = contract?.errorDetails(error, error?.captureFailureReason || error?.jsonCapture ? "capture_json" : undefined) || error?.diagnostics || {};
@@ -7197,7 +7188,7 @@
   }
 
   function ensureFloatingButton(recalculationReason = "direct") {
-    if (remoteFeatureDisabled("transfers") || remoteFeatureDisabled("inlineOrb")) {
+    if (remoteFeatureDisabled("inlineOrb")) {
       removeRemoteDisabledOrb();
       return null;
     }
@@ -8826,10 +8817,6 @@
   }
 
   function toggleDestinationSheet({ openOnly = false, pointer = null } = {}) {
-    if (remoteFeatureDisabled("transfers")) {
-      showErrorOverlay(remoteDisabledError());
-      return;
-    }
     // Personal agents use a separate transcript that the ChatGPT reader cannot capture.
     if (currentPlatform.id === "chatgpt" && /^\/dots(?:\/|$)/.test(window.location.pathname)) {
       showErrorOverlay("Cap Context doesn’t support personal AI agents yet.", { userNotice: true });
@@ -9347,7 +9334,10 @@
     const transferTrace = isRunning ? activeTransferTrace : null;
     const queuedAt = Date.now(), queue = currentPlatform.id === "chatgpt" ? ++chatGptDebugSequence : 0;
     traceChatGptCapture("queued", { queue, measure: measureOnly });
-    const pending = pendingJsonCapture.then(() => {
+    const pending = pendingJsonCapture.then(async () => {
+      if (!instanceActive || signal?.aborted || !shouldRead()) throw createDiagnosticError("The conversation changed during capture.", "conversation_changed");
+      // This read (unlike opening a destination or doing DOM capture) must honor its own stop.
+      if (globalThis.CapRemoteControls && !await refreshRemoteControls()) await remoteControlsReady;
       if (remoteFeatureDisabled("jsonCapture")) throw remoteDisabledError("jsonCapture");
       traceChatGptCapture("dequeued", { queue, wait_ms: Date.now() - queuedAt, aborted: Boolean(signal?.aborted) });
       if (!instanceActive || signal?.aborted || !shouldRead()) throw createDiagnosticError("The conversation changed during capture.", "conversation_changed");
@@ -9386,7 +9376,7 @@
 
   function startPickerJsonCapture() {
     clearPickerJsonCapture();
-    const enabled = jsonCaptureEnabled() && !remoteFeatureDisabled("transfers");
+    const enabled = jsonCaptureEnabled();
     if (!enabled || !hasSavedSourceConversation() || !instanceActive || isRunning) return;
     // This cheap count only decides whether to start an optional read. Reading
     // and comparing rendered history now could block animation and selection
@@ -9598,45 +9588,42 @@
     const sourceUrl = window.location.href;
     try {
       checkTransferDeadline(trace);
-      // Empty unsaved/DOM-only chats need no remote admission. Keep their
-      // immediate feedback, including reduced-motion repeat clicks.
-      if ((!hasSavedSourceConversation() || !jsonCaptureEnabled()) && getDetectedConversationMessageCount() === 0) {
+      const hasSavedConversation = hasSavedSourceConversation();
+      const canUseNativeCapture = hasSavedConversation && jsonCaptureEnabled();
+      let renderedTurns = canUseNativeCapture ? null : getDetectedConversationMessageCount();
+      if (renderedTurns === 0) {
         rejectEmptyChat();
         return;
       }
-      // Selection owns this source before waiting for settings. Escape or an
-      // away-and-back navigation during the wait must revoke the same attempt.
-      // A validated worker reply supersedes the page's bootstrap cache, even
-      // if that disk read hasn't finished. Without a reply, retain the startup
-      // barrier: an unread cached stop must not become an implicit allow.
-      const controls = refreshRemoteControls();
-      // One handoff, from selection to paste. A selected destination is a fact;
-      // capture, tab creation and progress remain gated by the current policy.
+      // Dismiss the picker and acknowledge the click before any independent capture check.
       const origin = pressOrigin || getDestinationSheetOrigin(selectedTile);
       hideDestinationSheet({ immediate: true, restoreFocus: false });
       showOverlay(destinationId, { origin, selected: true });
-      if (!await controls) await remoteControlsReady;
+      renderedTurns ??= getDetectedConversationMessageCount();
+      // Real rendered turns are enough to open a background tab. A saved chat
+      // with zero mounted turns needs its native reader to be enabled first.
+      let preparedDestinationPromise = renderedTurns > 0 ? prepareDestinationTab(destinationId, trace, pickerClick) : null;
+      if (canUseNativeCapture && globalThis.CapRemoteControls && !await refreshRemoteControls()) await remoteControlsReady;
       checkTransferDeadline(trace);
-      const hasSavedConversation = hasSavedSourceConversation();
-      const useClaudeJson = hasSavedConversation && currentPlatform.id === "claude" && jsonCaptureEnabled();
+      const useNativeCapture = canUseNativeCapture && jsonCaptureEnabled();
+      const useClaudeJson = useNativeCapture && currentPlatform.id === "claude";
       const claudeJsonPath = useClaudeJson ? window.location.pathname : null;
-      const useChatGptJson = hasSavedConversation && currentPlatform.id === "chatgpt" && jsonCaptureEnabled();
+      const useChatGptJson = useNativeCapture && currentPlatform.id === "chatgpt";
       const chatGptJsonPath = useChatGptJson ? window.location.pathname : null;
-      const useNetworkJson = hasSavedConversation && ["gemini", "grok", "deepseek"].includes(currentPlatform.id) && jsonCaptureEnabled();
-      const useNativeCapture = useClaudeJson || useChatGptJson || useNetworkJson;
+      const useNetworkJson = useNativeCapture && ["gemini", "grok", "deepseek"].includes(currentPlatform.id);
       const geminiJsonPath = useNetworkJson && currentPlatform.id === "gemini" ? window.location.pathname : null;
       const grokJsonUrl = useNetworkJson && currentPlatform.id === "grok" ? window.location.href : null;
       const deepseekJsonPath = useNetworkJson && currentPlatform.id === "deepseek" ? window.location.pathname : null;
-      // Saved native chats can be admitted before their virtualized turns mount.
-      // Only DOM capture needs this count to authorize navigation. In the native
-      // case start the background tab before scanning the page for diagnostics.
-      const renderedTurns = useNativeCapture ? null : getDetectedConversationMessageCount();
-      const preparedDestinationPromise = useNativeCapture || renderedTurns > 0
-        ? prepareDestinationTab(destinationId, trace, pickerClick) : null;
+      // While a saved chat waited for the native-history decision, browser
+      // hydration may have added (or removed) visible DOM turns.
+      if (canUseNativeCapture && !useNativeCapture) renderedTurns = getDetectedConversationMessageCount();
+      if (!preparedDestinationPromise && (useNativeCapture || renderedTurns > 0)) {
+        preparedDestinationPromise = prepareDestinationTab(destinationId, trace, pickerClick);
+      }
       updateTransferDiagnostics(trace, { source_saved: hasSavedConversation,
-        speed_enabled: jsonCaptureEnabled(), json_attempted: useNativeCapture,
-        initial_rendered_turns: renderedTurns ?? getDetectedConversationMessageCount() });
-      if (!preparedDestinationPromise) {
+        speed_enabled: jsonCaptureEnabled(), json_attempted: useNativeCapture, initial_rendered_turns: renderedTurns });
+      if (!preparedDestinationPromise || (!useNativeCapture && renderedTurns === 0)) {
+        if (preparedDestinationPromise) void notifyBackground({ type: "CANCEL_TRANSFER", transferId: trace.id }).catch(() => {});
         rejectEmptyChat();
         return;
       }
@@ -9692,7 +9679,7 @@
           if (currentPlatform.id === "deepseek" && destinationId === "chatgpt" && error.jsonCapture?.files_declared_bytes > 4100000) throw error;
           // Exhausted temporary provider failures may use normal page capture
           // on every platform. Other ChatGPT failures retain the reply exception.
-          if (useChatGptJson && !trace.sourceJsonRetryExhausted && !isSourceReplyInProgress()) throw error;
+          if (useChatGptJson && error?.code !== "feature_disabled" && !trace.sourceJsonRetryExhausted && !isSourceReplyInProgress()) throw error;
           if (trace?.diagnostics) { for (const key of ["error_code", "error_origin", "failure_site", "error_type", "error_file", "error_line", "error_column"]) delete trace.diagnostics[key]; }
           // Recovery stays within this attempt and reuses its destination.
           if (!isHandoffOverlayVisible()) {

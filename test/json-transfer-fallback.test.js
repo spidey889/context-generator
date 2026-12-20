@@ -76,6 +76,7 @@ test("selection pins its source before waiting for remote controls and cannot ca
   const { context, calls, navigate } = harness("chatgpt", { mode: "success" });
   const settings = deferred();
   context.refreshRemoteControls = () => settings.promise;
+  context.getDetectedConversationMessageCount = () => 0; // Saved chat is not mounted yet.
   const transfer = context.start("claude");
   assert.ok(context.activeTransferTrace, "Selection must own its cancellation/navigation guard immediately.");
   navigate("/c/other"); navigate("/c/source");
@@ -85,21 +86,42 @@ test("selection pins its source before waiting for remote controls and cannot ca
   assert.match(calls.errors[0], /conversation changed during capture/);
 });
 
-test("tile selection prepares before a diagnostics-only DOM scan, but never before DOM admission", async () => {
-  for (const mode of ["saved JSON", "DOM", "DOM emptied during settings"]) {
+test("rendered chats prepare exactly once before native capture checks; empty chats do not", async () => {
+  for (const mode of ["saved JSON", "DOM", "empty DOM"]) {
     const { context, calls } = harness("chatgpt", { mode: "success", enabled: mode === "saved JSON" });
     const order = [];
     context.getDetectedConversationMessageCount = () => {
       order.push("count");
-      return mode === "DOM emptied during settings" && order.length > 1 ? 0 : 1;
+      return mode === "empty DOM" ? 0 : 1;
     };
     context.prepareDestinationTab = () => { order.push("prepare"); return Promise.resolve({ tabId: 42 }); };
+    context.refreshRemoteControls = async () => { order.push("settings"); return true; };
     await context.start("claude");
-    assert.deepEqual(order, mode === "saved JSON" ? ["prepare", "count"] :
-      mode === "DOM" ? ["count", "count", "prepare"] : ["count", "count"]);
-    const admitted = mode !== "DOM emptied during settings";
-    assert.equal(calls.handoff, 1, "the selection has one handoff, including when the chat becomes empty");
+    assert.deepEqual(order, mode === "saved JSON" ? ["count", "prepare", "settings", "settings"] :
+      mode === "DOM" ? ["count", "prepare"] : ["count"]);
+    const admitted = mode !== "empty DOM";
+    assert.equal(calls.handoff, admitted ? 1 : 0);
     assert.equal(calls.flows.length, admitted ? 1 : 0);
+  }
+});
+
+test("a saved chat that mounts during its native control check falls back to a real DOM transfer", async () => {
+  for (const mounted of [false, true]) {
+    const { context, calls } = harness("chatgpt", { mode: "success" });
+    const policy = deferred();
+    let rendered = 0;
+    context.getDetectedConversationMessageCount = () => rendered;
+    context.refreshRemoteControls = () => policy.promise;
+    const transfer = context.start("claude");
+    assert.equal(calls.destination, 0, "nothing should open while the chat shows no turns");
+    rendered = mounted ? 2 : 0;
+    context.remoteControlConfig = { version: 1, disabled: { jsonCapture: ["chatgpt"] } };
+    policy.resolve(true);
+    await transfer;
+    assert.equal(calls.destination, mounted ? 1 : 0);
+    assert.equal(calls.json, 0);
+    assert.equal(calls.flows[0]?.text, mounted ? "DOM transcript" : undefined);
+    assert.deepEqual(calls.errors, mounted ? [] : ["No conversation"]);
   }
 });
 
@@ -173,15 +195,19 @@ test("DOM count failures, exact-cap results and late replies never delay or repl
 test("finishing DOM capture aborts its background count and releases the shared JSON queue", async () => {
   for (const platform of ["claude", "chatgpt", "gemini", "grok", "deepseek"]) {
     const { context, calls } = harness(platform, { enabled: false, mode: "success" });
-    const probe = deferred();
+    const probe = deferred(), started = deferred();
     let probeSignal;
     const key = platform === "claude" ? "__capMeasureClaudeJson" : platform === "chatgpt" ? "__capMeasureChatGptJson" : "__capMeasureNetworkJson";
     context.window[key] = (_path, signal) => {
       probeSignal = signal;
+      started.resolve();
       signal?.addEventListener("abort", () => probe.resolve({ characterCount: 1 }), { once: true });
       return probe.promise;
     };
-    context.prepareSourceForCapture = async () => context.startDomCaptureSizeCheck(context.activeTransferTrace);
+    context.prepareSourceForCapture = async () => {
+      context.startDomCaptureSizeCheck(context.activeTransferTrace);
+      await started.promise;
+    };
     await context.start("claude");
     assert.equal(calls.flows.length, 1);
     assert.equal(probeSignal?.aborted, true, "Completing DOM capture must stop its outstanding size read.");
@@ -354,7 +380,6 @@ test("picker handoff preserves ready and pending JSON with either motion prefere
         const { context, calls } = harness(platform, { mode: "success" });
         const attributes = new Map([["aria-hidden", "false"]]);
         const sheet = { style: { display: "block" }, setAttribute: (key, value) => attributes.set(key, value) };
-        const controls = deferred();
         Object.assign(context, {
           document: { ...context.document, getElementById: id => id === "picker" ? sheet : null },
           DESTINATION_SHEET_ID: "picker", DESTINATION_SHEET_BACKDROP_ID: "backdrop", BUBBLE_ID: "orb",
@@ -363,7 +388,7 @@ test("picker handoff preserves ready and pending JSON with either motion prefere
           hideErrorOverlay() {}, ensureFloatingOverlay() {}, clearDomCaptureNotice() {},
           destinationSheetHideTimer: null, destinationSheetWarmupTimer: null, destinationSheetPathname: null,
           inlineBubble: null, claudeInlineMount: null, chatGptInlineMount: null, providerInlineMount: null,
-          refreshRemoteControls: () => controls.promise
+          refreshRemoteControls: async () => true
         });
         context.window.matchMedia = () => ({ matches: reducedMotion });
         pickerUi.runInContext(context);
@@ -380,7 +405,6 @@ test("picker handoff preserves ready and pending JSON with either motion prefere
         assert.equal(context.pickerJsonCapture, originalRead, "a dismissed picker must preserve the read selected by this attempt");
         assert.equal(originalRead.trace, context.activeTransferTrace);
         assert.equal(calls.handoff, 1, "selection is acknowledged on its own card before settings settle");
-        controls.resolve(true);
         response.resolve({ text: "Orb snapshot", messageTurnCount: 2 });
         await transfer;
         assert.equal(calls.json, 1, `${platform}, reduced motion ${reducedMotion}, ready ${ready}: handoff must reuse capture`);
@@ -532,8 +556,7 @@ test("picker dismissal aborts unselected work but keeps a destination click's pe
       releaseDestinationSheetBackdrop() {}
     });
     hide.runInContext(context);
-    const settings = deferred(), started = deferred(), response = deferred();
-    context.remoteControlsReady = settings.promise;
+    const started = deferred(), response = deferred();
     let signal;
     context.window.__capCaptureClaudeJson = (_path, currentSignal) => {
       calls.json++;
@@ -549,7 +572,6 @@ test("picker dismissal aborts unselected work but keeps a destination click's pe
     assert.equal(signal.aborted, !selected);
     assert.equal(context.pickerJsonCapture, selected ? entry : null);
     response.resolve({ text: "Original read", messageTurnCount: 2 });
-    settings.resolve();
     if (selected) {
       await transfer;
       assert.equal(calls.json, 1);
