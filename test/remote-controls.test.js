@@ -67,6 +67,41 @@ test("a minute alarm arriving just before expiry renews without stalling a still
   assert.equal(h.calls.length, 2, "no duplicate fetch or cold wait on the next click");
 });
 
+test("a failed early alarm cannot authorize a tab or paste after the original allow expires", async () => {
+  const { loadBackgroundForTransferTest } = require("./helpers/background-transfer");
+  const source = { id: 5, url: "https://chatgpt.com/c/source", index: 0, windowId: 1 };
+  const drain = () => new Promise(setImmediate);
+  const h = harness({ fetchImpl: () => {
+    if (h.calls.length === 1) return json(defaults());
+    throw new Error("offline during early renewal");
+  } });
+  await h.client.refresh();
+  h.advance(INTERVAL_MS - 1000);
+  const worker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: h.client });
+  worker.lifecycle.alarm({ name: controls.ALARM });
+  await drain();
+  assert.equal(h.calls.length, 2, "the alarm attempted to renew before expiry");
+  await Promise.all(Array.from({ length: 12 }, () => h.client.refresh({ proactive: true })));
+  assert.equal(h.calls.length, 2, "the outage cannot make picker intents restart the early request");
+  assert.deepEqual(await h.client.refresh(), defaults(), "the original allow is still valid before expiry");
+  await drain();
+
+  const recovered = Promise.withResolvers();
+  const restart = harness({ storage: h.storage, fetchImpl: () => recovered.promise });
+  restart.advance(INTERVAL_MS);
+  const restartedWorker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: restart.client });
+  const prepare = restartedWorker.prepare("gemini", source);
+  const transfer = restartedWorker.sendTransfer("gemini", null, false, null, source, "retry-test", true);
+  await drain();
+  assert.equal(restart.calls.length, 1, "after expiry both operations need the recovered policy");
+  assert.equal(restartedWorker.operations.created.length, 0, "do not open a tab while awaiting the policy");
+  recovered.resolve(json(stopped));
+  assert.equal((await prepare).code, "feature_disabled");
+  assert.equal((await transfer).code, "feature_disabled");
+  assert.equal(restartedWorker.operations.created.length, 0);
+  assert.equal(restartedWorker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 0);
+});
+
 test("stalled cache saves never block a newer pause and write only the latest waiting snapshot", async () => {
   const writes = [];
   let next = defaults();

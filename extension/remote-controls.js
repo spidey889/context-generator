@@ -32,7 +32,7 @@
 
   function create({ chrome, endpoint, headers = () => ({}), fetchImpl = (...args) => fetch(...args),
     now = Date.now, timeoutMs = 3000 } = {}) {
-    let config = defaults(), checkedAt = 0, inflight = null;
+    let config = defaults(), checkedAt = 0, failedAt = 0, inflight = null;
     let saving = false, queuedSave = null;
     // Storage is a restart cache and a notification channel, not a prerequisite
     // for using validated settings. One write at a time prevents late saves
@@ -56,16 +56,24 @@
       if (saved) {
         config = saved;
         checkedAt = Number.isFinite(state.checkedAt) ? state.checkedAt : 0;
+        failedAt = Number.isFinite(state.failedAt) ? state.failedAt : 0;
       }
     }).catch(() => {});
 
     async function refresh({ proactive = false } = {}) {
       await ready;
-      const age = now() - checkedAt;
-      // A renewal of a still-valid decision must not stall a click. Once the
-      // original minute expires, callers must join it, including paused sites.
-      if (checkedAt && age >= 0 && age < INTERVAL_MS - (proactive ? RENEW_AHEAD_MS : 0)) return config;
+      const time = now();
+      const age = time - checkedAt;
+      const fresh = checkedAt && age >= 0 && age < INTERVAL_MS;
+      // A renewal of a still-valid decision must not stall a click.
+      if (fresh && (!proactive || age < INTERVAL_MS - RENEW_AHEAD_MS)) return config;
       if (inflight) return inflight;
+      // Keep the offline retry throttle separate from successful freshness.
+      // A failed early renewal suppresses more warmups, but never spends the
+      // next real check once that decision expires.
+      const failureAge = time - failedAt;
+      const earlyFailure = checkedAt && failedAt >= checkedAt && failedAt - checkedAt < INTERVAL_MS;
+      if (failedAt && failureAge >= 0 && failureAge < INTERVAL_MS && (fresh || !earlyFailure)) return config;
       inflight = (async () => {
         const controller = new AbortController();
         let timer, reader;
@@ -100,15 +108,17 @@
             timer = setTimeout(() => { controller.abort(); reject(new Error("controls_timeout")); }, timeoutMs);
           })]);
           config = next;
+          checkedAt = now();
+          failedAt = 0;
         } catch {
           // Offline, invalid and missing configurations retain the last good
           // stop indefinitely. A first install without a cached stop stays usable.
+          failedAt = now();
         } finally {
           clearTimeout(timer);
           controller.abort();
           if (reader) void reader.cancel().catch(() => {});
-          checkedAt = now();
-          saveInBackground({ config, checkedAt });
+          saveInBackground({ config, checkedAt, failedAt });
         }
         return config;
       })();

@@ -4702,12 +4702,17 @@ async function run() {
         // The browser is allowed to focus the destination before the source
         // gets another paint. Observe actual state, not a required animation frame.
         window.__capDirectReady = false;
+        window.__capDirectProgress = false;
         const readyObserver = new MutationObserver(() => {
           const card = document.getElementById('context-generator-overlay');
           const stages = card?.querySelectorAll('.context-generator-handoff-stage');
           if (card?.getAttribute('aria-hidden') === 'false' && stages?.length === 3 &&
               [...stages].slice(0, 2).every(stage => stage.dataset.state === 'complete')) {
-            window.__capDirectReady = true; readyObserver.disconnect();
+            window.__capDirectReady = true;
+            if (stages[2].dataset.contextGeneratorStage === 'paste' && stages[2].dataset.state === 'active' &&
+                document.getElementById('context-generator-text-label')?.textContent === 'Pasting into Claude') {
+              window.__capDirectProgress = true; readyObserver.disconnect();
+            }
           }
         });
         readyObserver.observe(document.documentElement, {subtree:true, attributes:true, attributeFilter:['data-state']});
@@ -4723,6 +4728,10 @@ async function run() {
       assert.equal(stats.status, "completed");
       assert.equal(await sourceSession.evaluate("window.__capDirectReady"), true,
         "The local carry is ready before delivery, without waiting for a painted source frame.");
+      assert.equal(await sourceSession.evaluate("window.__capDirectProgress"), true,
+        "Keep the progress bar: capture and local preparation complete, then Paste is active in the visible card.");
+      await waitFor(() => sourceSession.evaluate("document.getElementById('context-generator-overlay')?.getAttribute('aria-hidden') === 'true'"),
+        "the local handoff closes after the completed receipt");
       assert.equal(stats.summary.source, "local");
       assert.equal(stats.summary.model, "local-direct");
       assert.equal(stats.summary.profile, "direct");
