@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { EventEmitter } = require("node:events");
 const vm = require("node:vm");
+const { clockTest } = require("./helpers/clock");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -115,7 +116,7 @@ function nativeInputPage(deliveries, { obscured = false, closeOnInput = false } 
   };
 }
 
-test("native smoke input retries a missing click, but never repeats a delivered product action", async () => {
+clockTest("native smoke input retries a missing click, but never repeats a delivered product action", async () => {
   const page = nativeInputPage([false, true]);
   const previous = nativeInputPage([]);
   await dispatchTrustedFixtureInput(page, { selector: "button", previousSession: previous });
@@ -134,7 +135,7 @@ test("native smoke input fails on an obscured or wrong target instead of retryin
   }
 });
 
-test("native smoke Escape retries only missing key delivery and accepts destination closure before acknowledgement", async () => {
+clockTest("native smoke Escape retries only missing key delivery and accepts destination closure before acknowledgement", async () => {
   for (const closeOnInput of [false, true]) {
     const page = nativeInputPage([false, true], { closeOnInput });
     await dispatchTrustedFixtureInput(page, { selector: "textarea", key: "Escape", isClosed: async () => page.closed });
@@ -142,7 +143,7 @@ test("native smoke Escape retries only missing key delivery and accepts destinat
   }
 });
 
-test("native smoke input stays red when Brave never delivers input", async () => {
+clockTest("native smoke input stays red when Brave never delivers input", async () => {
   const page = nativeInputPage([]);
   await assert.rejects(dispatchTrustedFixtureInput(page, { selector: "textarea", key: "Escape" }), /after three attempts/);
   assert.equal(page.calls.filter(call => call.method === "Input.dispatchKeyEvent").length, 3);
