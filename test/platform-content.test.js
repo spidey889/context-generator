@@ -171,13 +171,13 @@ test("destination picker opens one authorized background tab without waiting on 
   const controls = require("../extension/remote-controls");
   const drain = () => new Promise(setImmediate);
   const gate = () => Promise.withResolvers();
-  for (const mode of ["warm allow", "warm reduced motion", "cold allow", "cold pause"]) {
+  for (const mode of ["warm allow", "warm reduced motion", "cold allow", "cold pause", "cold Escape"]) {
     const pageCache = gate(), workerCache = gate(), policy = gate(), placement = gate(), capture = gate();
     const source = { id: 8, url: "https://chatgpt.com/c/source", index: 1, windowId: 4 };
     const sender = { id: "cap-context-test", frameId: 0, tab: source, url: source.url };
     const allow = controls.defaults();
     const cached = { [controls.STORAGE_KEY]: { config: allow, checkedAt: Date.now() } };
-    const warm = mode.startsWith("warm"), paused = mode === "cold pause";
+    const warm = mode.startsWith("warm"), paused = mode === "cold pause", cancelled = mode === "cold Escape";
     let fetches = 0, checks = 0;
     const client = controls.create({
       chrome: { storage: { local: { get: () => workerCache.promise, set: async () => {} } } },
@@ -190,7 +190,7 @@ test("destination picker opens one authorized background tab without waiting on 
       storageGet: () => pageCache.promise,
       runtimeSendMessage: async message => {
         if (message.type === "GET_REMOTE_CONTROLS") checks++;
-        if (["GET_REMOTE_CONTROLS", "PREPARE_DESTINATION"].includes(message.type)) return worker.request(message, sender);
+        if (["GET_REMOTE_CONTROLS", "PREPARE_DESTINATION", "CANCEL_TRANSFER"].includes(message.type)) return worker.request(message, sender);
         return { ok: true };
       }
     });
@@ -209,14 +209,11 @@ test("destination picker opens one authorized background tab without waiting on 
       assert.equal(picker.getAttribute("aria-hidden"), "true", "selection dismisses the picker before any async work completes");
       assert.equal(picker.style.display, "none");
       assert.notEqual(tile.querySelector(".context-generator-tile-detail").textContent, "Opening…");
-      const handoff = hooks.document.getElementById("context-generator-overlay");
-      assert.equal(handoff.style.display, "flex", "the card replaces the picker on the same click, even when settings are cold");
-      assert.equal(handoff.style.opacity, "1");
-      assert.equal(handoff.inert, false);
-      assert.equal(handoff.style.pointerEvents, "auto");
-      assert.equal(handoff.style.transformOrigin, "clamp(0%, calc(50% + 140px), 100%) clamp(0%, calc(50% + 66px), 100%)",
-        "the selected tile supplies the origin even when Enter has no pointer coordinates");
-      assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Checking chat");
+      const handoff = () => hooks.document.getElementById("context-generator-overlay");
+      const cardVisible = () => handoff()?.getAttribute("aria-hidden") === "false";
+      assert.equal(cardVisible(), false, "selection must not show the handoff before admission");
+      assert.notEqual(hooks.document.getElementById("context-generator-destination-backdrop")?.style.display, "block");
+      assert.notEqual(hooks.document.getElementById("context-generator-handoff-scrim")?.style.display, "block");
       await drain();
       if (!warm) {
         assert.equal(worker.operations.gotten.includes(source.id), false, "pending worker policy is not permission");
@@ -224,26 +221,36 @@ test("destination picker opens one authorized background tab without waiting on 
         await drain();
         assert.equal(fetches, 1, "both clicks and warmup share the worker check");
         assert.deepEqual(worker.operations.created, []);
+        assert.equal(cardVisible(), false, "cold settings must not display progress");
+        if (cancelled) {
+          hooks.dispatchDocumentEvent("keydown", { key: "Escape", isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });
+          await drain();
+        }
         policy.resolve(Response.json(paused ? { version: 1, disabled: { transfers: ["*"] } } : allow));
         await drain();
       }
       assert.equal(fetches, warm ? 0 : 1);
-      assert.equal(handoff.getAttribute("aria-hidden") === "false", !paused,
+      const admitted = !paused && !cancelled;
+      assert.equal(cardVisible(), admitted,
         `${mode}: ${hooks.document.getElementById("context-generator-error-text")?.textContent ?? "no visible error"}`);
-      if (paused) {
-        assert.equal(handoff.inert, true, "a dismissed handoff cannot hold keyboard input during its fade");
-        assert.equal(handoff.style.pointerEvents, "none");
-      } else {
+      if (admitted) {
+        const card = handoff();
+        assert.equal(card.style.display, "flex");
+        assert.equal(card.inert, false);
+        assert.equal(card.style.pointerEvents, "auto");
+        assert.equal(card.style.transformOrigin, "clamp(0%, calc(50% + 140px), 100%) clamp(0%, calc(50% + 66px), 100%)",
+          "the origin from before picker dismissal survives admission and keyboard activation");
         assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Capturing chat");
-        assert.equal(handoff.style.opacity, "1", "admission advances immediately, without an animation frame");
-        assert.equal(handoff.className.includes("context-generator-handoff-entering"), mode !== "warm reduced motion");
+        assert.equal(hooks.document.getElementById("context-generator-handoff-announcer")?.textContent, "Starting transfer to Claude.");
+        assert.equal(card.style.opacity, "1", "admission advances immediately, without an animation frame");
+        assert.equal(card.className.includes("context-generator-handoff-entering"), mode !== "warm reduced motion");
       }
-      assert.equal(worker.operations.gotten.includes(source.id), !paused, mode);
+      assert.equal(worker.operations.gotten.includes(source.id), admitted, mode);
       assert.deepEqual(worker.operations.created, [], "an unresolved placement lookup cannot open the tab");
       placement.resolve(source);
       await drain(); // No timer tick, page cache read, capture, summary or handoff completion.
-      assert.equal(worker.operations.created.length, paused ? 0 : 1, mode);
-      if (!paused) {
+      assert.equal(worker.operations.created.length, admitted ? 1 : 0, mode);
+      if (admitted) {
         const { options } = worker.operations.created[0];
         assert.equal(options.active, false);
         assert.equal(options.openerTabId, source.id);
@@ -278,22 +285,15 @@ clockTest("a source that becomes empty after selection never claims or announces
     assert.ok(hooks.getDetectedConversationMessageCount() > 0);
     picker.querySelector(".context-generator-destination-tile").click();
     assert.equal(picker.style.display, "none", "the picker closes on selection, not on the settings reply");
-    const handoff = hooks.document.getElementById("context-generator-overlay");
-    const label = hooks.document.getElementById("context-generator-text-label");
-    const announcer = hooks.document.getElementById("context-generator-handoff-announcer");
-    assert.equal(handoff.style.display, "flex", "immediate UI stays in place while settings are cold");
-    assert.equal(label.textContent, "Checking chat");
-    assert.equal(announcer?.textContent, "Checking chat.");
-    const stages = hooks.document.getElementById("context-generator-handoff-progress").querySelectorAll(".context-generator-handoff-stage");
-    assert.equal(stages.length, 3);
-    assert.ok(stages.every(stage => stage.dataset.state === "upcoming"));
+    const cardVisible = () => hooks.document.getElementById("context-generator-overlay")?.getAttribute("aria-hidden") === "false";
+    assert.equal(cardVisible(), false, "the silent wait cannot claim capture");
+    assert.equal(hooks.document.getElementById("context-generator-handoff-announcer")?.textContent || "", "");
     turns.length = 0;
     const config = pathname === "/" ? defaults() : { version: 1, disabled: { jsonCapture: ["chatgpt"] } };
     settings.resolve({ ok: true, config });
     await new Promise(setImmediate);
-    assert.equal(handoff.style.display, "none", "rejected checking state must disappear without fading");
-    assert.equal(label.textContent, "Checking chat", "this rejected transfer never enters capture");
-    assert.equal(announcer.textContent, "");
+    assert.equal(cardVisible(), false, "a rejected transfer never shows capture");
+    assert.equal(hooks.document.getElementById("context-generator-handoff-announcer")?.textContent || "", "");
     assert.equal(hooks.document.getElementById("context-generator-error-overlay")?.getAttribute("aria-hidden"), "false");
     assert.equal(sent.filter(message => message.type === "PREPARE_DESTINATION").length, 0);
     assert.equal(sent.filter(message => message.type === "PASTE_CONTEXT").length, 0);

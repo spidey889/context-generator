@@ -9,6 +9,7 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - **Start short local transfers sooner.** A stale settings check could keep “Checking chat” visible before any destination tab opened; the carry itself had not reached a model.
   A trusted approach to the orb starts the existing worker refresh early, with one prewarm per source page per 10 seconds and no background polling.
   It does not start capture or create a tab. Selection and the worker still verify settings, source ownership, and the existing empty-chat rules.
+  The picker closes immediately without a “Checking chat” screen. The first handoff stage is “Capturing chat” after admission. Escape still cancels before a tab can open.
   The confirmed short local carry keeps its existing steps but spends 75 ms instead of 260 ms in the final visual sweeps. Longer summaries and focus at paste are unchanged.
   In the offline Claude-to-Gemini fixture with a stalled settings endpoint, an approximately 0.8-second earlier approach reduced click-to-background-tab from 2.8 s to 1.9 s.
   An immediate cold click may still wait for settings. This does not establish the cause of the longer cancelled live transfer.
