@@ -42,13 +42,13 @@ test("destination picker opens one authorized background tab without waiting on 
   const controls = require("../extension/remote-controls");
   const drain = () => new Promise(setImmediate);
   const gate = () => Promise.withResolvers();
-  for (const mode of ["warm allow", "cold allow", "cold pause"]) {
+  for (const mode of ["warm allow", "warm reduced motion", "cold allow", "cold pause"]) {
     const pageCache = gate(), workerCache = gate(), policy = gate(), placement = gate(), capture = gate();
     const source = { id: 8, url: "https://chatgpt.com/c/source", index: 1, windowId: 4 };
     const sender = { id: "cap-context-test", frameId: 0, tab: source, url: source.url };
     const allow = controls.defaults();
     const cached = { [controls.STORAGE_KEY]: { config: allow, checkedAt: Date.now() } };
-    const warm = mode === "warm allow", paused = mode === "cold pause";
+    const warm = mode.startsWith("warm"), paused = mode === "cold pause";
     let fetches = 0, checks = 0;
     const client = controls.create({
       chrome: { storage: { local: { get: () => workerCache.promise, set: async () => {} } } },
@@ -67,6 +67,7 @@ test("destination picker opens one authorized background tab without waiting on 
     });
     try {
       installRecoveryDialogDom(hooks);
+      hooks.window.matchMedia = () => ({ matches: mode === "warm reduced motion" });
       hooks.window.__capCaptureChatGptJson = () => capture.promise;
       hooks.toggleDestinationSheet();
       await drain();
@@ -75,12 +76,13 @@ test("destination picker opens one authorized background tab without waiting on 
       const picker = hooks.document.getElementById("context-generator-destination-sheet");
       const tile = picker.querySelectorAll(".context-generator-destination-tile")[1];
       tile.click(); tile.click();
-      const handoff = hooks.document.getElementById("context-generator-overlay");
       assert.equal(picker.getAttribute("aria-hidden"), "true", "selection dismisses the picker before any async work completes");
       assert.equal(picker.style.display, "none");
       assert.notEqual(tile.querySelector(".context-generator-tile-detail").textContent, "Opening…");
-      assert.equal(handoff?.style.display, "flex");
-      assert.equal(handoff?.style.opacity, "1", "readable without waiting for an animation frame");
+      const handoff = hooks.document.getElementById("context-generator-overlay");
+      assert.equal(handoff.style.display, "flex", "the card replaces the picker on the same click, even when settings are cold");
+      assert.equal(handoff.style.opacity, "1");
+      assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Checking chat");
       await drain();
       if (!warm) {
         assert.equal(worker.operations.gotten.includes(source.id), false, "pending worker policy is not permission");
@@ -92,6 +94,13 @@ test("destination picker opens one authorized background tab without waiting on 
         await drain();
       }
       assert.equal(fetches, warm ? 0 : 1);
+      assert.equal(handoff.getAttribute("aria-hidden") === "false", !paused,
+        `${mode}: ${hooks.document.getElementById("context-generator-error-text")?.textContent ?? "no visible error"}`);
+      if (!paused) {
+        assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Capturing chat");
+        assert.equal(handoff.style.opacity, "1", "admission advances immediately, without an animation frame");
+        assert.equal(handoff.className.includes("context-generator-handoff-entering"), mode !== "warm reduced motion");
+      }
       assert.equal(worker.operations.gotten.includes(source.id), !paused, mode);
       assert.deepEqual(worker.operations.created, [], "an unresolved placement lookup cannot open the tab");
       placement.resolve(source);
@@ -109,6 +118,75 @@ test("destination picker opens one authorized background tab without waiting on 
       loadedInstances.delete(hooks);
       pageCache.resolve(cached);
     }
+  }
+});
+
+clockTest("a source that becomes empty after selection never claims or announces capture", async () => {
+  const { defaults } = require("../extension/remote-controls");
+  for (const pathname of ["/", "/c/source"]) for (const reduceMotion of [false, true]) {
+    const turns = [new FakeElement({ text: "A real source message was visible on selection.", attrs: { "data-message-author-role": "user" } })];
+    const settings = Promise.withResolvers();
+    const sent = [];
+    const hooks = loadPlatformContent(turns, "chatgpt.com", { pathname, remoteControls: true,
+      runtimeSendMessage: async message => {
+        sent.push(message);
+        if (message.type === "GET_REMOTE_CONTROLS") return settings.promise;
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    hooks.window.matchMedia = () => ({ matches: reduceMotion });
+    hooks.toggleDestinationSheet();
+    const picker = hooks.document.getElementById("context-generator-destination-sheet");
+    assert.ok(hooks.getDetectedConversationMessageCount() > 0);
+    picker.querySelector(".context-generator-destination-tile").click();
+    assert.equal(picker.style.display, "none", "the picker closes on selection, not on the settings reply");
+    const handoff = hooks.document.getElementById("context-generator-overlay");
+    const label = hooks.document.getElementById("context-generator-text-label");
+    const announcer = hooks.document.getElementById("context-generator-handoff-announcer");
+    assert.equal(handoff.style.display, "flex", "immediate UI stays in place while settings are cold");
+    assert.equal(label.textContent, "Checking chat");
+    assert.equal(announcer?.textContent, "Checking chat.");
+    const stages = hooks.document.getElementById("context-generator-handoff-progress").querySelectorAll(".context-generator-handoff-stage");
+    assert.equal(stages.length, 3);
+    assert.ok(stages.every(stage => stage.dataset.state === "upcoming"));
+    turns.length = 0;
+    const config = pathname === "/" ? defaults() : { version: 1, disabled: { jsonCapture: ["chatgpt"] } };
+    settings.resolve({ ok: true, config });
+    await new Promise(setImmediate);
+    assert.equal(handoff.style.display, "none", "rejected checking state must disappear without fading");
+    assert.equal(label.textContent, "Checking chat", "this rejected transfer never enters capture");
+    assert.equal(announcer.textContent, "");
+    assert.equal(hooks.document.getElementById("context-generator-error-overlay")?.getAttribute("aria-hidden"), "false");
+    assert.equal(sent.filter(message => message.type === "PREPARE_DESTINATION").length, 0);
+    assert.equal(sent.filter(message => message.type === "PASTE_CONTEXT").length, 0);
+    assert.equal(sent.filter(message => message.event?.failureReason === "no_conversation").length, 1);
+  }
+});
+
+test("closing picker rejects queued second selection but a genuinely reopened picker remains actionable", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+  for (const reduceMotion of [false, true]) {
+    const sent = [];
+    const hooks = loadPlatformContent([], "chatgpt.com", {
+      runtimeSendMessage: async message => { sent.push(message); return { ok: true }; }
+    });
+    installRecoveryDialogDom(hooks);
+    hooks.window.matchMedia = () => ({ matches: reduceMotion });
+    hooks.toggleDestinationSheet();
+    const picker = hooks.document.getElementById("context-generator-destination-sheet");
+    const tiles = picker.querySelectorAll(".context-generator-destination-tile");
+    const fails = () => sent.filter(message => message.event?.failureReason === "no_conversation").length;
+    tiles[0].click();
+    assert.equal(picker.getAttribute("aria-hidden"), "true");
+    assert.equal(picker.style.display, reduceMotion ? "none" : "block", "animated rejection is still visible during its exit");
+    tiles[1].click();
+    assert.equal(fails(), 1, "a queued tile event during dismissal cannot create a second attempt");
+    hooks.toggleDestinationSheet();
+    assert.equal(picker.getAttribute("aria-hidden"), "false", "an explicit reopen works even while the old dismissal is fading");
+    tiles[1].click();
+    assert.equal(fails(), 2, "a new opening permits exactly one new selection");
+    assert.equal(sent.filter(message => message.type === "PREPARE_DESTINATION").length, 0);
   }
 });
 
@@ -902,20 +980,8 @@ test("conversation scraping rejects an empty chat", () => {
   );
 });
 
-test("empty chats are rejected before handoff UI or destination preparation", () => {
+test("direct transfer fallback rejects an empty chat before opening its handoff or preparing a tab", () => {
   const source = fs.readFileSync(SOURCE_PATH, "utf8");
-  const pickerStart = source.indexOf("async function startDestinationTransfer(destinationId)");
-  const pickerEnd = source.indexOf("function ensureFloatingOverlay()", pickerStart);
-  const pickerSource = source.slice(pickerStart, pickerEnd);
-  const pickerEmptyGuard = pickerSource.indexOf("getDetectedConversationMessageCount() === 0");
-
-  assert.ok(pickerStart >= 0 && pickerEnd > pickerStart);
-  assert.ok(pickerEmptyGuard >= 0, "picker transfer must check for zero real messages");
-  assert.ok(pickerSource.indexOf("beginTransferAttempt(destinationId") < pickerEmptyGuard);
-  assert.ok(pickerEmptyGuard < pickerSource.indexOf("showOverlay(destinationId)"));
-  assert.ok(pickerEmptyGuard < pickerSource.indexOf("prepareDestinationTab(destinationId, trace)"));
-  assert.match(pickerSource.slice(pickerEmptyGuard), /showErrorOverlay\(NO_CONVERSATION_ERROR_MESSAGE\)/);
-
   const flowStart = source.indexOf("async function runContextFlow(");
   const flowEnd = source.indexOf("function showContextTransferFailure(", flowStart);
   const flowSource = source.slice(flowStart, flowEnd);
@@ -6661,6 +6727,7 @@ function installRecoveryDialogDom(hooks) {
     return node;
   };
   hooks.document.head = create("head");
+  hooks.document.querySelector = selector => hooks.document.body.querySelector(selector);
   hooks.document.createElement = create;
   hooks.document.createElementNS = (_namespace, tag) => create(tag);
 }

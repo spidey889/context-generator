@@ -11,7 +11,7 @@ const source = fs.readFileSync(path.join(__dirname, "../extension/platform-conte
 // Exercise the actual picker orchestrator; substitute only its UI, capture and
 // transfer boundaries to count side effects without native timers or a browser.
 function harness(platform, { mode = "failure", enabled = true, domFails = false, prepareFails = false, failureReason } = {}) {
-  const calls = { json: 0, prepare: 0, dom: 0, notice: 0, handoff: 0, destination: 0, waits: [], flows: [], errors: [], traces: [], traceDetails: [], captureMetrics: [], finished: [] };
+  const calls = { json: 0, prepare: 0, dom: 0, notice: 0, handoff: 0, admitted: 0, destination: 0, waits: [], flows: [], errors: [], traces: [], traceDetails: [], captureMetrics: [], finished: [] };
   const prepared = Promise.resolve({ tabId: 42 });
   const pathname = { claude: "/chat/source", chatgpt: "/c/source", gemini: "/app/source", grok: "/c/source", deepseek: "/a/chat/s/source" }[platform];
   const location = { href: `https://example.test${pathname}`, pathname };
@@ -30,6 +30,7 @@ function harness(platform, { mode = "failure", enabled = true, domFails = false,
     getDetectedConversationMessageCount: () => 2,
     transitionDestinationSheetToHandoff: async () => {}, showOverlay: () => { calls.handoff++; }, releaseDestinationSheetBackdrop() {},
     isHandoffOverlayVisible: () => calls.handoff > 0,
+    startHandoffCapturePresentation: () => { calls.admitted++; },
     advanceTransferTelemetryStage() {}, setHandoffProgress() {}, markCaptureDone() {},
     prepareDestinationTab: () => { calls.destination++; return prepared; },
     prepareSourceForCapture: async () => {
@@ -97,7 +98,10 @@ test("tile selection prepares before a diagnostics-only DOM scan, but never befo
     await context.start("claude");
     assert.deepEqual(order, mode === "saved JSON" ? ["prepare", "count"] :
       mode === "DOM" ? ["count", "count", "prepare"] : ["count", "count"]);
-    assert.equal(calls.flows.length, mode === "DOM emptied during settings" ? 0 : 1);
+    const admitted = mode !== "DOM emptied during settings";
+    assert.equal(calls.handoff, 1, "the selection displays an immediate, neutral checking card");
+    assert.equal(calls.admitted, admitted ? 1 : 0);
+    assert.equal(calls.flows.length, admitted ? 1 : 0);
   }
 });
 
@@ -338,30 +342,48 @@ test("ChatGPT destination timing forwards fixed steps without trace details or p
 test("picker handoff preserves ready and pending JSON with either motion preference", async () => {
   const hideStart = source.indexOf("  function hideDestinationSheet(");
   const hideEnd = source.indexOf("  function trackDestinationBackdropCutout(", hideStart);
-  const transitionStart = source.indexOf("  async function transitionDestinationSheetToHandoff(");
-  const transitionEnd = source.indexOf("  function warmDestinationConnections(", transitionStart);
-  assert.ok(hideStart >= 0 && hideEnd > hideStart && transitionStart >= 0 && transitionEnd > transitionStart);
-  // Use the real dismissal and handoff functions; the normal harness replaces
-  // animation and would miss a transition accidentally discarding the capture.
-  const transition = new vm.Script(source.slice(hideStart, hideEnd) + source.slice(transitionStart, transitionEnd));
+  const originStart = source.indexOf("  function rememberDestinationSheetOrigin(");
+  const originEnd = source.indexOf("  function warmDestinationConnections(", originStart);
+  const showStart = source.indexOf("  function showOverlay(");
+  const showEnd = source.indexOf("  function hideOverlay(", showStart);
+  assert.ok(hideStart >= 0 && hideEnd > hideStart && originStart >= 0 && originEnd > originStart && showStart >= 0 && showEnd > showStart);
+  // Exercise actual replacement and dismissal. Use a minimal document with
+  // no mounted card; the full-page picker fixture asserts visible rendering.
+  const pickerUi = new vm.Script(source.slice(hideStart, hideEnd) + source.slice(originStart, originEnd) + source.slice(showStart, showEnd));
   for (const platform of ["claude", "chatgpt", "gemini", "grok", "deepseek"]) {
     for (const reducedMotion of [false, true]) {
       for (const ready of [false, true]) {
         const { context, calls } = harness(platform, { mode: "success" });
+        const attributes = new Map([["aria-hidden", "false"]]);
+        const sheet = { style: { display: "block" }, setAttribute: (key, value) => attributes.set(key, value) };
+        const controls = deferred();
         Object.assign(context, {
-          document: { getElementById: () => null }, clearTimeout() {}, delay: async () => {},
+          document: { getElementById: id => id === "picker" ? sheet : null },
           DESTINATION_SHEET_ID: "picker", DESTINATION_SHEET_BACKDROP_ID: "backdrop", BUBBLE_ID: "orb",
-          DESTINATION_TRANSFER_PRESS_MS: 0, DESTINATION_HANDOFF_OVERLAP_MS: 0,
-          destinationSheetHideTimer: null, destinationSheetWarmupTimer: null, destinationSheetPathname: null, pendingHandoffOrigin: null,
-          inlineBubble: null, claudeInlineMount: null, chatGptInlineMount: null, providerInlineMount: null
+          DESTINATION_SHEET_CLOSED_TRANSFORM: "", destinationSheetAnimationFrame: null, pendingHandoffOrigin: null,
+          OVERLAY_ID: "handoff", HANDOFF_SCRIM_ID: "scrim",
+          hideErrorOverlay() {}, ensureFloatingOverlay() {}, clearDomCaptureNotice() {},
+          destinationSheetHideTimer: null, destinationSheetWarmupTimer: null, destinationSheetPathname: null,
+          inlineBubble: null, claudeInlineMount: null, chatGptInlineMount: null, providerInlineMount: null,
+          refreshRemoteControls: () => controls.promise
         });
         context.window.matchMedia = () => ({ matches: reducedMotion });
-        transition.runInContext(context);
+        pickerUi.runInContext(context);
+        const showOverlay = context.showOverlay;
+        context.showOverlay = (...args) => { calls.handoff++; return showOverlay(...args); };
         const started = deferred(), response = deferred();
         context.window[captureKeyFor(platform)] = () => { calls.json++; started.resolve(); return response.promise; };
         context.startPickerJsonCapture(); await started.promise;
         if (ready) { response.resolve({ text: "Orb snapshot", messageTurnCount: 2 }); await context.pickerJsonCapture.promise; }
+        const originalRead = context.pickerJsonCapture;
         const transfer = context.start("claude");
+        assert.equal(sheet.style.display, "none", "dismissal is synchronous even before settings return");
+        assert.equal(attributes.get("aria-hidden"), "true");
+        assert.equal(context.pickerJsonCapture, originalRead, "a dismissed picker must preserve the read selected by this attempt");
+        assert.equal(originalRead.trace, context.activeTransferTrace);
+        assert.equal(calls.handoff, 1);
+        assert.equal(calls.admitted, 0);
+        controls.resolve(true);
         response.resolve({ text: "Orb snapshot", messageTurnCount: 2 });
         await transfer;
         assert.equal(calls.json, 1, `${platform}, reduced motion ${reducedMotion}, ready ${ready}: handoff must reuse capture`);
@@ -484,9 +506,8 @@ test("ChatGPT queued picker cancellation skips its download and selection retain
     } else {
       const transfer = context.start("claude"); queued.resolve(); await started.promise;
       assert.equal(signal.aborted, false, "Selecting a destination must keep the owning read alive.");
-      // Selection now yields through the picker-to-handoff transition before
-      // claiming the queued snapshot. Dismissing that old picker is safe once
-      // the transfer has taken ownership, not while the transition is pending.
+      // Once the admitted transfer consumes the snapshot, later cleanup of
+      // the old picker cannot abort the selected read.
       await new Promise(setImmediate);
       assert.equal(calls.handoff, 1, "Pending JSON must already be shown in the handoff.");
       assert.equal(context.pickerJsonCapture, null, "The transfer must own the selected read.");
@@ -1429,7 +1450,8 @@ test("source navigation during destination preparation cancels before capture or
   const { context, calls, navigate, prepared } = harness("chatgpt", { enabled: false });
   context.prepareDestinationTab = () => {
     calls.destination++;
-    assert.equal(calls.handoff, 1, "the handoff is already visible; preparation does not wait for motion");
+    assert.equal(calls.handoff, 1, "the nonblocking card is already visible");
+    assert.equal(calls.admitted, 0, "no capture is presented until source ownership is checked");
     navigate("/c/other"); navigate("/c/source");
     return prepared;
   };

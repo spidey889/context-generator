@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-19-direct-picker-handoff-v310";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-picker-admission-v311";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -8786,16 +8786,14 @@
     hideOnboardingNudge();
     hideClaudeLimitNudge();
     const existingSheet = document.getElementById(DESTINATION_SHEET_ID);
-    if (existingSheet?.style.display === "block") {
+    if (isDestinationSheetOpen()) {
       if (!openOnly) {
         hideDestinationSheet();
         return;
       }
       // Repeated toolbar clicks or a retried acknowledgement must reuse prefetch.
-      if (existingSheet.getAttribute("aria-hidden") !== "true") {
-        existingSheet.focus?.({ preventScroll: true });
-        return;
-      }
+      existingSheet.focus?.({ preventScroll: true });
+      return;
     }
 
     const sheet = ensureDestinationSheet();
@@ -8849,8 +8847,7 @@
       destinationSheetAnimationFrame = null;
       destinationSheetWarmupTimer = setTimeout(() => {
         destinationSheetWarmupTimer = null;
-        const sheet = document.getElementById(DESTINATION_SHEET_ID);
-        if (isRunning || !isDestinationSheetOpen() || sheet?.getAttribute("aria-hidden") === "true"
+        if (isRunning || !isDestinationSheetOpen()
             || destinationSheetPathname !== window.location.pathname
             || sourceUrl !== window.location.href || pickerJsonCapture) return;
         warmDestinationConnections();
@@ -9051,7 +9048,7 @@
 
   function isDestinationSheetOpen() {
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
-    return Boolean(sheet && sheet.style.display === "block");
+    return Boolean(sheet && sheet.style.display === "block" && sheet.getAttribute("aria-hidden") !== "true");
   }
 
   function shouldPreserveClaudePicker() {
@@ -9531,7 +9528,9 @@
       // if that disk read hasn't finished. Without a reply, retain the startup
       // barrier: an unread cached stop must not become an implicit allow.
       const controls = refreshRemoteControls();
-      showOverlay(destinationId, { replacePicker: true });
+      // Replace the picker on the same click without claiming capture yet:
+      // updated controls can require the DOM even for an initially saved chat.
+      showOverlay(destinationId, { replacePicker: true, checkingSource: true });
       if (!await controls) await remoteControlsReady;
       checkTransferDeadline(trace);
       const hasSavedConversation = hasSavedSourceConversation();
@@ -9556,16 +9555,16 @@
         rejectEmptyChat();
         return;
       }
-      // The handoff is already on screen. Its animation never gates the
-      // authorized background tab or the capture.
+      // Only the admitted attempt may advance the card or announce capture.
+      // Presentation never gates the authorized tab or the capture.
       checkTransferDeadline(trace);
+      startHandoffCapturePresentation(destinationId);
       reportCaptureProgress(trace, useClaudeJson || useChatGptJson || useNetworkJson ? `${currentPlatform.id}-json` : "structured");
       advanceTransferTelemetryStage(trace, "capture_started");
       if (!useClaudeJson && !useChatGptJson && !useNetworkJson) await prepareSourceForCapture();
       checkTransferDeadline(trace);
 
       markTransferTrace(trace, "capture start");
-      setHandoffProgress("capture", "active");
       let conversationText;
       if (useClaudeJson || useChatGptJson || useNetworkJson) {
         updateTransferDiagnostics(trace, { last_operation: "capture_json" }, "capture_json");
@@ -9658,7 +9657,7 @@
       recordTransferFailureDiagnostics(trace, createDiagnosticError(NO_CONVERSATION_ERROR_MESSAGE, "no_conversation"));
       markTransferTrace(trace, `failed: ${NO_CONVERSATION_ERROR_MESSAGE}`);
       finishTransferTrace(trace, "no_conversation");
-      resetRunningFlag();
+      resetRunningFlag({ immediate: true });
       showErrorOverlay(NO_CONVERSATION_ERROR_MESSAGE);
     }
   }
@@ -10408,7 +10407,16 @@
     announcer.textContent = message;
   }
 
-  function showOverlay(destinationId = null, { replacePicker = false } = {}) {
+  function startHandoffCapturePresentation(destinationId) {
+    const destinationName = getPlatform(destinationId)?.name || "destination";
+    // Start the existing capture cue at admission, not during a slow settings
+    // reply. When it is still pending, the first paint can refine this timestamp.
+    if (handoffCapturePresentation) handoffCapturePresentation.paintedAt = getNow();
+    announceHandoffStage(`Starting transfer to ${destinationName}.`);
+    setHandoffProgress("capture", "active", destinationName);
+  }
+
+  function showOverlay(destinationId = null, { replacePicker = false, checkingSource = false } = {}) {
     if (replacePicker) rememberDestinationSheetOrigin();
     traceChatGptCapture("handoff");
     hideErrorOverlay(undefined, { immediate: true });
@@ -10428,10 +10436,10 @@
       overlay.dataset.contextGeneratorDestinationName = destinationName;
       overlay.setAttribute("aria-hidden", "false");
       overlay.setAttribute("aria-busy", "true");
-      announceHandoffStage(`Starting transfer to ${destinationName}.`);
+      announceHandoffStage(checkingSource ? "Checking chat." : `Starting transfer to ${destinationName}.`);
       const capturePresentation = { paintedAt: null };
       handoffCapturePresentation = capturePresentation;
-      setHandoffProgress("capture", "active", destinationName);
+      setHandoffProgress(checkingSource ? "checking" : "capture", "active", destinationName);
       stopHandoffCountdown();
       overlay.classList.remove("context-generator-handoff-entering");
       // Make the card readable as soon as it replaces the picker. Only the
@@ -10553,7 +10561,7 @@
 
   function getHandoffProgressState(stageId, phase = "active", destinationName = "destination") {
     const requestedIndex = HANDOFF_STAGES.findIndex((stage) => stage.id === stageId);
-    const currentIndex = requestedIndex >= 0 ? requestedIndex : 0;
+    const currentIndex = stageId === "checking" ? -1 : Math.max(0, requestedIndex);
     const currentIsDone = phase === "done";
 
     return HANDOFF_STAGES.map((stage, index) => {
@@ -10574,6 +10582,7 @@
 
   function getHandoffProgressStatusText(stageId, phase = "active", destinationName = "destination", trace = activeTransferTrace) {
     const safeDestinationName = destinationName || "destination";
+    if (stageId === "checking") return "Checking chat";
     if (phase === "done") {
       if (stageId === "capture") return "Chat captured";
       if (stageId === "summary") return "Summary ready";
@@ -10822,7 +10831,7 @@
         return;
       }
     }
-    if (stageId !== "capture") handoffCapturePresentation = null;
+    if (stageId !== "capture" && stageId !== "checking") handoffCapturePresentation = null;
     if (stageId !== "capture" || phase === "done") clearDomCaptureNotice();
 
     const resolvedDestinationName = destinationName
