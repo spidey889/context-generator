@@ -6,8 +6,6 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-20
 
-- **Keep Claude’s recovery to one rewrite after activation (#380, #381).** If the original draft survived verification but the recovery write was immediately cleared, the delayed check could try more native and DOM writes. It now leaves the exact summary available to copy after the first recovery write fails. A synthetic source-to-Claude transfer verifies this; it does not establish the cause of the live double-paste report.
-
 - **Keep destination starter buttons separate from messages.** A blank chat can put starter controls inside a scroll wrapper that looks like a message, so skipping the controls themselves was not enough.
   Drop clearly marked starter buttons from that wrapper's copied text, but keep authored turns, sign-in UI and other ambiguous text.
   A turn with native message identity still blocks auto-paste when it repeats the exact words of a welcome label.
