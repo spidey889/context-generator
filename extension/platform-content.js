@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-deepseek-reveal-v317";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-revert-deepseek-reveal-v318";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1391,7 +1391,6 @@
     startTransferTelemetry(transferTrace);
     let transferStage = "capture";
     let confirmedPaste = null;
-    let sourceCopyWasOffered = false;
     let summary = "";
     try {
       checkTransferDeadline(transferTrace);
@@ -1505,9 +1504,9 @@
       markTransferTrace(transferTrace, "paste done", pasteResponse?.timing || null);
       // Inactive delivery needs recovery before final activation can fail.
       // Already-focused local delivery can save its receipt before building UI.
-      if (!localDirect && pasteResponse.userSent !== true) sourceCopyWasOffered = showSourcePasteFallback(transferTrace, () =>
+      if (!localDirect && pasteResponse.userSent !== true) showSourcePasteFallback(transferTrace, () =>
         showFallbackModal(summary, getPlatform(destinationId)?.name || "the destination", true, false, false,
-          { recovery: { transferId: transferTrace.id, destination: destinationId } })) === true;
+          { recovery: { transferId: transferTrace.id, destination: destinationId } }));
       if (!requiresFocusedPaste) {
         await completeHandoffForDestinationReveal(transferTrace, true);
         checkTransferDeadline(transferTrace);
@@ -1571,18 +1570,9 @@
       }
       finishTransferTrace(transferTrace, getSafeTelemetryFailureReason(error, transferStage));
       resetRunningFlag();
-      if (!manualCopyRecovery) {
-        const revealCode = confirmedPaste && destinationId === "deepseek" ? error?.diagnostics?.error_code : null;
-        const presentationFailure = revealCode === "destination_tab_closed" ? "closed"
-          : ["destination_tab_unavailable", "destination_activation_failed"].includes(revealCode) ? "unavailable" : null;
-        const presentation = presentationFailure && {
-          ...getPastePresentationNotice(presentationFailure, getPlatform(destinationId).name),
-          alreadyOffered: sourceCopyWasOffered
-        };
-        showSourcePasteFallback(transferTrace, () => showContextTransferFailure(error, {
-          destinationId, stage: transferStage, summary, transferId: transferTrace.id, presentationFailure
-        }), presentation);
-      }
+      if (!manualCopyRecovery) showSourcePasteFallback(transferTrace, () => showContextTransferFailure(error, {
+        destinationId, stage: transferStage, summary, transferId: transferTrace.id
+      }));
       if (!transferTrace.copyBoxShown) await notifyBackground({ type: "CONTEXT_TRANSFER_ERROR", error: error.message }).catch(() => {});
     }
   }
@@ -1625,7 +1615,7 @@
       // Source recovery keeps its original copy dialog. The destination owns
       // the draft-specific explanation where the existing input is visible.
       return showFallbackModal(summary, destinationName, false, error?.code === "paste_unconfirmed", false,
-        { destinationCopy: isSignInRecovery(error), signInRequired: isSignInRecovery(error), presentationFailure: details.presentationFailure,
+        { destinationCopy: isSignInRecovery(error), signInRequired: isSignInRecovery(error),
           recovery: { transferId: details.transferId, destination: details.destinationId } });
     }
 
@@ -2058,34 +2048,14 @@
     Promise.resolve().then(() => cancelSourceTransfer(trace.id, trace, { keepSourceCopy: true }));
   }
 
-  function getPastePresentationNotice(failure, destinationName) {
-    return failure === "closed" ? {
-      title: "Destination tab closed",
-      description: "Your summary was pasted, but the destination tab closed before it could be shown. You can copy the summary here."
-    } : {
-      title: "Couldn’t show the destination tab",
-      description: `Your summary was pasted into ${destinationName}. Check that tab before pasting it yourself. You can copy the summary here.`
-    };
-  }
-
-  function showSourcePasteFallback(trace, show, presentation = null) {
+  function showSourcePasteFallback(trace, show) {
     const offer = trace.pendingSourceCopy;
-    if (offer || presentation) {
+    if (offer) {
       // The modal owns any in-flight clipboard action. A late result must not
       // replace it, or reopen it after the user closed/copied it.
       try { trace.sourceGuard?.check(); } catch { return false; }
-      if (offer?.stale) return false;
-      const modal = document.getElementById("context-generator-fallback-modal");
-      const sameTransfer = modal?.contextGeneratorRecovery?.transferId === trace.id;
-      if (presentation && sameTransfer && !modal.contextGeneratorDestinationCopy) {
-        const title = modal.querySelector("#context-generator-fallback-title");
-        const description = modal.querySelector("#context-generator-fallback-desc");
-        if (title) title.textContent = presentation.title;
-        if (description) description.textContent = presentation.description;
-        modal.contextGeneratorPendingSourceCopy = false;
-        return true;
-      }
-      if (offer?.offered || presentation?.alreadyOffered) return sameTransfer;
+      if (offer.stale) return false;
+      if (offer.offered) return document.getElementById("context-generator-fallback-modal")?.contextGeneratorRecovery?.transferId === trace.id;
     }
     return show();
   }
@@ -11653,7 +11623,7 @@
   }
 
   function showFallbackModal(text, destinationName, isBackup = false, pasteUnconfirmed = false, draftPresent = false,
-    { destinationCopy = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false, presentationFailure = null } = {}) {
+    { destinationCopy = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false } = {}) {
     // A new destination recovery owns the carry. A pending Copy again from an
     // older notice must not reopen its text over this dialog after rejection.
     const copyNotice = document.getElementById("context-generator-error-overlay");
@@ -12061,15 +12031,12 @@
     modal.style.opacity = "1";
     modal.contextGeneratorPreviousFocus = document.activeElement;
 
-    const presentation = presentationFailure ? getPastePresentationNotice(presentationFailure, destinationName) : null;
     const title = document.getElementById("context-generator-fallback-title");
-    if (title) title.textContent = presentation ? presentation.title : signInRequired ? `Sign in to ${destinationName}` : draftPresent ? "Your draft is safe" : pasteUnconfirmed ? "Check your destination tab" : pasteFailed ? "Pasting failed" : pendingSourceCopy ? "Your context is ready to copy" : isBackup ? "In case the paste didn't work" : "Context is ready to copy";
+    if (title) title.textContent = signInRequired ? `Sign in to ${destinationName}` : draftPresent ? "Your draft is safe" : pasteUnconfirmed ? "Check your destination tab" : pasteFailed ? "Pasting failed" : pendingSourceCopy ? "Your context is ready to copy" : isBackup ? "In case the paste didn't work" : "Context is ready to copy";
 
     const desc = document.getElementById("context-generator-fallback-desc");
     if (desc) {
-      desc.textContent = presentation
-        ? presentation.description
-        : signInRequired
+      desc.textContent = signInRequired
         ? `You're not signed in to ${destinationName}, so we couldn't paste here. Your summary is ready to copy. Sign in, then paste it into a new chat.`
         : pastePaused
         ? `Automatic paste is temporarily paused. Copy your context and paste it into ${destinationName}'s message box.`
