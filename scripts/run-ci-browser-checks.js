@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
 const { spawn } = require("node:child_process");
 
 const ROOT = path.resolve(__dirname, "..");
@@ -8,9 +9,16 @@ const check = (id, name, seconds, env = {}) => ({ id, name, timeoutMs: seconds *
 
 function getBrowserChecks(extended = false, pasteRecovery = false) {
   const regular = [
-    // Native key delivery remains serial, as in the original gate.
+    // Keep native key delivery isolated from all other Brave processes.
     { ...check("escape-source", "Escape cancels the source transfer", 120, { CAP_CONTEXT_ESCAPE_SMOKE: "source" }), exclusive: true },
     { ...check("escape-destination", "Escape cancels the destination transfer", 120, { CAP_CONTEXT_ESCAPE_SMOKE: "destination" }), exclusive: true },
+    // This fixture samples a 100ms rendered sweep. Do not run large captures
+    // beside it: a starved compositor can skip every intermediate sample.
+    { ...check("local-transfer", "Local transfer: quick handoff and no backend request", 90, { CAP_CONTEXT_LOCAL_TRANSFER_SMOKE: "1" }), script: "scripts/run-big-file-note-smoke.js", exclusive: true },
+    // Start long independent fixtures early, leaving short work to fill either display.
+    { ...check("deepseek-many-files", "DeepSeek to Gemini: 93 files and capture beyond the old deadline", 120), script: "scripts/run-deepseek-many-files-smoke.js" },
+    { ...check("handoff-copy", "Handoff copy, cancellation and timeout recovery", 90), script: "scripts/run-handoff-copy-smoke.js" },
+    { ...check("large-transfer", "4M and 8M capture, complete part summaries and full local recovery", 120), script: "scripts/run-large-transfer-smoke.js" },
     check("dom-telemetry", "DOM transfer, placement and local telemetry database", 180, { CAP_CONTEXT_TELEMETRY_SMOKE: "1" }),
     check("dom-estimate", "DOM fallback estimate and native Cancel", 90, { CAP_CONTEXT_JSON_SMOKE: "deepseek", CAP_CONTEXT_DOM_ESTIMATE_SMOKE: "1" }),
     check("handoff-palette", "Handoff palette under strict CSP", 60, { CAP_CONTEXT_HANDOFF_PALETTE_SMOKE: "1", CAP_CONTEXT_HANDOFF_CSP_SMOKE: "1" }),
@@ -30,16 +38,10 @@ function getBrowserChecks(extended = false, pasteRecovery = false) {
     check("chatgpt-million", "Pending capture handoff, million-character summary request and paste", 180, { CAP_CONTEXT_JSON_SMOKE: "chatgpt", CAP_CONTEXT_LARGE_CHAT_SMOKE: "1000000", CAP_CONTEXT_JSON_HANDOFF_SMOKE: "1" }),
     check("chatgpt-three-million", "Exact 3M ChatGPT capture, one summary request and one unsent draft", 180,
       { CAP_CONTEXT_JSON_SMOKE: "chatgpt", CAP_CONTEXT_LARGE_CHAT_SMOKE: "3000000" }),
-    { ...check("large-transfer", "4M and 8M capture, complete part summaries and full local recovery", 120), script: "scripts/run-large-transfer-smoke.js" },
     check("deepseek-unavailable", "DeepSeek JSON recovery after an unavailable history", 120, { CAP_CONTEXT_JSON_SMOKE: "deepseek", CAP_CONTEXT_NETWORK_FAILURE_SMOKE: "unavailable" }),
     check("deepseek-files", "DeepSeek to new DeepSeek chat with retry, cached session and concurrent file capture", 180, { CAP_CONTEXT_JSON_SMOKE: "deepseek", CAP_CONTEXT_REPLY_SNAPSHOT_SMOKE: "1", CAP_CONTEXT_DEEPSEEK_SESSION_SMOKE: "1", CAP_CONTEXT_SAME_PLATFORM_SMOKE: "1", CAP_CONTEXT_RATE_LIMIT_RETRY_SMOKE: "1" }),
     { ...check("big-file-note", "DeepSeek to ChatGPT: oversized file note without a download", 90), script: "scripts/run-big-file-note-smoke.js" },
-    { ...check("failed-file-note", "DeepSeek retry exhaustion preserves the re-upload request", 90, { CAP_CONTEXT_FAILED_FILE_NOTE_SMOKE: "1" }), script: "scripts/run-big-file-note-smoke.js" },
-    { ...check("deepseek-many-files", "DeepSeek to Gemini: 93 files and capture beyond the old deadline", 120), script: "scripts/run-deepseek-many-files-smoke.js" },
-    // This fixture samples a 100ms rendered sweep. Do not run large captures
-    // beside it: a starved compositor can skip every intermediate sample.
-    { ...check("local-transfer", "Local transfer: quick handoff and no backend request", 90, { CAP_CONTEXT_LOCAL_TRANSFER_SMOKE: "1" }), script: "scripts/run-big-file-note-smoke.js", exclusive: true },
-    { ...check("handoff-copy", "Handoff copy, cancellation and timeout recovery", 90), script: "scripts/run-handoff-copy-smoke.js" }
+    { ...check("failed-file-note", "DeepSeek retry exhaustion preserves the re-upload request", 90, { CAP_CONTEXT_FAILED_FILE_NOTE_SMOKE: "1" }), script: "scripts/run-big-file-note-smoke.js" }
   ];
   if (extended) {
     regular.push(check("paste-recovery", "Paste deadlines and delayed composer recovery", 120, { CAP_CONTEXT_PASTE_RECOVERY_SMOKE: "1" }));
@@ -161,31 +163,85 @@ function report(result) {
   if (!result.passed) console.error("::error::" + result.name + ": " + result.reason);
 }
 
+// Linux hosted-runner measurements are diagnostic only; an unavailable sample cannot change a fixture result.
+function startRunnerSample() {
+  if (process.platform !== "linux") return () => "";
+  let minimumAvailable = Infinity;
+  let peakCpuBusy = 0;
+  let first;
+  let prior;
+  let last;
+  let oomKills = 0;
+  function sample() {
+    try {
+      const available = Number(/^MemAvailable:\s+(\d+) kB$/m.exec(fs.readFileSync("/proc/meminfo", "utf8"))?.[1]);
+      if (Number.isFinite(available)) minimumAvailable = Math.min(minimumAvailable, available);
+      const oom = Number(/^oom_kill\s+(\d+)$/m.exec(fs.readFileSync("/proc/vmstat", "utf8"))?.[1]);
+      if (Number.isFinite(oom)) oomKills = oom;
+    } catch {}
+    // CPU snapshots include Brave, Xvfb and all other work on this runner.
+    try {
+      last = os.cpus().reduce(({ active, idle }, { times }) =>
+        ({ active: active + times.user + times.nice + times.sys + times.irq, idle: idle + times.idle }),
+      { active: 0, idle: 0 });
+      if (prior) {
+        const active = last.active - prior.active;
+        const total = active + last.idle - prior.idle;
+        if (total > 0) peakCpuBusy = Math.max(peakCpuBusy, active / total);
+      } else first = last;
+      prior = last;
+    } catch {}
+  }
+  sample();
+  const beforeOom = oomKills;
+  const timer = setInterval(sample, 1000);
+  timer.unref();
+  return () => {
+    clearInterval(timer);
+    const memory = Number.isFinite(minimumAvailable) ? `${Math.round(minimumAvailable / 1024)} MiB` : "unavailable";
+    const active = last && first ? last.active - first.active : 0;
+    const cpuTime = last && first ? active + last.idle - first.idle : 0;
+    const cpu = cpuTime > 0 ? `${(100 * active / cpuTime).toFixed(1)}% average / ${(100 * peakCpuBusy).toFixed(1)}% peak per second` : "unavailable";
+    return `Runner samples: ${os.availableParallelism()} logical CPUs available; CPU busy ${cpu}; lowest available memory ${memory}; OOM kills: ${oomKills - beforeOom}.`;
+  };
+}
+
 async function main() {
   const controller = new AbortController();
   const cancel = () => controller.abort();
   process.on("SIGINT", cancel);
   process.on("SIGTERM", cancel);
   const started = performance.now();
+  const stopSampling = startRunnerSample();
+  let active = 0;
+  let peakActive = 0;
   let results;
+  let resourceSummary;
   try {
     results = await runChecks(getBrowserChecks(process.env.CI_EXTENDED_BROWSER_CHECKS === "true", process.env.CI_PASTE_RECOVERY === "true"),
-      (item, index) => runCheck(item, index, { signal: controller.signal }),
-      { signal: controller.signal, onResult: report });
+      async (item, index) => {
+        peakActive = Math.max(peakActive, ++active);
+        try { return await runCheck(item, index, { signal: controller.signal }); }
+        finally { active--; }
+      },
+      { concurrency: 3, signal: controller.signal, onResult: report });
   } finally {
+    resourceSummary = stopSampling();
     process.off("SIGINT", cancel);
     process.off("SIGTERM", cancel);
   }
   fs.mkdirSync(ARTIFACT_ROOT, { recursive: true });
   fs.writeFileSync(path.join(ARTIFACT_ROOT, "results.json"), JSON.stringify(results, null, 2) + "\n");
   const summary = [
-    "### Brave fixtures (two isolated displays)",
+    "### Brave fixtures (three isolated displays)",
     "",
     "| Check | Result | Seconds |",
     "| --- | --- | ---: |",
     ...results.map(result => "| " + result.name + " | " + (result.passed ? "Passed" : result.reason) + " | " + (result.durationMs / 1000).toFixed(1) + " |"),
     "",
     "Browser wall time: " + ((performance.now() - started) / 1000).toFixed(1) + " seconds.",
+    "Peak simultaneous fixture runs: " + peakActive + ".",
+    resourceSummary,
     ""
   ].join("\n");
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
