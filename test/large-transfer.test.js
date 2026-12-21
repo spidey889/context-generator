@@ -187,7 +187,7 @@ function backgroundFixture(fetchImpl, consent = () => true) {
     // Transport tests inspect only when confirmation is offered; signature
     // verification belongs to the real endpoint/Edge receipt tests.
     sanitizeSummaryConfirmation: value => value.summary_proof ? value : null,
-    activeTransferTelemetry: new Map([[transferId, active]]), summaryProofs: proofs,
+    activeTransferTelemetry: new Map([[transferId, active]]), summaryProofs: proofs, deferredReports: new Map(),
     mergeTransferTelemetryEvents: (_previous, next) => next,
     queueActiveTransferTelemetry: async payload => queued.push(payload), initializeTelemetryDelivery() {},
     chrome: { storage: { local: { set: async value => Object.assign(localDebug, value) } },

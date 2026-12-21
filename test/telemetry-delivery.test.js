@@ -140,6 +140,39 @@ function startOwnedPaste(background, { stalled = false } = {}) {
   return pending;
 }
 
+test("active transfers share no progress with the relay until their own outcome", async () => {
+  const sent = [];
+  const background = worker(async (_, options) => { sent.push(JSON.parse(options.body)); return success(); });
+  await background.settled();
+  for (const number of [1, 2]) {
+    for (const lastStage of ["intent_started", "capture_started", "capture_completed", "paste_started"]) {
+      assert.equal((await background.ack(event(number, { lastStage }))).ok, true);
+    }
+  }
+  await background.retry();
+  assert.equal(sent.length, 0);
+  assert.ok(background.shared.local[OUTBOX].every(entry => entry.payload.last_stage === "intent_started"));
+  await background.ack(event(2, { status: "failed", lastStage: "paste_started", failureReason: "user_cancelled" }));
+  await background.settled();
+  assert.deepEqual(sent.map(report => report.failure_reason), ["user_cancelled"]);
+  await background.ack(event(1, { status: "succeeded", lastStage: "completed" }));
+  await background.settled();
+  assert.deepEqual(sent.map(report => report.status), ["failed", "succeeded"]);
+  assert.equal(background.shared.local[OUTBOX].length, 0);
+});
+
+test("worker restart recovers the latest deferred progress without inventing a result", async () => {
+  const background = worker(() => assert.fail("sent early"));
+  await background.settled();
+  await background.ack(event(1, { lastStage: "intent_started" }));
+  await background.ack(event(1, { lastStage: "paste_started" }));
+  await background.settled();
+  const sent = [];
+  const restarted = worker(async (_, options) => { sent.push(JSON.parse(options.body)); return success(); }, background.shared);
+  await restarted.settled();
+  assert.deepEqual(sent.map(report => [report.status, report.last_stage]), [["started", "paste_started"]]);
+});
+
 test("Firefox: declined diagnostics discard old queues and do not record new attempts", async () => {
   const consent = { granted: false };
   const shared = profile({ [OUTBOX]: [{ payload: payload(), deliveryId: id(44) }] });

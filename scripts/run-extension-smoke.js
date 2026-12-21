@@ -1779,7 +1779,8 @@ async function verifySourceReloadReport({ sourceSession, sourceTargetId, browser
   })()`;
   await sourceSession.evaluate(start);
   await waitFor(() => state.summaryPending, "the first transfer's pending summary");
-  const attemptId = (await waitFor(() => state.telemetryRequests.find(payload => payload.status === "started"), "the first admitted transfer report")).attempt_id;
+  const attemptId = state.summaryRequests[0].telemetry.attempt_id;
+  assert.equal(state.telemetryRequests.length, 0, "Reporting must wait while the transfer is active.");
   const firstTarget = await waitFor(async () => (await getTargets(devToolsPort)).find(item => item.type === "page" && item.url.startsWith(origin + "/destination")), "the first prepared destination");
   const firstDestination = await CdpSession.connect(firstTarget.webSocketDebuggerUrl);
   destinationSessions.set(firstTarget.id, firstDestination);
@@ -1816,8 +1817,8 @@ async function verifySourceReloadReport({ sourceSession, sourceTargetId, browser
   await sourceSession.evaluate(`document.querySelector('article[data-message-author-role="user"]').append(" Verify source-tab closure on this new transfer.")`);
   await sourceSession.evaluate(start);
   await waitFor(() => state.summaryRequests.length === 3 && state.summaryPending, "the pending source-close transfer");
-  const closingId = (await waitFor(() => state.telemetryRequests.find(payload => ![attemptId, next.attempt_id].includes(payload.attempt_id)
-    && payload.status === "started"), "the admitted source-close transfer")).attempt_id;
+  const closingId = state.summaryRequests[2].telemetry.attempt_id;
+  assert.equal(state.telemetryRequests.some(payload => payload.attempt_id === closingId), false);
   await browserSession.call("Target.closeTarget", { targetId: sourceTargetId });
   const closed = await waitFor(() => state.telemetryRequests.find(payload => payload.attempt_id === closingId && payload.status === "failed"), "the worker's source-tab-closed report");
   assert.equal(closed.failure_reason, "user_cancelled");
