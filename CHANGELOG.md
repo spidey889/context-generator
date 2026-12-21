@@ -6,6 +6,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-21
 
+- **Defer transfer reporting until the outcome.** Repeated progress updates caused storage and relay work while the browser was opening a tab and pasting.
+  The worker now combines progress locally and sends the outcome after success, failure or cancellation. Signed summary receipts stay queued without delaying paste.
+  Controlled Brave checks covered reload, source closure and a subsequent successful paste. The effect on intermittent delays under heavy system load is still unknown.
+
 - **Skip repeated tab repairs on worker wake.** In a delayed DeepSeek transfer the source requested a tab after 1 ms. The worker reached preparation at 12.7 seconds and creation completed at 19.8 seconds.
   The original measurements cannot separate worker startup, settings, placement and browser scheduling. Capture completed after 421 ms.
   Worker initialization repeated three script injections per supported open tab, even if the previous worker had just repaired them.

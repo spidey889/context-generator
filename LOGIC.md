@@ -313,6 +313,8 @@ The relay and Edge accept `extension_version` as the historical Store version `4
 
 Follow [queue and delivery](extension/background.js) from `persistActiveTransferTelemetry` through `appendTelemetryOutbox` and `flushTelemetryOutbox`. A source report, a durable local write and a committed database update are three different checkpoints.
 
+From `intent_started`, defer relay delivery per attempt until success, failure or cancellation. Keep the initial attempt and signed receipts in the local outbox. Intermediate progress updates the session recovery snapshot without repeatedly draining the queue. Summary requests still include permitted attribution. Paste can proceed while the worker queues a signed receipt. A worker restart or a missing final message after the operation expires can release unfinished progress for recovery.
+
 | Observation | What to check next |
 | --- | --- |
 | Worker restarted mid-transfer | `restoreActiveTransferTelemetry` reloads attempt identity and receipts. Expired progress may explain an interruption. Never reconstruct a paste from reporting data. |

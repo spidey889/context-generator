@@ -111,6 +111,7 @@ const summaryCache = new Map();
 const summaryInflight = new Map();
 const transferOperations = new Map();
 const activeTransferTelemetry = new Map();
+const deferredReports = new Map();
 const preparedSummaryTelemetry = new Map();
 const activeTransferSourceTabs = new Map();
 const summaryProofs = new Map();
@@ -567,6 +568,8 @@ function activeTelemetryStorageId(attemptId) {
 }
 
 async function clearUnconsentedTelemetry() {
+  for (const timer of deferredReports.values()) clearTimeout(timer);
+  deferredReports.clear();
   preparedSummaryTelemetry.clear();
   activeTransferTelemetry.clear();
   activeTransferSourceTabs.clear();
@@ -648,7 +651,8 @@ async function recordTransferTelemetry(event, sourceTabId = null) {
   // its memory snapshot without waiting behind unrelated storage writes.
   updatePreparedSummaryTelemetry(sanitizedEvent);
   return enqueueTelemetryWork(async () => {
-    try { await restoreActiveTransferTelemetry(); }
+    const continuing = deferredReports.has(sanitizedEvent.attemptId) && activeTransferTelemetry.has(sanitizedEvent.attemptId);
+    try { if (!continuing) await restoreActiveTransferTelemetry(); }
     catch { console.warn("cap_context_telemetry", { reason: "active_storage_unavailable" }); }
     const known = activeTransferTelemetry.get(sanitizedEvent.attemptId);
     if (known && !sameTransferIdentity(known, sanitizedEvent)) {
@@ -656,7 +660,7 @@ async function recordTransferTelemetry(event, sourceTabId = null) {
       return false;
     }
     let queuedIdentity;
-    try { queuedIdentity = (await readTelemetryOutbox()).find(entry => telemetryEntryIsCurrent(entry) && entry.payload.attempt_id === sanitizedEvent.attemptId)?.payload; }
+    try { if (!continuing) queuedIdentity = (await readTelemetryOutbox()).find(entry => telemetryEntryIsCurrent(entry) && entry.payload.attempt_id === sanitizedEvent.attemptId)?.payload; }
     catch { console.warn("cap_context_telemetry", { reason: "outbox_storage_unavailable" }); }
     const mergedEvent = mergeTransferTelemetryEvents(known, {
       ...sanitizedEvent, extensionVersion: queuedIdentity?.extension_version || known?.extensionVersion || chrome.runtime.getManifest?.().version || null
@@ -669,12 +673,45 @@ async function recordTransferTelemetry(event, sourceTabId = null) {
     const installId = await getOrCreateTelemetryInstallId();
     const payload = makeTelemetryPayload(mergedEvent, installId);
     updatePreparedSummaryTelemetry(mergedEvent, installId);
+    // Intent can arrive before tab preparation, particularly after a reload.
+    if (sanitizedEvent.lastStage === "intent_started" && mergedEvent.status === "started" && !continuing) {
+      deferTransferReport(mergedEvent.attemptId);
+    }
     return queueActiveTransferTelemetry(payload, mergedEvent.attemptId);
   });
 }
 
-async function queueActiveTransferTelemetry(payload, attemptId) {
+function releaseTransferReport(attemptId) {
+  clearTimeout(deferredReports.get(attemptId));
+  deferredReports.delete(attemptId);
+}
+
+function deferTransferReport(attemptId) {
+  // If the source disappears without a final message, drain progress before
+  // session expiry. Worker restart drops the timers and replays pending data.
+  const timer = setTimeout(() => {
+    if (transferOperations.get(attemptId)?.expiresAt > Date.now()) {
+      deferTransferReport(attemptId);
+      return;
+    }
+    releaseTransferReport(attemptId);
+    initializeTelemetryDelivery();
+  }, TELEMETRY_ACTIVE_MAX_AGE_MS / 2);
+  timer.unref?.();
+  deferredReports.set(attemptId, timer);
+}
+
+async function queueActiveTransferTelemetry(payload, attemptId, receipt = false) {
   if (!await hasTelemetryConsent()) return false;
+  if (payload.status !== "started") releaseTransferReport(attemptId);
+  // Keep the initial attempt and signed receipts durable across browser exit.
+  // Intermediate snapshots need only survive worker restart until paste finishes.
+  if (deferredReports.has(attemptId) && payload.last_stage !== "intent_started" && !receipt) {
+    try {
+      await persistActiveTransferTelemetry(attemptId, true);
+      return true;
+    } catch { /* Fall back to the durable outbox if session storage fails. */ }
+  }
   let queued = false;
   try {
     queued = await appendTelemetryOutbox(payload);
@@ -689,7 +726,7 @@ async function queueActiveTransferTelemetry(payload, attemptId) {
   } catch (error) {
     console.warn("cap_context_telemetry", { reason: "active_storage_unavailable" });
     if (!queued) throw error;
-  } finally { initializeTelemetryDelivery(); }
+  } finally { if (!deferredReports.has(attemptId)) initializeTelemetryDelivery(); }
   return true;
 }
 
@@ -698,6 +735,7 @@ async function recoverPendingTransferTelemetry(entries) {
   for (const [attemptId, entry] of Object.entries(entries)) {
     const event = activeTransferTelemetry.get(attemptId);
     if (entry?.outboxPending !== true || !event || entry.expiresAt <= Date.now()) continue;
+    if (deferredReports.has(attemptId) && event.status === "started") continue;
     await appendTelemetryOutbox(makeTelemetryPayload(event, installId));
     // Replaying a committed revision after a crash is safe: server writes are
     // idempotent. Keeping this marker after ordinary delivery would loop forever.
@@ -916,6 +954,7 @@ async function persistActiveTransferTelemetry(attemptId, outboxPending = null) {
 function forgetActiveTelemetryEntry(entry) {
   if (!entry?.event || !telemetryEntryIsCurrent(entry)) return;
   const id = entry.event.attemptId;
+  releaseTransferReport(id);
   activeTransferTelemetry.delete(id);
   preparedSummaryTelemetry.delete(id);
   activeTransferSourceTabs.delete(id);
@@ -1240,7 +1279,9 @@ async function appendTelemetryOutbox(payload) {
 async function flushTelemetryOutbox() {
   while (true) {
     const next = await enqueueTelemetryWork(async () => {
-      const outbox = (await readTelemetryOutbox()).filter(telemetryEntryIsCurrent);
+      // Another transfer may finish while this one is still pasting.
+      const outbox = (await readTelemetryOutbox()).filter(entry => telemetryEntryIsCurrent(entry)
+        && (entry.payload.status !== "started" || !deferredReports.has(entry.payload.attempt_id)));
       const diagnostics = await readTelemetryDiagnostics();
       if (!outbox.length) return null;
       if (currentTelemetryRetry(diagnostics)?.nextAttemptAt > Date.now()) {
@@ -2242,15 +2283,7 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
       ...(result.summaryProofV3 ? { model: result.summaryModel } : {})
     });
     if (telemetry && confirmation) {
-      await waitForSummaryTelemetry(enqueueTelemetryWork(async () => {
-        const active = activeTransferTelemetry.get(transferId);
-        if (active) {
-          summaryProofs.set(transferId, confirmation);
-          activeTransferTelemetry.set(transferId, mergeTransferTelemetryEvents(active, { ...active, lastStage: "summary_completed" }));
-        }
-        await queueActiveTransferTelemetry({ ...telemetry, last_stage: "summary_completed", ...confirmation }, transferId);
-      }), signal || new AbortController().signal);
-      initializeTelemetryDelivery();
+      await persistSummaryReceipt(transferId, telemetry, confirmation, signal || new AbortController().signal);
     }
     return { summary: result.summary, timing: { source: "backend", status: 200,
       summaryMs: Math.round(nowMs() - started), fetchMs: Math.round(fetchMs), parseMs: Math.round(parseMs),
@@ -2261,6 +2294,20 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
     error.diagnostics ||= getBackgroundFailureDiagnostics(error, "summary_request");
     throw error;
   } finally { stopKeepAlive(); }
+}
+
+function persistSummaryReceipt(transferId, telemetry, confirmation, signal) {
+  // Serialize the receipt before the final report without holding up paste.
+  const receiptWrite = enqueueTelemetryWork(async () => {
+    const active = activeTransferTelemetry.get(transferId);
+    if (active) {
+      summaryProofs.set(transferId, confirmation);
+      activeTransferTelemetry.set(transferId, mergeTransferTelemetryEvents(active, { ...active, lastStage: "summary_completed" }));
+    }
+    await queueActiveTransferTelemetry({ ...telemetry, last_stage: "summary_completed", ...confirmation }, transferId, true);
+  });
+  if (deferredReports.has(transferId)) receiptWrite.catch(() => {});
+  else return waitForSummaryTelemetry(receiptWrite, signal);
 }
 
 async function fetchSummaryFromBackend(conversationText, transferId = null, deadlineAt = null, requestSignal = null, payload = { conversation: conversationText }) {
@@ -2382,18 +2429,7 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
       ...(data.summaryProofV3 ? { model: data.summaryModel } : {})
     });
     if (telemetry && confirmation) {
-      // Already received receipts confirm generation, never a paste. Give
-      // persistence a bounded head start;
-      // keep the serialized write queued if storage stalls or the wait expires.
-      await waitForSummaryTelemetry(enqueueTelemetryWork(async () => {
-        const active = activeTransferTelemetry.get(transferId);
-        if (active) {
-          summaryProofs.set(transferId, confirmation);
-          activeTransferTelemetry.set(transferId, mergeTransferTelemetryEvents(active, { ...active, lastStage: "summary_completed" }));
-        }
-        await queueActiveTransferTelemetry({ ...telemetry, last_stage: "summary_completed", ...confirmation }, transferId);
-      }), controller.signal);
-      initializeTelemetryDelivery();
+      await persistSummaryReceipt(transferId, telemetry, confirmation, controller.signal);
     }
 
     checkSummaryDeadline();

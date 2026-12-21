@@ -202,7 +202,12 @@ test("telemetry keeps one install id across summaries, browser restarts, and ext
   });
   const succeeded = makeEvent({ status: "succeeded", lastStage: "completed", characterCount: 54321 });
   await firstWorker.sendTelemetry(started);
+  assert.equal(requests.length, 0, "Intent stays local until the transfer finishes");
+  assert.doesNotMatch(JSON.stringify(firstWorker.storage), /SENSITIVE_RAW_CHAT|SENSITIVE_SUMMARY|SENSITIVE_ERROR/);
   await firstWorker.sendTelemetry(succeeded);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].attempt_id, started.attemptId);
+  assert.equal(requests[0].character_count, 54321);
 
   const installId = requests[0].install_id;
   const restartedWorker = loadTelemetryBackground(deliver, firstWorker.storage);
@@ -225,7 +230,7 @@ test("telemetry keeps one install id across summaries, browser restarts, and ext
     characterCount: 700
   }));
 
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 3);
   assert.ok(requests.every((request) => request.install_id === installId));
   assert.equal(firstWorker.storage["context-generator-install-id-v1"], installId);
   assert.equal(restartedWorker.storage["context-generator-install-id-v1"], installId);
@@ -235,6 +240,7 @@ test("telemetry keeps one install id across summaries, browser restarts, and ext
     "attempt_id",
     "attempted_at",
     "character_count",
+    "completed_at",
     "destination_platform",
     "extension_version",
     "failure_reason",
@@ -246,7 +252,6 @@ test("telemetry keeps one install id across summaries, browser restarts, and ext
   const serialized = JSON.stringify(requests);
   assert.doesNotMatch(serialized, /SENSITIVE_RAW_CHAT|SENSITIVE_SUMMARY|SENSITIVE_ERROR/);
   assert.deepEqual(requests.map(({ status, last_stage: lastStage }) => [status, lastStage]), [
-    ["started", "intent_started"],
     ["succeeded", "completed"],
     ["succeeded", "completed"],
     ["succeeded", "completed"]
