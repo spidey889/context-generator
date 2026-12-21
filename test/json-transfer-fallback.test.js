@@ -86,6 +86,27 @@ test("selection pins its source before waiting for remote controls and cannot ca
   assert.match(calls.errors[0], /conversation changed during capture/);
 });
 
+test("trusted destination clicks request one background tab even during page startup", async () => {
+  for (const platform of ["chatgpt", "claude", "gemini", "deepseek", "grok"]) {
+    const { context, calls } = harness(platform, { mode: "success" });
+    const settings = deferred();
+    context.remoteControlsReady = settings.promise;
+    const order = [];
+    context.prepareDestinationTab = (id, trace, url) => {
+      order.push([id, url]);
+      return Promise.resolve({ tabId: 42 });
+    };
+    context.showOverlay = () => order.push("card");
+    const transfer = context.start(platform, null, null, true);
+    assert.deepEqual(order, [[platform, context.window.location.href], "card"]);
+    assert.equal(calls.json + calls.dom, 0);
+    settings.resolve();
+    await transfer;
+    assert.equal(order.length, 2);
+    assert.equal(calls.flows.length, 1);
+  }
+});
+
 test("warm clicks request one destination before handoff layout, except on empty chats", async () => {
   for (const mode of ["saved", "rendered", "empty"]) {
     const { context } = harness("chatgpt", { mode: "success", enabled: mode === "saved" });

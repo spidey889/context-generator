@@ -6,6 +6,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-21
 
+- **Request the background tab on selection, including after switching chats.** A trusted click could finish a short summary and then cancel without opening a tab in the Desktop test build.
+  In Brave, switching chats with `pushState` left the original page in `sender.url` while the browser tab showed the new chat. Comparing those paths rejected a legitimate selection.
+  The picker now supplies the click-time URL for a local comparison with the current and pending tab URLs. A later switch still stops the transfer.
+  Opening the picker wakes the worker and hints all five origins before layout. Selection requests the tab before card layout even during page startup. The worker still enforces saved pauses.
+  A fresh top-frame click can reuse browser placement for the first inactive tab. Recovery and paste still check live tabs.
+  The controlled Brave test reproduced the missing tab before the fix and verified a background tab and exact draft afterward. Browser scheduling and page load time remain variable.
+
 - **Refresh emergency settings in the background.** After restoring #441 in #459, we brought over the two settings changes tested on #414.
   A minute alarm could arrive just before the previous check expired and skip renewal. The alarm and picker opening can now refresh up to five seconds early.
   Early renewal alone still left “Checking chat” waiting when the cache was cold, overdue or the server was slow.
