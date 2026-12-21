@@ -207,6 +207,37 @@ test("source closure while controls are pending cannot start preparation or dire
   }
 });
 
+test("fresh picker clicks use the browser's placement before another tab lookup", async () => {
+  const source = { id: 9, windowId: 7, index: 3, active: true, status: "complete", url: "https://chatgpt.com/c/selected" };
+  const sender = { id: "cap-context-test", frameId: 0, tab: source, url: "https://chatgpt.com/" };
+  for (const mode of ["fresh", "stale", "frame", "loading", "changed", "switched", "paused"]) {
+    const read = Promise.withResolvers();
+    const worker = loadBackgroundForTransferTest({ sourceTab: source,
+      remoteConfig: { version: 1, disabled: { transfers: mode === "paused" ? ["gemini"] : [] } },
+      tabGetImpl: id => id === source.id ? read.promise : undefined });
+    const tab = { ...source };
+    if (mode === "loading") tab.status = "loading";
+    if (mode === "changed") tab.pendingUrl = "https://chatgpt.com/c/other";
+    const request = worker.request({ type: "PREPARE_DESTINATION", destination: "gemini", transferId: "picker-" + mode,
+      pickerUrl: mode === "switched" ? "https://chatgpt.com/c/previous" : source.url,
+      pickerClickedAt: Date.now() - (mode === "stale" ? 500 : 0) }, { ...sender, tab, frameId: mode === "frame" ? 1 : 0 });
+    await new Promise(setImmediate);
+    const { created, sent } = worker.operations;
+    assert.equal(created.length, mode === "fresh" ? 1 : 0, mode);
+    read.resolve({ ...source, windowId: 12 });
+    const result = await request;
+    if (["paused", "changed", "switched"].includes(mode)) {
+      assert.equal(result.code, mode === "paused" ? "feature_disabled" : "user_cancelled");
+      assert.equal(created.length, 0);
+    } else {
+      assert.equal(created.length, 1);
+      const { active, windowId, index, openerTabId } = created[0].options;
+      assert.deepEqual([active, windowId, index, openerTabId], [false, mode === "fresh" ? 7 : 12, 4, 9]);
+    }
+    assert.ok(!sent.some(({ message }) => message.type === "PASTE_CONTEXT"));
+  }
+});
+
 test("remote transfer stops check both source and destination before opening a tab", async () => {
   const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
   for (const site of ["chatgpt", "claude", "*"]) {

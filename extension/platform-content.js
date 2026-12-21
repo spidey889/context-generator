@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-early-tab-v337";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-orb-warmup-v339";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1712,10 +1712,11 @@
     };
   }
 
-  function prepareDestinationTab(destinationId, trace = null) {
+  function prepareDestinationTab(destinationId, trace = null, pickerUrl = null) {
     markTransferTrace(trace, "tab open start", { destination: destinationId });
     return notifyBackground({
       type: "PREPARE_DESTINATION",
+      ...(pickerUrl ? { pickerClickedAt: trace.startedAtEpoch, pickerUrl } : {}),
       destination: destinationId,
       transferId: trace?.id || null,
       deadlineAt: trace?.deadlineAt
@@ -8716,7 +8717,7 @@
         if (isRunning || !isDestinationSheetOpen()) return;
         const origin = event.detail > 0 && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
           ? { centerX: event.clientX, centerY: event.clientY } : null;
-        startDestinationTransfer(option.id, button, origin);
+        startDestinationTransfer(option.id, button, origin, event.isTrusted === true);
       });
 
       grid.appendChild(button);
@@ -8841,6 +8842,10 @@
       return;
     }
 
+    // Wake the worker and hint connections before layout. Only selection
+    // opens a tab. History reads still wait for first paint.
+    void refreshRemoteControls(true);
+    try { warmDestinationConnections(); } catch { /* Optional hints must never block the picker. */ }
     const sheet = ensureDestinationSheet();
     const backdrop = ensureDestinationSheetBackdrop();
     clearTimeout(destinationSheetHideTimer);
@@ -8889,9 +8894,6 @@
     if (openOnly || document.activeElement === bubble || document.activeElement === document.body || reducedMotion) {
       sheet.focus?.({ preventScroll: true });
     }
-    // Warm only the worker’s settings cache. This does not select a destination,
-    // start a transfer, or create a tab. Selection uses the local snapshot.
-    void refreshRemoteControls(true);
     scheduleDestinationPickerWarmup();
   }
 
@@ -8907,7 +8909,6 @@
         if (isRunning || !isDestinationSheetOpen()
             || destinationSheetPathname !== window.location.pathname
             || sourceUrl !== window.location.href || pickerJsonCapture) return;
-        warmDestinationConnections();
         startPickerJsonCapture();
       }, 0);
     });
@@ -9086,13 +9087,15 @@
     if (!head) return;
 
     Object.entries(PLATFORMS)
-      .filter(([id]) => id !== currentPlatform.id)
       .forEach(([id, platform]) => {
         const origin = getUrlOrigin(platform.url);
         if (!origin) return;
 
         const idValue = `context-generator-preconnect-${id}`;
-        if (document.getElementById(idValue)) return;
+        // The previous connection can expire while a long-lived chat stays open.
+        const previous = document.getElementById(idValue);
+        if (previous && previous.dataset.contextGeneratorOwned !== "true") return;
+        previous?.remove();
 
         const link = document.createElement("link");
         link.id = idValue;
@@ -9578,7 +9581,7 @@
     }
   }
 
-  async function startDestinationTransfer(destinationId, selectedTile = null, pressOrigin = null) {
+  async function startDestinationTransfer(destinationId, selectedTile = null, pressOrigin = null, pickerClick = false) {
     const trace = beginTransferAttempt(destinationId, "destination tile");
     if (!trace) return;
     markTransferTrace(trace, "destination click", { destination: destinationId });
@@ -9594,9 +9597,11 @@
         rejectEmptyChat();
         return;
       }
-      // Dispatch before card layout on a warm click. The worker still checks
-      // the live source tab, destination policy and cancellation before create.
-      const earlyTab = remoteControlsReady ? null : prepareDestinationTab(destinationId, trace);
+      // Keep the click-time URL even if local settings are still restoring.
+      const pickerUrl = pickerClick ? sourceUrl : null;
+      // A trusted selection can reach the worker during page startup. The worker
+      // independently restores saved stops before creating any background tab.
+      const earlyTab = remoteControlsReady && !pickerClick ? null : prepareDestinationTab(destinationId, trace, pickerUrl);
       showOverlay(destinationId, { replacePicker: true, checkingSource: true, selectedTile, pressOrigin });
       await remoteControlsReady;
       checkTransferDeadline(trace);
@@ -9614,7 +9619,7 @@
       // Only DOM capture needs this count to authorize navigation. In the native
       // case start the background tab before scanning the page for diagnostics.
       const renderedTurns = useNativeCapture ? null : (earlyTab ? initialTurns : null) ?? getDetectedConversationMessageCount();
-      const preparedDestinationPromise = earlyTab ?? (useNativeCapture || renderedTurns > 0 ? prepareDestinationTab(destinationId, trace) : null);
+      const preparedDestinationPromise = earlyTab ?? (useNativeCapture || renderedTurns > 0 ? prepareDestinationTab(destinationId, trace, pickerUrl) : null);
       updateTransferDiagnostics(trace, { source_saved: hasSavedConversation,
         speed_enabled: jsonCaptureEnabled(), json_attempted: useNativeCapture,
         initial_rendered_turns: renderedTurns ?? getDetectedConversationMessageCount() });

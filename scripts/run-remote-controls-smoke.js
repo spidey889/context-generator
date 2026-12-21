@@ -6,7 +6,7 @@ const path = require("node:path");
 const os = require("node:os");
 const http = require("node:http");
 const { defaults, STORAGE_KEY, ALARM } = require("../extension/remote-controls");
-const { CdpSession, createSmokeExtension, startBrave, getTargets, waitFor,
+const { CdpSession, createSmokeExtension, dispatchTrustedFixtureInput, startBrave, getTargets, waitFor,
   waitForProcessExit, providerPlacementFixture } = require("./run-extension-smoke");
 
 async function run() {
@@ -92,15 +92,42 @@ async function run() {
 
     // Hold a due refresh across the real picker and destination write. Waiting
     // for the request to time out must not count as success.
+    // Brave keeps the original sender.url when a chat changes without a reload.
+    await page.evaluate('history.pushState({}, "", "/a/chat/s/new-chat" + location.search)');
+    // Observe the opening click before the deferred history read.
+    await page.evaluate(`document.getElementById("context-generator-bubble").addEventListener("click", () => {
+      window.__hints = [...document.querySelectorAll('link[rel="preconnect"][id^="context-generator-preconnect-"]')]
+        .map(link => link.id.split("-").pop()).sort();
+    }, { once: true })`);
     stall = true;
     await worker.evaluate(`chrome.alarms.create(${JSON.stringify(ALARM)}, {when: Date.now()+150})`);
     await waitFor(() => heldResponse, "pending controls refresh");
+    await dispatchTrustedFixtureInput(page, { selector: "#context-generator-bubble" });
     await page.evaluate(`(() => {
-      document.getElementById("context-generator-bubble").click();
-      [...document.querySelectorAll(".context-generator-destination-tile")]
-        .find(tile => tile.textContent.includes("Claude")).click();
-    })()`, context);
+      const tile = [...document.querySelectorAll(".context-generator-destination-tile")]
+        .find(tile => tile.textContent.includes("Claude"));
+      tile.dataset.smokeTarget = "claude";
+      tile.addEventListener("click", () => { window.__clickedAt = Date.now(); }, { capture: true, once: true });
+    })()`);
+    await worker.evaluate(`(() => {
+      const create = chrome.tabs.create, get = chrome.tabs.get;
+      let reads = 0;
+      chrome.tabs.get = (...args) => { reads++; return get.apply(chrome.tabs, args); };
+      chrome.tabs.create = (...args) => {
+        globalThis.__tabProbe = { at: Date.now(), reads, active: args[0].active };
+        chrome.tabs.create = create;
+        chrome.tabs.get = get;
+        return create.apply(chrome.tabs, args);
+      };
+    })()`);
+    assert.deepEqual(await page.evaluate("window.__hints"),
+      ["chatgpt", "claude", "deepseek", "gemini", "grok"]);
+    assert.equal((await getTargets(port)).filter(t => t.type === "page" && t.url.includes("/destination")).length, 0);
+    await dispatchTrustedFixtureInput(page, { selector: '[data-smoke-target="claude"]' });
     const opened = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page" && t.url.includes("/destination")), "destination during refresh");
+    const probe = await worker.evaluate("globalThis.__tabProbe");
+    assert.equal(probe.active, false);
+    console.log("Click to inactive tab request (ms):", probe.at - await page.evaluate("window.__clickedAt"), "prior tab reads:", probe.reads);
     const draft = await CdpSession.connect(opened.webSocketDebuggerUrl);
     try {
       await waitFor(() => draft.evaluate(`document.querySelector("textarea")?.value.includes(${JSON.stringify(sourceText)})`), "draft before controls return");

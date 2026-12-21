@@ -1771,7 +1771,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === "PREPARE_DESTINATION") {
-    prepareDestination(message.destination, message.deadlineAt, sender?.tab, message.transferId)
+    const source = sender?.tab;
+    const pickerClickedAt = Number.isSafeInteger(message.pickerClickedAt) && typeof message.pickerUrl === "string"
+      && sender?.id === chrome.runtime.id
+      && sender.frameId === 0 && typeof sender.url === "string" && getPlatformFromUrl(sender.url)
+      ? message.pickerClickedAt : null;
+    // On a pushState chat switch Brave can retain the original document URL
+    // in sender.url. Compare the selected chat with the browser's tab instead.
+    if (pickerClickedAt && (getPlatformFromUrl(sender.url) !== getPlatformFromUrl(source?.url)
+        || !sameSourceChat(message.pickerUrl, source?.url)
+        || (source.pendingUrl && !sameSourceChat(message.pickerUrl, source.pendingUrl)))) {
+      sendResponse({ ok: false, code: "user_cancelled", error: "Transfer cancelled." });
+      return false;
+    }
+    prepareDestination(message.destination, message.deadlineAt, source, message.transferId, pickerClickedAt)
       .then((result) => sendResponse({ ok: true, tabId: result.tabId, timing: result.timing }))
       .catch((error) => {
         if (error.code !== "user_cancelled") console.error("[Context Generator Relay]", error);
@@ -2985,7 +2998,7 @@ function recordDestinationObservation(operation, event, changes = {}, { destinat
   } catch { /* Optional diagnosis must not alter native tab operations. */ }
 }
 
-async function prepareDestination(destinationId, deadlineAt = null, sourceTab = null, transferId = null) {
+async function prepareDestination(destinationId, deadlineAt = null, sourceTab = null, transferId = null, pickerClickedAt = null) {
   const operation = getTransferOperation(transferId, sourceTab, deadlineAt);
   if (operation) {
     operation.destinationId = destinationId;
@@ -3002,7 +3015,14 @@ async function prepareDestination(destinationId, deadlineAt = null, sourceTab = 
     }
 
     const openedAt = Date.now();
-    const destinationTabId = await createDestinationTab(destination, { active: false, sourceTab, deadlineAt, operation });
+    // Only reuse the browser's top-frame sender for this initial inactive tab.
+    // Count worker wake-up time too. Recovery and paste still re-read live tabs.
+    const age = Date.now() - pickerClickedAt;
+    const pickerSource = operation && pickerClickedAt && age >= 0 && age < 150
+      && sourceTab.active === true && sourceTab.status === "complete" && sourceTab.url && !sourceTab.pendingUrl
+      && Number.isInteger(sourceTab.windowId) && Number.isInteger(sourceTab.index) && sourceTab.index >= 0
+      ? sourceTab : null;
+    const destinationTabId = await createDestinationTab(destination, { active: false, sourceTab, deadlineAt, operation, pickerSource });
     if (destinationId === "chatgpt" && operation?.createdTabIds.has(destinationTabId)
         && !operation.controller.signal.aborted && !remoteFeatureDisabled("automaticPaste", operation.sourcePlatform, destinationId)) {
       operation.incomingPickerWarmup = { tabId: destinationTabId, openedAt, until: Math.min(operation.expiresAt, openedAt + 15000) };
@@ -3022,7 +3042,7 @@ async function createDestinationTab(destination, options = {}) {
   const openedAt = nowMs();
   recordDestinationObservation(options.operation, "destination_prepare", {}, { destination });
   try {
-    const checkedSource = await checkTransferSource(options.operation);
+    const checkedSource = options.pickerSource || await checkTransferSource(options.operation);
     let placement = {};
     if (Number.isInteger(options.sourceTab?.id)) {
       // The user can focus a different window while capture runs. Resolve the
