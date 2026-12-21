@@ -154,7 +154,7 @@ Route on the untrimmed captured JavaScript `String.length` before JSON escaping.
 
 | Captured length | Path | If generation fails |
 | --- | --- | --- |
-| Below 10,000 | Exact local carry. No summary request. | Paste recovery still applies |
+| Below 10,000 | Exact local carry. No summary request. | A ready picker capture counts and validates visible turns in one scan. A pending read checks again after it finishes. |
 | 10,000–350,000 | `/api/summarize` · ordinary provider chain | Eligible failures retain the verified transcript for delivery |
 | 350,001–2,000,000 | Same endpoint · primary OpenRouter model then one available TokenHarbor key | Same ordinary recovery |
 | 2,000,001–3,000,000 | `/api/summarize` · one complete flat transcript if the request and wrapped provider body fit | Signed parallel parts on eligible size or context limits; otherwise existing full-text manual copy |
@@ -293,6 +293,7 @@ A native insertion that emits a trusted input event in its composer and passes r
 - [platform-content.js](extension/platform-content.js) mounts the orb against each site's composer. Claude requires its inline toolbar. Other sites have validated placement fallbacks. Recheck site navigation, toolbar remounts, stale extension worlds and reserved space before editing CSS.
 - [Remote controls](extension/remote-controls.js) can independently disable transfers, the inline orb, JSON capture or automatic paste. The minute alarm and picker opening can refresh settings up to five seconds early. The minute interval schedules background renewal only. Worker startup restores local settings, then actions use the last valid decision even if a refresh is overdue or pending. Without saved settings the extension starts with all features enabled. A new stop can arrive after a transfer begins. Validated settings take effect in the worker without waiting for the serialized local cache write. Existing pages use cache changes to ask for the current worker decision, rather than applying an older saved setting. Compare [checked-in defaults](extension-controls.json) with live controls and the local cache. See [emergency controls](docs/emergency-controls.md) and [user notices](docs/user-notices.md).
 - For a local handoff, send the paste request as soon as the text and destination are ready. The 100 ms capture and 160 ms summary sweeps run in sequence alongside delivery. Hidden or reduced-motion tabs skip animation. A completed transfer can dismiss the card before the sweeps finish.
+- For local delivery to ChatGPT, Claude and Gemini, the worker checks the source while the focused composer gets its full 350 ms to restore any draft. It checks the source again immediately before sending the paste message.
 
 ## Telemetry and local receipts
 

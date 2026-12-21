@@ -1330,6 +1330,29 @@ test("focused delivery switches once and never reactivates after verification", 
   }
 });
 
+clockTest("local paste overlaps a slow source lookup with the full draft restoration interval", async () => {
+  const sourceTab = { id: 7, url: "https://chatgpt.com/c/source", windowId: 1 };
+  let focusedAt, lookupAt, pastedAt;
+  const worker = loadBackgroundForTransferTest({
+    sourceTab, preparedTab: { id: 41, url: "https://claude.ai/" }, useRealTimers: true,
+    windowUpdateImpl: async () => { focusedAt = Date.now(); },
+    tabGetImpl(id) {
+      if (id === 7 && focusedAt && !lookupAt) {
+        lookupAt = Date.now();
+        return new Promise(resolve => setTimeout(() => resolve(sourceTab), 200));
+      }
+    },
+    sendMessageImpl: async (_, message) => {
+      if (message.type === "PASTE_CONTEXT") pastedAt = Date.now();
+      return { ok: true };
+    }
+  });
+  const result = await worker.sendTransfer("claude", 41, false, null, sourceTab, "quick-local", true);
+  assert.equal(result.ok, true);
+  assert.equal(lookupAt, focusedAt);
+  assert.equal(pastedAt - focusedAt, 350);
+});
+
 test("local carries activate every destination before delivery, without waiting for an optional badge", async () => {
   for (const [destination, url] of [["chatgpt", "https://chatgpt.com/"], ["claude", "https://claude.ai/"],
     ["gemini", "https://gemini.google.com/app"], ["grok", "https://grok.com/"], ["deepseek", "https://chat.deepseek.com/"]]) {
