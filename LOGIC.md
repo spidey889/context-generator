@@ -311,6 +311,8 @@ The relay and Edge accept `extension_version` as the historical Store version `4
 
 ### Outbox and receipt recovery
 
+For slow tab opening or paste, [read the preparation and dispatch timings](docs/transfer-diagnostics.md). The extension includes worker receipt, placement, native creation, source reply and paste dispatch in existing diagnostic timelines. No separate reporting request is needed.
+
 Follow [queue and delivery](extension/background.js) from `persistActiveTransferTelemetry` through `appendTelemetryOutbox` and `flushTelemetryOutbox`. A source report, a durable local write and a committed database update are three different checkpoints.
 
 From `intent_started`, defer relay delivery per attempt until success, failure or cancellation. Keep the initial attempt and signed receipts in the local outbox. Intermediate progress updates the session recovery snapshot without repeatedly draining the queue. Summary requests still include permitted attribution. Paste can proceed while the worker queues a signed receipt. A worker restart or a missing final message after the operation expires can release unfinished progress for recovery.

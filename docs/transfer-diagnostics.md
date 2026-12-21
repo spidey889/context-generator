@@ -205,6 +205,17 @@ stack, extension ID and URL are discarded. Wrappers preserve inner evidence.
 observations from editor observations. An error without a known operation/cause
 remains unknown; route/size never justify inventing a cause.
 
+For slow transfers, read `prepared_diagnostics.events` in order. On trusted picker clicks the clock starts at selection. Other callers start at worker receipt.
+
+| Event | Meaning during tab preparation |
+| --- | --- |
+| `admission` | Worker received the tab request. |
+| `destination_prepare` | Settings check finished and source placement begins. |
+| `destination_open` | Browser tab creation requested. |
+| `completed` or `failure` | Browser returned a tab or preparation failed. A retry repeats placement and creation. |
+
+Top-level source `events.destination_open` marks the reply reaching the source. Compare `paste_start` to `message_send` for handoff time before dispatch. Compare the source dispatch-to-paste interval with `delivery_ms` to estimate time outside the worker. In `delivery_events`, `destination_prepare` starts the prepared-tab check before reuse or rejection. Recovery may replace the preparation record with the rejected tab's diagnosis.
+
 Source `events`, worker `delivery_events` and destination `paste_events` use
 separate elapsed clocks. Do not concatenate them as an exact global chronology.
 Each retains at most 32 entries. Retry storms preserve the first/latest entries,

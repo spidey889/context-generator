@@ -1825,12 +1825,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ ok: false, code: "user_cancelled", error: "Transfer cancelled." });
       return false;
     }
-    prepareDestination(message.destination, message.deadlineAt, source, message.transferId, pickerClickedAt)
+    const preparation = { version: 1 };
+    prepareDestination(message.destination, message.deadlineAt, source, message.transferId, pickerClickedAt, preparation)
       .then((result) => sendResponse({ ok: true, tabId: result.tabId, timing: result.timing }))
       .catch((error) => {
         if (error.code !== "user_cancelled") console.error("[Context Generator Relay]", error);
         sendResponse({ ok: false, error: error.message, code: error.code || "destination_open_failed",
-          diagnostics: getBackgroundFailureDiagnostics(error, "destination_prepare") });
+          diagnostics: { ...getBackgroundFailureDiagnostics(error, "destination_prepare"),
+            ...(preparation.events ? { events: preparation.events } : {}) } });
       });
 
     return true;
@@ -2691,7 +2693,10 @@ async function transferToDestinationObserved(
   let destinationTabId = null;
   let preparedAttempted = false;
 
-  if (preparedTabId) operation?.tabIds.add(preparedTabId);
+  if (preparedTabId) {
+    operation?.tabIds.add(preparedTabId);
+    globalThis.CapTransferDiagnostics?.event(trace.diagnostics, "destination_prepare", nowMs() - trace.startedAt, "delivery_events");
+  }
   if (preparedTabId && await isPreparedDestinationTabUsable(preparedTabId, destinationId, operation, trace.diagnostics, true)) {
     if (trace.localDirect) checkTransferOperation(operation);
     else await checkTransferSource(operation);
@@ -3045,8 +3050,12 @@ function recordDestinationObservation(operation, event, changes = {}, { destinat
   } catch { /* Optional diagnosis must not alter native tab operations. */ }
 }
 
-async function prepareDestination(destinationId, deadlineAt = null, sourceTab = null, transferId = null, pickerClickedAt = null) {
+async function prepareDestination(destinationId, deadlineAt = null, sourceTab = null, transferId = null, pickerClickedAt = null, preparation = { version: 1 }) {
   const receivedAt = Date.now();
+  // A picker click supplies the shared origin. Other callers start at worker receipt.
+  const origin = pickerClickedAt || receivedAt;
+  const checkpoint = event => globalThis.CapTransferDiagnostics?.event(preparation, event, Date.now() - origin);
+  checkpoint("admission");
   const operation = getTransferOperation(transferId, sourceTab, deadlineAt);
   if (operation) {
     operation.destinationId = destinationId;
@@ -3073,7 +3082,7 @@ async function prepareDestination(destinationId, deadlineAt = null, sourceTab = 
     const timing = { controlsMs: Math.max(0, Date.now() - receivedAt), placementMs: 0, createMs: 0, createAttempts: 0 };
     if (pickerClickedAt) timing.clickToWorkerMs = Math.max(0, receivedAt - pickerClickedAt);
     const destinationTabId = await createDestinationTab(destination, { active: false, sourceTab, deadlineAt, operation, pickerSource, timing,
-      retryRejectedCreate: Boolean(operation && pickerClickedAt) });
+      checkpoint, retryRejectedCreate: Boolean(operation && pickerClickedAt) });
     if (destinationId === "chatgpt" && operation?.createdTabIds.has(destinationTabId)
         && !operation.controller.signal.aborted && !remoteFeatureDisabled("automaticPaste", operation.sourcePlatform, destinationId)) {
       operation.incomingPickerWarmup = { tabId: destinationTabId, openedAt, until: Math.min(operation.expiresAt, openedAt + 15000) };
@@ -3082,8 +3091,11 @@ async function prepareDestination(destinationId, deadlineAt = null, sourceTab = 
     warmDestinationTab(destinationTabId, destination, operation);
     return {
       tabId: destinationTabId,
-      timing: { ...timing, openMs, tabId: destinationTabId }
+      timing: { ...timing, openMs, tabId: destinationTabId, preparation }
     };
+  } catch (error) {
+    checkpoint("failure");
+    throw error;
   } finally {
     if (operation) delete operation.preparingSourceUrl;
   }
@@ -3091,6 +3103,7 @@ async function prepareDestination(destinationId, deadlineAt = null, sourceTab = 
 
 async function createDestinationTab(destination, options = {}) {
   const openedAt = nowMs();
+  options.checkpoint?.("destination_prepare");
   recordDestinationObservation(options.operation, "destination_prepare", {}, { destination });
   try {
     const checkedSource = options.pickerSource || await checkTransferSource(options.operation);
@@ -3118,15 +3131,18 @@ async function createDestinationTab(destination, options = {}) {
       options.timing.createAttempts++;
     }
     try {
+      options.checkpoint?.("destination_open");
       destinationTab = await chrome.tabs.create({
         url: destination.url,
         active: options.active !== false,
         ...placement
       });
+      options.checkpoint?.("completed");
     } catch (error) {
       // Only a rejected native create can be retried. A slow or missing worker
       // reply may already own a tab. Refresh placement and all guards once.
       if (!options.retryRejectedCreate) throw error;
+      options.checkpoint?.("failure");
       return createDestinationTab(destination, { ...options, pickerSource: null, retryRejectedCreate: false });
     } finally {
       if (options.timing) options.timing.createMs += Math.round(nowMs() - requestedAt);
