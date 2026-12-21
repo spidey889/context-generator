@@ -129,7 +129,7 @@ test("large pickers skip optional history warmup but still read the whole source
 
 // Run the tile, page and worker handlers with the clock frozen. Release only
 // prerequisites; the native create must happen while optional work is still held.
-test("destination picker opens one authorized background tab without waiting on stale page startup", async t => {
+test("picker uses saved controls without waiting for network or stale page startup", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
   const controls = require("../extension/remote-controls");
   const drain = () => new Promise(setImmediate);
@@ -152,7 +152,7 @@ test("destination picker opens one authorized background tab without waiting on 
     const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", remoteControls: true,
       storageGet: () => pageCache.promise,
       runtimeSendMessage: async message => {
-        if (message.type === "GET_REMOTE_CONTROLS") checks++;
+        if (message.type === "GET_REMOTE_CONTROLS" && message.prewarm === true) checks++;
         if (["GET_REMOTE_CONTROLS", "PREPARE_DESTINATION"].includes(message.type)) return worker.request(message, sender);
         return { ok: true };
       }
@@ -182,13 +182,14 @@ test("destination picker opens one authorized background tab without waiting on 
       assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Checking chat");
       await drain();
       if (!warm) {
-        assert.equal(worker.operations.gotten.includes(source.id), false, "pending worker policy is not permission");
-        workerCache.resolve({}); // No valid worker cache: the real client must fetch.
+        assert.equal(worker.operations.gotten.includes(source.id), false, "restore local controls before using defaults");
+        workerCache.resolve(paused ? { [controls.STORAGE_KEY]: {
+          config: { version: 1, disabled: { transfers: ["*"] } }, checkedAt: 0
+        } } : {});
         await drain();
         assert.equal(fetches, 1, "both clicks and warmup share the worker check");
         assert.deepEqual(worker.operations.created, []);
-        policy.resolve(Response.json(paused ? { version: 1, disabled: { transfers: ["*"] } } : allow));
-        await drain();
+        // Keep the network pending through the create or the saved rejection.
       }
       assert.equal(fetches, warm ? 0 : 1);
       assert.equal(handoff.getAttribute("aria-hidden") === "false", !paused,
@@ -216,6 +217,7 @@ test("destination picker opens one authorized background tab without waiting on 
     } finally {
       hooks.teardownContextGeneratorInstance();
       loadedInstances.delete(hooks);
+      policy.resolve(Response.json(allow));
       pageCache.resolve(cached);
     }
   }
@@ -228,9 +230,10 @@ clockTest("a source that becomes empty after selection never claims or announces
     const settings = Promise.withResolvers();
     const sent = [];
     const hooks = loadPlatformContent(turns, "chatgpt.com", { pathname, remoteControls: true,
+      storageGet: () => settings.promise,
       runtimeSendMessage: async message => {
         sent.push(message);
-        if (message.type === "GET_REMOTE_CONTROLS") return settings.promise;
+        if (message.type === "GET_REMOTE_CONTROLS") return undefined;
         return { ok: true };
       }
     });
@@ -252,7 +255,7 @@ clockTest("a source that becomes empty after selection never claims or announces
     assert.ok(stages.every(stage => stage.dataset.state === "upcoming"));
     turns.length = 0;
     const config = pathname === "/" ? defaults() : { version: 1, disabled: { jsonCapture: ["chatgpt"] } };
-    settings.resolve({ ok: true, config });
+    settings.resolve({ [require("../extension/remote-controls").STORAGE_KEY]: { config } });
     await new Promise(setImmediate);
     assert.equal(handoff.style.display, "none", "rejected checking state must disappear without fading");
     assert.equal(label.textContent, "Checking chat", "this rejected transfer never enters capture");
@@ -454,15 +457,15 @@ test("late controls cache updates and older replies cannot clear a newer worker 
   assert.equal(requestsAfterStaleSave, 1, "cache notification must consult the current worker decision");
 });
 
-test("waiting for the first controls reply cannot grant paste permission to a different conversation", async () => {
+test("restoring local controls cannot grant paste permission to a different conversation", async () => {
   let reply;
   const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
   const hooks = loadPlatformContent([editor], "claude.ai", { remoteControls: true,
-    runtimeSendMessage: message => message.type === "GET_REMOTE_CONTROLS" ? new Promise(resolve => { reply = resolve; }) : Promise.resolve({ ok: true }) });
+    storageGet: () => new Promise(resolve => { reply = resolve; }) });
   const observed = hooks.pasteIntoPlatform("Never paste into another chat", "claude").then(() => null, error => error);
   await new Promise(setImmediate);
   hooks.navigate("/chat/other");
-  reply({ ok: true, config: { version: 1, disabled: {} } });
+  reply({});
   assert.equal((await observed).code, "conversation_changed");
   assert.equal(editor.value, "");
 });

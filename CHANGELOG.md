@@ -4,6 +4,16 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-21
+
+- **Refresh emergency settings in the background.** After restoring #441 in #459, we brought over the two settings changes tested on #414.
+  A minute alarm could arrive just before the previous check expired and skip renewal. The alarm and picker opening can now refresh up to five seconds early.
+  Early renewal alone still left “Checking chat” waiting when the cache was cold, overdue or the server was slow.
+  The worker now restores saved controls locally and refreshes them in the background. The picker and paste handler can proceed while a request is pending.
+  Existing pauses remain effective through restarts and outages. With no saved settings the extension uses the enabled defaults until it receives an update.
+  This accepts a delay in applying newly published stops. A draft already pasted before a stop arrives stays in place.
+  Regression coverage holds a settings response through destination creation and paste, checks saved pauses after restart and exercises later updates.
+
 ## 2026-12-20
 
 - **Use the Gemini race on the live route after the compatible backend is released.** Flash 3.6 and Gemini 4 Hydrogen now race by default when production reaches Gemini on a chat through 350,000 characters. The free providers stay first, and Flash-Lite remains the fallback only if both fail and funded time and quota allow.

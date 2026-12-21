@@ -16,7 +16,7 @@ function harness({ storage = {}, fetchImpl = async () => json(stopped), save, ..
   } } };
   const client = create({ chrome, endpoint: () => "https://example.invalid/extension-controls.json",
     now: () => time, fetchImpl: (...args) => { calls.push(args); return fetchImpl(...args); }, ...options });
-  return { client, calls, storage, advance: () => { time += INTERVAL_MS; } };
+  return { client, calls, storage, advance: (ms = INTERVAL_MS) => { time += ms; } };
 }
 
 test("controls accept only packaged features and sites; missing lists enable and explicit invalid lists reject", () => {
@@ -43,6 +43,139 @@ test("anonymous bounded checks deduplicate across tabs and persist across worker
   assert.equal(options.body, undefined); assert.deepEqual(options.headers, {});
   const restart = harness({ storage: h.storage, fetchImpl: () => assert.fail("fresh durable cache must avoid a request") });
   assert.deepEqual(await restart.client.refresh(), one);
+});
+
+test("a minute alarm arriving just before expiry renews without stalling a still-fresh transfer", async () => {
+  const update = Promise.withResolvers();
+  let n = 0;
+  const h = harness({ fetchImpl: () => ++n === 1 ? json(defaults()) : update.promise });
+  await h.client.refresh();
+  h.advance(INTERVAL_MS - 1000);
+  const worker = require("./helpers/background-transfer").loadBackgroundForTransferTest({ remoteClient: h.client });
+  worker.lifecycle.alarm({ name: controls.ALARM });
+  assert.deepEqual(await h.client.refresh(), defaults(), "the previous allow is still fresh");
+  assert.equal(h.calls.length, 2, "the alarm did not silently skip the next minute");
+  h.advance(1001);
+  let resolved = false;
+  const click = h.client.refresh().then(config => { resolved = true; return config; });
+  await new Promise(setImmediate);
+  assert.equal(resolved, false, "no expired allow while the renewal is pending");
+  update.resolve(json(stopped));
+  assert.deepEqual(await click, validate(stopped));
+  h.advance(5000);
+  assert.deepEqual(await h.client.refresh(), validate(stopped));
+  assert.equal(h.calls.length, 2, "no duplicate fetch or cold wait on the next click");
+});
+
+test("a failed early alarm retries in the background while the saved allow permits one paste", async () => {
+  const { loadBackgroundForTransferTest } = require("./helpers/background-transfer");
+  const source = { id: 5, url: "https://chatgpt.com/c/source", index: 0, windowId: 1 };
+  const drain = () => new Promise(setImmediate);
+  const h = harness({ fetchImpl: () => {
+    if (h.calls.length === 1) return json(defaults());
+    throw new Error("offline during early renewal");
+  } });
+  await h.client.refresh();
+  h.advance(INTERVAL_MS - 1000);
+  const worker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: h.client });
+  worker.lifecycle.alarm({ name: controls.ALARM });
+  await drain();
+  assert.equal(h.calls.length, 2, "the alarm attempted to renew before expiry");
+  await Promise.all(Array.from({ length: 12 }, () => h.client.refresh({ proactive: true })));
+  assert.equal(h.calls.length, 2, "the outage cannot make picker intents restart the early request");
+  assert.deepEqual(await h.client.refresh(), defaults(), "the original allow is still valid before expiry");
+  await drain();
+
+  const recovered = Promise.withResolvers();
+  const restart = harness({ storage: h.storage, fetchImpl: () => recovered.promise });
+  restart.advance(INTERVAL_MS);
+  const restartedWorker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: restart.client });
+  const transfer = restartedWorker.sendTransfer("gemini", null, false, null, source, "retry-test", true);
+  assert.equal((await transfer).ok, true);
+  assert.equal(restart.calls.length, 1, "retry in the background after expiry");
+  assert.equal(restart.calls[0][1].signal.aborted, false, "paste did not wait for settings timeout");
+  const pastes = () => restartedWorker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT");
+  assert.equal(pastes().length, 1, "deliver before the server replies");
+  recovered.resolve(json(stopped));
+  await drain();
+  assert.equal((await restartedWorker.prepare("gemini", source)).code, "feature_disabled");
+  assert.equal(pastes().length, 1);
+});
+
+test("a saved stop remains active across expiry and restart while background renewal retries", async () => {
+  const { loadBackgroundForTransferTest } = require("./helpers/background-transfer");
+  const source = { id: 5, url: "https://chatgpt.com/c/source", index: 0, windowId: 1 };
+  const drain = () => new Promise(setImmediate);
+  for (const restart of [false, true]) {
+    const early = Promise.withResolvers();
+    const recovered = Promise.withResolvers();
+    const h = harness({ fetchImpl: () => {
+      if (h.calls.length === 1) return json(stopped);
+      if (h.calls.length === 2) return early.promise;
+      return recovered.promise;
+    } });
+    await h.client.refresh();
+    h.advance(INTERVAL_MS - 1000);
+    const firstWorker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: h.client });
+    firstWorker.lifecycle.alarm({ name: controls.ALARM });
+    await drain();
+    assert.equal(h.calls.length, 2);
+    h.advance(1000);
+    let active = h, worker = firstWorker, attempts;
+    const click = () => [worker.prepare("gemini", source),
+      worker.sendTransfer("gemini", null, false, null, source, "retry-crossing-expiry", true)];
+    if (!restart) attempts = click();
+    await drain();
+    assert.equal(h.calls.length, 2, "share the running request rather than opening a tab");
+    assert.equal(firstWorker.operations.created.length, 0);
+    early.reject(new Error("early renewal timed out after freshness expired"));
+    await drain();
+    if (restart) {
+      active = harness({ storage: h.storage, fetchImpl: () => recovered.promise });
+      active.advance(INTERVAL_MS);
+      worker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: active.client });
+      attempts = click();
+      await drain();
+    }
+    const expected = restart ? 1 : 3;
+    const requested = active.calls.length;
+    const openedBeforeDecision = worker.operations.created.length;
+    recovered.resolve(json(defaults()));
+    assert.equal(requested, expected, "crossing the expiry must not spend the next real check");
+    assert.equal(openedBeforeDecision, 0);
+    assert.deepEqual((await Promise.all(attempts)).map(r => r.code), ["feature_disabled", "feature_disabled"]);
+    assert.equal(worker.operations.created.length, 0);
+    assert.equal(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 0);
+  }
+});
+
+test("a due failure after a crossed renewal restores the offline throttle and retains a known stop", async () => {
+  const early = Promise.withResolvers();
+  const h = harness({ fetchImpl: () => {
+    if (h.calls.length === 1) return json(stopped);
+    if (h.calls.length === 2) return early.promise;
+    throw new Error("still offline");
+  } });
+  await h.client.refresh();
+  h.advance(INTERVAL_MS - 1000);
+  const renewal = h.client.refresh({ proactive: true });
+  await new Promise(setImmediate);
+  h.advance(1001);
+  const click = h.client.refresh();
+  await new Promise(setImmediate);
+  early.reject(new Error("renewal failed past expiry"));
+  await renewal;
+  assert.deepEqual(await click, validate(stopped));
+  assert.equal(h.calls.length, 3, "one due attempt follows the failed early renewal");
+  await new Promise(setImmediate);
+  const restart = harness({ storage: h.storage, fetchImpl: () => assert.fail("ordinary failure must retain its retry throttle") });
+  restart.advance(INTERVAL_MS + 1);
+  for (const client of [h.client, restart.client]) {
+    assert.deepEqual(await client.refresh(), validate(stopped));
+    assert.deepEqual(await client.refresh({ proactive: true }), validate(stopped));
+  }
+  assert.equal(h.calls.length, 3);
+  assert.equal(restart.calls.length, 0);
 });
 
 test("stalled cache saves never block a newer pause and write only the latest waiting snapshot", async () => {
@@ -116,6 +249,7 @@ test("HTTP, malformed, oversize and offline responses cannot undo a cached stop;
     const h = harness({ storage: { [STORAGE_KEY]: { config: stopped, checkedAt: 1 } }, fetchImpl });
     assert.deepEqual(await h.client.refresh(), validate(stopped));
     assert.deepEqual(h.storage[STORAGE_KEY].config, validate(stopped));
+    assert.equal(h.storage[STORAGE_KEY].checkedAt, 1, "a failed renewal cannot advance the last successful check");
     await h.client.refresh(); assert.equal(h.calls.length, 1, "failures also respect the one-minute retry limit");
   }
   const h = harness({ storage: { [STORAGE_KEY]: { config: stopped, checkedAt: 1 } }, fetchImpl: () => json(defaults()) });

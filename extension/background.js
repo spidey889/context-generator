@@ -182,7 +182,9 @@ function remoteDisabledError(feature) {
 }
 
 async function checkRemoteControls(feature, ...platforms) {
-  await remoteControls?.refresh();
+  // Restore saved stops once per worker lifetime. Network renewal never gates an action.
+  await remoteControls?.ready;
+  remoteControls?.refresh().catch(() => {});
   if (remoteFeatureDisabled("transfers", ...platforms)) throw remoteDisabledError("transfers");
   if (remoteFeatureDisabled(feature, ...platforms)) throw remoteDisabledError(feature);
 }
@@ -430,7 +432,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm?.name === globalThis.CapRemoteControls?.ALARM) remoteControls?.refresh().catch(() => {});
+  if (alarm?.name === globalThis.CapRemoteControls?.ALARM) remoteControls?.refresh({ proactive: true }).catch(() => {});
   if (alarm?.name === RAW_TRANSCRIPT_EXPIRY_ALARM) expireStoredRawTranscript();
   if (alarm?.name === TELEMETRY_RETRY_ALARM) initializeTelemetryDelivery();
 });
@@ -1542,8 +1544,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         || !getPlatformFromUrl(sender.url || sender.tab.url)) {
       sendResponse({ ok: false }); return false;
     }
-    Promise.resolve(remoteControls?.refresh()).then(config => sendResponse({ ok: true,
-      config: config || globalThis.CapRemoteControls?.defaults() })).catch(() => sendResponse({ ok: false }));
+    // Return the worker's saved decision even if the network is offline or slow.
+    remoteControls?.refresh({ proactive: message.prewarm === true }).catch(() => {});
+    Promise.resolve(remoteControls?.ready).then(() => sendResponse({ ok: true,
+      config: remoteControls?.current() || globalThis.CapRemoteControls?.defaults() })).catch(() => sendResponse({ ok: false }));
     return true;
   }
   if (message?.type === "CHECK_USER_NOTICES" || message?.type === "DISMISS_USER_NOTICE") {
