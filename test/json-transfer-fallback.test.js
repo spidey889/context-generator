@@ -92,17 +92,18 @@ test("trusted destination clicks request one background tab even during page sta
     const settings = deferred();
     context.remoteControlsReady = settings.promise;
     const order = [];
+    context.startTransferTelemetry = () => order.push("report");
     context.prepareDestinationTab = (id, trace, url) => {
       order.push([id, url]);
       return Promise.resolve({ tabId: 42 });
     };
     context.showOverlay = () => order.push("card");
     const transfer = context.start(platform, null, null, true);
-    assert.deepEqual(order, [[platform, context.window.location.href], "card"]);
+    assert.deepEqual(order, [[platform, context.window.location.href], "report", "card"]);
     assert.equal(calls.json + calls.dom, 0);
     settings.resolve();
     await transfer;
-    assert.equal(order.length, 2);
+    assert.equal(order.length, 3);
     assert.equal(calls.flows.length, 1);
   }
 });
