@@ -6,7 +6,7 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-21
 
-- **Reduce work on short transfers.** When the picker has already captured fewer than 10,000 characters, selection validates visible history and counts turns in one scan instead of three. Pending reads still check for edits after completion. Local delivery overlaps a source-tab lookup with the existing draft restoration wait on ChatGPT, Claude and Gemini. The cutoff and exact local text are unchanged.
+- **Reduce repeated work on transfers.** Selection validates visible history and counts turns in one scan for every ready picker capture. This first reduced short chats from three scans to one, then removed the second scan for chats of 10,000 characters and above. Pending reads still check for edits after completion. Local delivery overlaps a source-tab lookup with the existing draft restoration wait on ChatGPT, Claude and Gemini. The cutoff and exact local text are unchanged.
 
 - **Request the background tab on selection, including after switching chats.** A trusted click could finish a short summary and then cancel without opening a tab in the Desktop test build.
   In Brave, switching chats with `pushState` left the original page in `sender.url` while the browser tab showed the new chat. Comparing those paths rejected a legitimate selection.
