@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-confirm-empty-cancelled-tab-v329";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-early-controls-414";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -596,12 +596,12 @@
     scheduleFloatingButtonUpdate();
   }
 
-  async function refreshRemoteControls() {
+  async function refreshRemoteControls(prewarm = false) {
     if (!globalThis.CapRemoteControls) return false;
     const request = ++remoteControlsRequest;
     let timer;
     try {
-      const result = await Promise.race([extensionRuntime.sendMessage({ type: "GET_REMOTE_CONTROLS" }),
+      const result = await Promise.race([extensionRuntime.sendMessage({ type: "GET_REMOTE_CONTROLS", ...(prewarm ? { prewarm: true } : {}) }),
         new Promise(resolve => { timer = setTimeout(() => resolve(null), 4000); })]);
       if (!result?.ok || !globalThis.CapRemoteControls.validate(result.config)) return false;
       if (request > remoteControlsApplied) {
@@ -8884,7 +8884,7 @@
     }
     // Warm only the worker’s settings cache. This does not select a destination,
     // start a transfer, or create a tab. A later click still asks for current policy.
-    void refreshRemoteControls();
+    void refreshRemoteControls(true);
     scheduleDestinationPickerWarmup();
   }
 

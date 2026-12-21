@@ -430,7 +430,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm?.name === globalThis.CapRemoteControls?.ALARM) remoteControls?.refresh().catch(() => {});
+  if (alarm?.name === globalThis.CapRemoteControls?.ALARM) remoteControls?.refresh({ proactive: true }).catch(() => {});
   if (alarm?.name === RAW_TRANSCRIPT_EXPIRY_ALARM) expireStoredRawTranscript();
   if (alarm?.name === TELEMETRY_RETRY_ALARM) initializeTelemetryDelivery();
 });
@@ -1542,6 +1542,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         || !getPlatformFromUrl(sender.url || sender.tab.url)) {
       sendResponse({ ok: false }); return false;
     }
+    // Intent may begin a renewal, but its page reply follows the same freshness
+    // rule as any other request. An older prewarm reply must not arrive with a
+    // newer policy after a later selection already used a still-valid answer.
+    if (message.prewarm === true) remoteControls?.refresh({ proactive: true }).catch(() => {});
     Promise.resolve(remoteControls?.refresh()).then(config => sendResponse({ ok: true,
       config: config || globalThis.CapRemoteControls?.defaults() })).catch(() => sendResponse({ ok: false }));
     return true;

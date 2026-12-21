@@ -42,7 +42,10 @@ async function run() {
     const controlsPath = path.join(extension, "remote-controls.js");
     const controlsSource = await fs.readFile(controlsPath, "utf8");
     assert.ok(controlsSource.includes("const INTERVAL_MS = 60000;"));
-    await fs.writeFile(controlsPath, controlsSource.replace("const INTERVAL_MS = 60000;", "const INTERVAL_MS = 50;"));
+    assert.ok(controlsSource.includes("const RENEW_AHEAD_MS = 5000;"));
+    await fs.writeFile(controlsPath, controlsSource
+      .replace("const INTERVAL_MS = 60000;", "const INTERVAL_MS = 50;")
+      .replace("const RENEW_AHEAD_MS = 5000;", "const RENEW_AHEAD_MS = 5;"));
     const profile = path.join(temp, "profile");
     const started = await startBrave(profile, [`--disable-extensions-except=${extension}`,
       `--load-extension=${extension}`, "--remote-debugging-port=0", "--remote-allow-origins=*", "--no-first-run",
@@ -59,12 +62,19 @@ async function run() {
     const orbVisible = () => page.evaluate('!!document.getElementById("context-generator-bubble")?.getBoundingClientRect().width', context);
     await waitFor(orbVisible, "initial orb");
     const readStored = () => worker.evaluate(`chrome.storage.local.get(${JSON.stringify(STORAGE_KEY)}).then(s=>s[${JSON.stringify(STORAGE_KEY)}])`);
-    async function update(next) {
+    async function update(next, { rejected = false } = {}) {
       config = next;
       const previous = checks;
       const before = await readStored();
       await worker.evaluate(`chrome.alarms.create(${JSON.stringify(ALARM)}, {when: Date.now()+150})`);
-      await waitFor(async () => checks > previous && (await readStored())?.checkedAt !== before?.checkedAt, "alarm refresh and durable settings");
+      const after = await waitFor(async () => {
+        const state = await readStored();
+        if (!state || checks <= previous) return null;
+        return (rejected ? state.failedAt > (before?.failedAt || 0) : state.checkedAt > (before?.checkedAt || 0))
+          ? state : null;
+      }, rejected ? "durable failed refresh" : "alarm refresh and durable settings");
+      if (rejected) assert.equal(after.checkedAt, before.checkedAt, "a failure must not renew the last good decision");
+      else assert.equal(after.failedAt, 0, "a valid decision clears the failure throttle");
     }
     await update({ version: 1, disabled: { inlineOrb: ["deepseek"] } });
     await waitFor(async () => !await orbVisible(), "orb removed in the existing page");
@@ -79,11 +89,11 @@ async function run() {
     assert.equal(response.code, "feature_disabled");
     assert.equal((await getTargets(port)).filter(t => t.type === "page").length, 1, "No destination opens while stopped.");
     unavailable = true;
-    await update(defaults());
+    await update(defaults(), { rejected: true });
     assert.deepEqual((await readStored()).config.disabled.transfers, ["deepseek"]);
     assert.equal(await orbVisible(), false);
     unavailable = false;
-    await update({ version: 99, disabled: {} });
+    await update({ version: 99, disabled: {} }, { rejected: true });
     assert.deepEqual((await readStored()).config.disabled.transfers, ["deepseek"]);
     console.log("PASS transfer shutdown blocks tab creation; outage and invalid data preserve the stop.");
 

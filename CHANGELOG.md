@@ -4,6 +4,15 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-21
+
+- **Reduce intermittent “Checking chat” waits on the #414 testing branch.** A minute alarm just before settings expiry could skip renewal and leave the next transfer waiting for the network.
+  Backported the settings refresh from #448 without changing handoff animation, capture or paste timing.
+  The alarm and picker opening can renew five seconds early. A failed early check does not extend the original decision.
+  With a simulated 500 ms response and an alarm 200 ms before expiry, the settings wait after selection fell from 399 ms to under 1 ms.
+  Focused tests covered expiry, restart and failed renewal. Isolated Brave checks covered transfer pauses and manual copy with automatic paste disabled.
+  A cold start or an expired decision can still require a network wait. The live frequency remains unverified.
+
 ## 2026-12-20
 
 - **Use the Gemini race on the live route after the compatible backend is released.** Flash 3.6 and Gemini 4 Hydrogen now race by default when production reaches Gemini on a chat through 350,000 characters. The free providers stay first, and Flash-Lite remains the fallback only if both fail and funded time and quota allow.

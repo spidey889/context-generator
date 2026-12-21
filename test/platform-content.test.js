@@ -152,7 +152,7 @@ test("destination picker opens one authorized background tab without waiting on 
     const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", remoteControls: true,
       storageGet: () => pageCache.promise,
       runtimeSendMessage: async message => {
-        if (message.type === "GET_REMOTE_CONTROLS") checks++;
+        if (message.type === "GET_REMOTE_CONTROLS" && message.prewarm === true) checks++;
         if (["GET_REMOTE_CONTROLS", "PREPARE_DESTINATION"].includes(message.type)) return worker.request(message, sender);
         return { ok: true };
       }
