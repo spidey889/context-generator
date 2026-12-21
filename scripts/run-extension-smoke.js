@@ -4049,6 +4049,9 @@ async function run() {
       await browserSession.call("Target.activateTarget", { targetId: otherWindow.targetId });
     }
     if (JSON_CAPTURE_SMOKE) {
+      // A long sidebar must not push a short chat over the early capture limit.
+      await sourceSession.evaluate(`document.body.insertAdjacentHTML("beforeend",
+        "<nav>" + "<a data-testid='chat-link'>History</a>".repeat(161) + "</nav>"); true`);
       const beforePickerTabs = (await getTargets(devToolsPort)).filter(target => target.type === "page").length;
       const beforePickerTelemetry = state.telemetryRequests.length;
       // Exercise capture reuse through the immediate handoff too; the other
