@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-background-controls-414";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-background-controls-v335";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();

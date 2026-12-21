@@ -76,8 +76,12 @@ async function run() {
         return (rejected ? state.failedAt > (before?.failedAt || 0) : state.checkedAt > (before?.checkedAt || 0))
           ? state : null;
       }, rejected ? "durable failed refresh" : "alarm refresh and durable settings");
-      if (rejected) assert.equal(after.checkedAt, before.checkedAt, "a failure must not renew the last good decision");
-      else assert.equal(after.failedAt, 0, "a valid decision clears the failure throttle");
+      if (rejected) {
+        // A valid background refresh triggered by the preceding tab check can
+        // finish saving after "before". Its timestamp can advance independently.
+        assert.deepEqual(after.config, before.config, "failed refresh must preserve the stop");
+        assert.ok(after.checkedAt < after.failedAt, "the failure is newer than the last success");
+      } else assert.equal(after.failedAt, 0, "a valid decision clears the failure throttle");
     }
     await update({ version: 1, disabled: { inlineOrb: ["deepseek"] } });
     await waitFor(async () => !await orbVisible(), "orb removed in the existing page");

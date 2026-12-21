@@ -70,11 +70,11 @@
       const time = now();
       const age = time - checkedAt;
       const fresh = Boolean(checkedAt) && age >= 0 && age < INTERVAL_MS;
-      // A renewal of a still-valid decision must not stall a click.
+      // Only proactive refreshes renew a still-fresh snapshot.
       if (fresh && (!proactive || age < INTERVAL_MS - RENEW_AHEAD_MS)) return config;
       if (inflight) {
-        // A due click can join an early renewal that then fails. Recheck
-        // freshness rather than granting that click the expired decision.
+        // A scheduled refresh may join an early renewal that then fails.
+        // Recheck the age so we still retry when the regular interval is due.
         await inflight;
         return refresh({ proactive });
       }

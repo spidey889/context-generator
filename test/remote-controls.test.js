@@ -249,6 +249,7 @@ test("HTTP, malformed, oversize and offline responses cannot undo a cached stop;
     const h = harness({ storage: { [STORAGE_KEY]: { config: stopped, checkedAt: 1 } }, fetchImpl });
     assert.deepEqual(await h.client.refresh(), validate(stopped));
     assert.deepEqual(h.storage[STORAGE_KEY].config, validate(stopped));
+    assert.equal(h.storage[STORAGE_KEY].checkedAt, 1, "a failed renewal cannot advance the last successful check");
     await h.client.refresh(); assert.equal(h.calls.length, 1, "failures also respect the one-minute retry limit");
   }
   const h = harness({ storage: { [STORAGE_KEY]: { config: stopped, checkedAt: 1 } }, fetchImpl: () => json(defaults()) });
