@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-parallel-local-motion-v336";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-early-tab-v337";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -547,7 +547,8 @@
   let isRunning = false;
   let remoteControlConfig = globalThis.CapRemoteControls?.defaults();
   let resolveLocalControls;
-  const remoteControlsReady = new Promise(resolve => { resolveLocalControls = resolve; });
+  let remoteControlsReady = new Promise(resolve => { resolveLocalControls = resolve; });
+  remoteControlsReady.then(() => { remoteControlsReady = null; });
   let remoteControlsStorageListener = null;
   let remoteControlsRequest = 0, remoteControlsApplied = 0;
 
@@ -9588,14 +9589,14 @@
     const sourceUrl = window.location.href;
     try {
       checkTransferDeadline(trace);
-      // Empty unsaved/DOM-only chats need no remote admission. Keep their
-      // immediate feedback, including reduced-motion repeat clicks.
-      if ((!hasSavedSourceConversation() || !jsonCaptureEnabled()) && getDetectedConversationMessageCount() === 0) {
+      const initialTurns = hasSavedSourceConversation() && jsonCaptureEnabled() ? null : getDetectedConversationMessageCount();
+      if (initialTurns === 0) {
         rejectEmptyChat();
         return;
       }
-      // Either the page or worker can restore the local snapshot. Neither
-      // waits for the network, and later updates still revoke active transfers.
+      // Dispatch before card layout on a warm click. The worker still checks
+      // the live source tab, destination policy and cancellation before create.
+      const earlyTab = remoteControlsReady ? null : prepareDestinationTab(destinationId, trace);
       showOverlay(destinationId, { replacePicker: true, checkingSource: true, selectedTile, pressOrigin });
       await remoteControlsReady;
       checkTransferDeadline(trace);
@@ -9612,8 +9613,8 @@
       // Saved native chats can be admitted before their virtualized turns mount.
       // Only DOM capture needs this count to authorize navigation. In the native
       // case start the background tab before scanning the page for diagnostics.
-      const renderedTurns = useNativeCapture ? null : getDetectedConversationMessageCount();
-      const preparedDestinationPromise = useNativeCapture || renderedTurns > 0 ? prepareDestinationTab(destinationId, trace) : null;
+      const renderedTurns = useNativeCapture ? null : (earlyTab ? initialTurns : null) ?? getDetectedConversationMessageCount();
+      const preparedDestinationPromise = earlyTab ?? (useNativeCapture || renderedTurns > 0 ? prepareDestinationTab(destinationId, trace) : null);
       updateTransferDiagnostics(trace, { source_saved: hasSavedConversation,
         speed_enabled: jsonCaptureEnabled(), json_attempted: useNativeCapture,
         initial_rendered_turns: renderedTurns ?? getDetectedConversationMessageCount() });

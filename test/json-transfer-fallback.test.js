@@ -86,6 +86,21 @@ test("selection pins its source before waiting for remote controls and cannot ca
   assert.match(calls.errors[0], /conversation changed during capture/);
 });
 
+test("warm clicks request one destination before handoff layout, except on empty chats", async () => {
+  for (const mode of ["saved", "rendered", "empty"]) {
+    const { context } = harness("chatgpt", { mode: "success", enabled: mode === "saved" });
+    context.remoteControlsReady = null;
+    const order = [];
+    context.getDetectedConversationMessageCount = () => mode === "empty" ? 0 : 1;
+    context.prepareDestinationTab = () => { order.push("prepare"); return Promise.resolve({ tabId: 42 }); };
+    context.showOverlay = () => { order.push("card"); };
+    const transfer = context.start("claude");
+    assert.deepEqual(order, mode === "empty" ? [] : ["prepare", "card"]);
+    await transfer;
+    assert.equal(order.filter(item => item === "prepare").length, mode === "empty" ? 0 : 1);
+  }
+});
+
 test("tile selection prepares before a diagnostics-only DOM scan, but never before DOM admission", async () => {
   for (const mode of ["saved JSON", "DOM", "DOM emptied during settings"]) {
     const { context, calls } = harness("chatgpt", { mode: "success", enabled: mode === "saved JSON" });
