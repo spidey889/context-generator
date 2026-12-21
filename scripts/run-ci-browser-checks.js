@@ -13,8 +13,8 @@ function getBrowserChecks(extended = false, pasteRecovery = false) {
     { ...check("escape-source", "Escape cancels the source transfer", 120, { CAP_CONTEXT_ESCAPE_SMOKE: "source" }), exclusive: true },
     { ...check("escape-destination", "Escape cancels the destination transfer", 120, { CAP_CONTEXT_ESCAPE_SMOKE: "destination" }), exclusive: true },
     { ...check("escape-destination-draft", "Escape leaves an unrelated destination draft intact", 120, { CAP_CONTEXT_ESCAPE_SMOKE: "destination-draft" }), exclusive: true },
-    // This fixture samples two short rendered sweeps. Do not run large
-    // captures beside it: a starved compositor can skip intermediate frames.
+    // This fixture samples a 100ms rendered sweep. Do not run large captures
+    // beside it: a starved compositor can skip every intermediate sample.
     { ...check("local-transfer", "Local transfer: quick handoff and no backend request", 90, { CAP_CONTEXT_LOCAL_TRANSFER_SMOKE: "1" }), script: "scripts/run-big-file-note-smoke.js", exclusive: true },
     // Start long independent fixtures early so shorter ones can fill any free slot.
     { ...check("deepseek-many-files", "DeepSeek to Gemini: 93 files and capture beyond the old deadline", 120), script: "scripts/run-deepseek-many-files-smoke.js" },

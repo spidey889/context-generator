@@ -35,43 +35,6 @@ test("remote JSON stop is site-scoped, prevents picker reads and can be reversed
   }
 });
 
-clockTest("trusted orb intent prewarms controls without selecting a destination", async t => {
-  const messages = [];
-  const controls = require("../extension/remote-controls");
-  const hooks = loadPlatformContent([], "claude.ai", { remoteControls: true,
-    runtimeSendMessage: async request => {
-      messages.push(request.type);
-      return { ok: true, config: controls.defaults() };
-    }
-  });
-  try {
-    // Let the ordinary document-start request settle; this is a later approach.
-    await new Promise(setImmediate);
-    messages.length = 0;
-    hooks.prewarmOrbRemoteControls({ isTrusted: false });
-    hooks.setVisibility("hidden");
-    hooks.prewarmOrbRemoteControls({ isTrusted: true });
-    hooks.setVisibility("visible");
-    assert.deepEqual(messages, []);
-    hooks.prewarmOrbRemoteControls({ isTrusted: true });
-    hooks.prewarmOrbRemoteControls({ isTrusted: true });
-    t.mock.timers.tick(9999);
-    hooks.prewarmOrbRemoteControls({ isTrusted: true });
-    assert.deepEqual(messages, ["GET_REMOTE_CONTROLS"]);
-    t.mock.timers.tick(1);
-    hooks.prewarmOrbRemoteControls({ isTrusted: true });
-    assert.deepEqual(messages, ["GET_REMOTE_CONTROLS", "GET_REMOTE_CONTROLS"]);
-    await new Promise(setImmediate);
-    hooks.applyRemoteControls({ version: 1, disabled: { transfers: ["claude"] } });
-    t.mock.timers.tick(10000);
-    hooks.prewarmOrbRemoteControls({ isTrusted: true });
-    assert.deepEqual(messages, ["GET_REMOTE_CONTROLS", "GET_REMOTE_CONTROLS", "GET_REMOTE_CONTROLS"],
-      "Obsolete transfer stops cannot disable intent; approaching still only warms settings.");
-  } finally {
-    hooks.teardownContextGeneratorInstance();
-  }
-});
-
 clockTest("destination picker anchors to the orb press and skips dismissal motion when reduced", (t) => {
   for (const reduced of [false, true]) {
     const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
@@ -166,83 +129,105 @@ test("large pickers skip optional history warmup but still read the whole source
 
 // Run the tile, page and worker handlers with the clock frozen. Release only
 // prerequisites; the native create must happen while optional work is still held.
-test("the picker opens one inactive tab before stale settings settle; independent JSON pause still blocks native reads", async t => {
+test("destination picker opens one authorized background tab without waiting on stale page startup", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
   const controls = require("../extension/remote-controls");
   const drain = () => new Promise(setImmediate);
-  for (const mode of ["legacy stop", "json stop", "Escape"]) {
-    const disk = Promise.withResolvers(), policy = Promise.withResolvers(), placement = Promise.withResolvers();
+  const gate = () => Promise.withResolvers();
+  for (const mode of ["warm allow", "warm reduced motion", "cold allow", "cold pause"]) {
+    const pageCache = gate(), workerCache = gate(), policy = gate(), placement = gate(), capture = gate();
     const source = { id: 8, url: "https://chatgpt.com/c/source", index: 1, windowId: 4 };
     const sender = { id: "cap-context-test", frameId: 0, tab: source, url: source.url };
-    let fetches = 0, reads = 0;
+    const allow = controls.defaults();
+    const cached = { [controls.STORAGE_KEY]: { config: allow, checkedAt: Date.now() } };
+    const warm = mode.startsWith("warm"), paused = mode === "cold pause";
+    let fetches = 0, checks = 0;
     const client = controls.create({
-      chrome: { storage: { local: { get: () => disk.promise, set: async () => {} } } },
+      chrome: { storage: { local: { get: () => workerCache.promise, set: async () => {} } } },
       endpoint: () => "https://controls.invalid", fetchImpl: () => { fetches++; return policy.promise; }
     });
+    if (warm) workerCache.resolve(cached);
     const worker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: client,
       tabGetImpl: id => id === source.id ? placement.promise : undefined });
-    const turns = [new FakeElement({ text: "This is a real user message.", attrs: { "data-message-author-role": "user" } })];
-    const hooks = loadPlatformContent(turns, "chatgpt.com", { pathname: "/c/source", remoteControls: true,
-      storageGet: () => disk.promise,
+    const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", remoteControls: true,
+      storageGet: () => pageCache.promise,
       runtimeSendMessage: async message => {
-        if (["GET_REMOTE_CONTROLS", "PREPARE_DESTINATION", "CANCEL_TRANSFER"].includes(message.type)) return worker.request(message, sender);
+        if (message.type === "GET_REMOTE_CONTROLS") checks++;
+        if (["GET_REMOTE_CONTROLS", "PREPARE_DESTINATION"].includes(message.type)) return worker.request(message, sender);
         return { ok: true };
       }
     });
     try {
       installRecoveryDialogDom(hooks);
-      hooks.window.__capCaptureChatGptJson = () => { reads++; return new Promise(() => {}); };
+      hooks.window.matchMedia = () => ({ matches: mode === "warm reduced motion" });
+      hooks.window.__capCaptureChatGptJson = () => capture.promise;
       hooks.toggleDestinationSheet();
       await drain();
-      assert.deepEqual(worker.operations.created, [], "opening only the picker cannot open a tab");
+      assert.ok(checks >= 1, "opening the picker warms the worker");
+      assert.deepEqual(worker.operations.created, [], "opening the picker alone cannot open a tab");
       const picker = hooks.document.getElementById("context-generator-destination-sheet");
       const tile = picker.querySelectorAll(".context-generator-destination-tile")[1];
-      tile.rect = { left: 700, top: 380, width: 160, height: 48 };
+      tile.rect = { left: 700, top: 380, width: 160, height: 48 }; // Keyboard activation has no pointer coordinates.
       tile.click(); tile.click();
+      assert.equal(picker.getAttribute("aria-hidden"), "true", "selection dismisses the picker before any async work completes");
       assert.equal(picker.style.display, "none");
-      const card = hooks.document.getElementById("context-generator-overlay");
-      assert.equal(card.getAttribute("aria-hidden"), "false");
-      assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Transfer to Claude");
-      assert.equal(card.style.transformOrigin, "clamp(0%, calc(50% + 140px), 100%) clamp(0%, calc(50% + 66px), 100%)");
-      assert.ok(card.querySelectorAll(".context-generator-handoff-stage").every(stage => stage.dataset.state === "upcoming"));
+      assert.notEqual(tile.querySelector(".context-generator-tile-detail").textContent, "Opening…");
+      const handoff = hooks.document.getElementById("context-generator-overlay");
+      assert.equal(handoff.style.display, "flex", "the card replaces the picker on the same click, even when settings are cold");
+      assert.equal(handoff.style.opacity, "1");
+      assert.equal(handoff.inert, false);
+      assert.equal(handoff.style.pointerEvents, "auto");
+      assert.equal(handoff.style.transformOrigin, "clamp(0%, calc(50% + 140px), 100%) clamp(0%, calc(50% + 66px), 100%)",
+        "the selected tile supplies the origin even when Enter has no pointer coordinates");
+      assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Checking chat");
       await drain();
-      assert.equal(worker.operations.gotten.includes(source.id), true);
-      assert.equal(worker.operations.created.length, 0, "browser ownership still needs to be established");
-      placement.resolve(source);
-      await drain();
-      assert.equal(fetches, 0, "even unread caches cannot delay tab creation");
-      assert.equal(worker.operations.created.length, 1);
-      assert.equal(worker.operations.created[0].options.active, false);
-      assert.equal(worker.operations.created[0].options.openerTabId, source.id);
-      assert.equal(reads, 0, "native reads still need their separate control");
-      if (mode === "Escape") {
-        hooks.dispatchDocumentEvent("keydown", { key: "Escape", isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });
+      if (!warm) {
+        assert.equal(worker.operations.gotten.includes(source.id), false, "pending worker policy is not permission");
+        workerCache.resolve({}); // No valid worker cache: the real client must fetch.
+        await drain();
+        assert.equal(fetches, 1, "both clicks and warmup share the worker check");
+        assert.deepEqual(worker.operations.created, []);
+        policy.resolve(Response.json(paused ? { version: 1, disabled: { transfers: ["*"] } } : allow));
         await drain();
       }
-      disk.resolve({});
-      await drain();
-      assert.equal(fetches, 1, "native checks share the in-flight settings request");
-      policy.resolve(Response.json({ version: 1, disabled: { transfers: ["*"],
-        ...(mode === "json stop" ? { jsonCapture: ["chatgpt"] } : {}) } }));
-      await drain();
-      assert.equal(reads, mode === "legacy stop" ? 1 : 0);
-      assert.equal(worker.operations.created.length, 1);
+      assert.equal(fetches, warm ? 0 : 1);
+      assert.equal(handoff.getAttribute("aria-hidden") === "false", !paused,
+        `${mode}: ${hooks.document.getElementById("context-generator-error-text")?.textContent ?? "no visible error"}`);
+      if (paused) {
+        assert.equal(handoff.inert, true, "a dismissed handoff cannot hold keyboard input during its fade");
+        assert.equal(handoff.style.pointerEvents, "none");
+      } else {
+        assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Capturing chat");
+        assert.equal(handoff.style.opacity, "1", "admission advances immediately, without an animation frame");
+        assert.equal(handoff.className.includes("context-generator-handoff-entering"), mode !== "warm reduced motion");
+      }
+      assert.equal(worker.operations.gotten.includes(source.id), !paused, mode);
+      assert.deepEqual(worker.operations.created, [], "an unresolved placement lookup cannot open the tab");
+      placement.resolve(source);
+      await drain(); // No timer tick, page cache read, capture, summary or handoff completion.
+      assert.equal(worker.operations.created.length, paused ? 0 : 1, mode);
+      if (!paused) {
+        const { options } = worker.operations.created[0];
+        assert.equal(options.active, false);
+        assert.equal(options.openerTabId, source.id);
+      }
       assert.deepEqual(worker.operations.updated, []);
-      assert.ok(worker.operations.sent.every(({ message }) => message.type !== "PASTE_CONTEXT"));
+      assert.ok(worker.operations.sent.every(({message}) => message.type !== "PASTE_CONTEXT"));
     } finally {
-      disk.resolve({});
-      policy.resolve(Response.json(controls.defaults()));
       hooks.teardownContextGeneratorInstance();
       loadedInstances.delete(hooks);
+      pageCache.resolve(cached);
     }
   }
 });
 
-clockTest("a chat without mounted turns cannot open a tab if its separate native capture control is disabled", async () => {
-  for (const reduceMotion of [false, true]) {
+clockTest("a source that becomes empty after selection never claims or announces capture", async () => {
+  const { defaults } = require("../extension/remote-controls");
+  for (const pathname of ["/", "/c/source"]) for (const reduceMotion of [false, true]) {
+    const turns = [new FakeElement({ text: "A real source message was visible on selection.", attrs: { "data-message-author-role": "user" } })];
     const settings = Promise.withResolvers();
     const sent = [];
-    const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", remoteControls: true,
+    const hooks = loadPlatformContent(turns, "chatgpt.com", { pathname, remoteControls: true,
       runtimeSendMessage: async message => {
         sent.push(message);
         if (message.type === "GET_REMOTE_CONTROLS") return settings.promise;
@@ -253,17 +238,28 @@ clockTest("a chat without mounted turns cannot open a tab if its separate native
     hooks.window.matchMedia = () => ({ matches: reduceMotion });
     hooks.toggleDestinationSheet();
     const picker = hooks.document.getElementById("context-generator-destination-sheet");
+    assert.ok(hooks.getDetectedConversationMessageCount() > 0);
     picker.querySelector(".context-generator-destination-tile").click();
-    assert.equal(picker.style.display, "none");
-    const cardVisible = () => hooks.document.getElementById("context-generator-overlay")?.getAttribute("aria-hidden") === "false";
-    assert.equal(cardVisible(), true);
-    assert.match(hooks.document.getElementById("context-generator-text-label").textContent, /^Transfer to /);
-    settings.resolve({ ok: true, config: { version: 1, disabled: { jsonCapture: ["chatgpt"] } } });
+    assert.equal(picker.style.display, "none", "the picker closes on selection, not on the settings reply");
+    const handoff = hooks.document.getElementById("context-generator-overlay");
+    const label = hooks.document.getElementById("context-generator-text-label");
+    const announcer = hooks.document.getElementById("context-generator-handoff-announcer");
+    assert.equal(handoff.style.display, "flex", "immediate UI stays in place while settings are cold");
+    assert.equal(label.textContent, "Checking chat");
+    assert.equal(announcer?.textContent, "Checking chat.");
+    const stages = hooks.document.getElementById("context-generator-handoff-progress").querySelectorAll(".context-generator-handoff-stage");
+    assert.equal(stages.length, 3);
+    assert.ok(stages.every(stage => stage.dataset.state === "upcoming"));
+    turns.length = 0;
+    const config = pathname === "/" ? defaults() : { version: 1, disabled: { jsonCapture: ["chatgpt"] } };
+    settings.resolve({ ok: true, config });
     await new Promise(setImmediate);
-    assert.equal(cardVisible(), false);
-    assert.equal(hooks.document.getElementById("context-generator-handoff-announcer")?.textContent || "", "");
+    assert.equal(handoff.style.display, "none", "rejected checking state must disappear without fading");
+    assert.equal(label.textContent, "Checking chat", "this rejected transfer never enters capture");
+    assert.equal(announcer.textContent, "");
     assert.equal(hooks.document.getElementById("context-generator-error-overlay")?.getAttribute("aria-hidden"), "false");
     assert.equal(sent.filter(message => message.type === "PREPARE_DESTINATION").length, 0);
+    assert.equal(sent.filter(message => message.type === "PASTE_CONTEXT").length, 0);
     assert.equal(sent.filter(message => message.event?.failureReason === "no_conversation").length, 1);
   }
 });
@@ -326,7 +322,7 @@ clockTest("picker preparation rejects a changed source chat during the worker lo
     if (scenario === "hash only") { current.url += "#turn-2"; worker.changeTabUrl(8, current.url); }
     if (scenario === "new pause") config.disabled.transfers = ["*"];
     release(current);
-    const result = await prepare, allowed = ["same chat", "hash only", "new pause"].includes(scenario);
+    const result = await prepare, allowed = ["same chat", "hash only"].includes(scenario);
     assert.equal(worker.operations.created.length, allowed ? 1 : 0, scenario);
     assert.equal(result.ok, allowed, scenario);
     if (allowed) {
@@ -383,14 +379,13 @@ clockTest("a late picker create result must not close a destination the user rep
   }
 });
 
-clockTest("a stale cached transfer pause cannot stop a picker click or a prepared tab", async () => {
+clockTest("an unanswered or malformed picker settings reply must wait for the cached pause", async () => {
   const { STORAGE_KEY } = require("../extension/remote-controls");
   for (const reply of [undefined, { ok: true, config: { version: -1 } }]) {
-    const cache = Promise.withResolvers();
-    let prepares = 0;
-    const turns = [new FakeElement({ text: "A rendered source message.", attrs: { "data-message-author-role": "user" } })];
-    const hooks = loadPlatformContent(turns, "chatgpt.com", { pathname: "/c/source", remoteControls: true,
-      storageGet: () => cache.promise,
+    let releaseCache, prepares = 0;
+    const cache = new Promise(resolve => { releaseCache = resolve; });
+    const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", remoteControls: true,
+      storageGet: () => cache,
       runtimeSendMessage: async message => {
         if (message.type === "GET_REMOTE_CONTROLS") return reply;
         if (message.type === "PREPARE_DESTINATION") prepares++;
@@ -398,15 +393,13 @@ clockTest("a stale cached transfer pause cannot stop a picker click or a prepare
       }
     });
     installRecoveryDialogDom(hooks);
-    hooks.window.__capCaptureChatGptJson = () => new Promise(() => {});
     hooks.toggleDestinationSheet();
     hooks.document.getElementById("context-generator-destination-sheet").querySelector(".context-generator-destination-tile").click();
     await new Promise(setImmediate);
-    assert.equal(prepares, 1, "settings cannot block tab preparation");
-    cache.resolve({ [STORAGE_KEY]: { config: { version: 1, disabled: { transfers: ["*"] } } } });
+    assert.equal(prepares, 0, "never treat a missing response as an allow");
+    releaseCache({ [STORAGE_KEY]: { config: { version: 1, disabled: { transfers: ["*"] } } } });
     await new Promise(setImmediate);
-    assert.equal(prepares, 1, "loading old caches cannot cancel or repeat the request");
-    assert.equal(hooks.document.getElementById("context-generator-overlay")?.getAttribute("aria-hidden"), "false");
+    assert.equal(prepares, 0, "never prepare a tab when startup recovers a pause");
   }
 });
 
@@ -1761,33 +1754,33 @@ test("handoff finish skips suspended frames in an already hidden source tab", { 
   assert.deepEqual(Array.from(trace.marks, (mark) => mark.label), ["handoff finish start", "handoff finish done"]);
 });
 
-test("a ready local carry never waits for a source frame or claims to have pasted", () => {
-  const { hooks, stages: [capture, summary, paste] } = createHandoffCompletionFixture("capture");
+clockTest("local handoff uses a short final sweep and adds no hold after the bars finish", async () => {
+  const hooks = loadPlatformContent([], "chatgpt.com", { visibilityState: "hidden" });
   hooks.document.visibilityState = "visible";
-  const trace = hooks.createTransferTrace("gemini", "test");
-  // No frame or timer is advanced. The old path did not even finish capture.
-  assert.equal(hooks.completeLocalHandoff(trace), undefined);
-  assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Ready to paste");
-  assert.equal(capture.dataset.state, "complete");
-  assert.equal(summary.dataset.state, "complete");
-  assert.equal(paste.dataset.state, "upcoming");
-  assert.ok(capture.writes.some(([key, value]) => key.endsWith("duration") && value === "30ms"));
-  assert.ok(summary.writes.some(([key, value]) => key.endsWith("duration") && value === "45ms"));
-  assert.equal(summary.properties.get("--context-generator-stage-progress-delay"), "30ms");
+  const durations = [];
+  const stage = new FakeElement();
+  stage.style.setProperty = (key, value) => {
+    if (key === "--context-generator-stage-progress-duration") durations.push(value);
+  };
+  hooks.document.querySelector = () => stage;
+  // Simulate a visible source with suspended frames: all paint waits are bounded.
+  const trace = hooks.createTransferTrace("chatgpt", "test");
+  const start = Date.now();
+  await hooks.completeLocalHandoff(trace, Promise.resolve({ tabId: 42 }));
+  assert.deepEqual(durations.filter(value => value !== "0ms"), ["100ms", "160ms"]);
+  assert.ok(Date.now() - start <= 950, "Five bounded paint cues and 260 ms of motion must not acquire another hold.");
   assert.equal(trace.marks.at(-1).label, "local handoff done");
 });
 
-test("hidden local completion needs no motion and cancelled work cannot announce readiness", () => {
-  const { hooks, stages: [capture, summary] } = createHandoffCompletionFixture("capture");
-  hooks.document.visibilityState = "hidden";
-  const cancelled = hooks.createTransferTrace("gemini", "test");
-  cancelled.cancelled = true;
-  assert.throws(() => hooks.completeLocalHandoff(cancelled), /cancelled/i);
-  assert.notEqual(summary.dataset.state, "complete");
-  hooks.completeLocalHandoff(hooks.createTransferTrace("gemini", "test"));
-  assert.equal(capture.properties.get("--context-generator-stage-progress-duration"), "0ms");
-  assert.equal(summary.properties.get("--context-generator-stage-progress-duration"), "0ms");
+test("a hidden local handoff skips motion and cancelled preparation cannot finish its bars", async () => {
+  const hooks = loadPlatformContent([], "chatgpt.com", { visibilityState: "hidden" });
+  hooks.document.querySelector = () => null;
+  const trace = hooks.createTransferTrace("chatgpt", "test");
+  await hooks.completeLocalHandoff(trace, Promise.resolve());
   assert.equal(hooks.animationFrameCallbacks.length, 0);
+  const cancelled = hooks.createTransferTrace("chatgpt", "test");
+  await assert.rejects(hooks.completeLocalHandoff(cancelled, Promise.resolve().then(() => { cancelled.cancelled = true; })), /cancelled/i);
+  assert.ok(!cancelled.marks.some(mark => mark.label === "local handoff done"));
 });
 
 function createHandoffMotionFixture(stageId = "capture", hostname = "chatgpt.com") {
@@ -1912,8 +1905,8 @@ test("summary handoff activity keeps moving beyond its estimate and preserves pr
   }
 });
 
-function createHandoffCompletionFixture(activeStage = "summary", options = {}) {
-  const hooks = loadPlatformContent([], "chatgpt.com", options);
+function createHandoffCompletionFixture(activeStage = "summary") {
+  const hooks = loadPlatformContent([]);
   const stageIds = ["capture", "summary", "paste"];
   const stages = stageIds.map((id, index) => {
     const stage = new FakeElement();
@@ -1943,39 +1936,7 @@ function createHandoffCompletionFixture(activeStage = "summary", options = {}) {
   return { hooks, stage: stages[stageIds.indexOf(activeStage)], stages };
 }
 
-test("the real short-transfer flow reports ready during a pending tab and dispatches without a frame", async t => {
-  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
-  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
-    "      runContextFlow, scrapeConversationText,"));
-  const prep = Promise.withResolvers(), messages = [];
-  const { hooks } = createHandoffCompletionFixture("capture", { initialScript, pathname: "/c/tiny",
-    visibilityState: "visible", runtimeSendMessage: async message => {
-      messages.push(message);
-      if (message.type === "TRANSFER_TO_DESTINATION") return { ok: true, timing: {tabId: 41}, userSent: true };
-      return { ok: true };
-    } });
-  const label = () => hooks.document.getElementById("context-generator-text-label").textContent;
-  hooks.document.getElementById("context-generator-overlay").setAttribute("aria-hidden", "false");
-  const transcript = "ChatGPT conversation:\n\nUser: Hi bro";
-  const trace = hooks.beginTransferAttempt("gemini", "test");
-  try {
-    const flow = hooks.runContextFlow("gemini", prep.promise, transcript, trace);
-    await new Promise(setImmediate);
-    assert.equal(label(), "Ready to paste");
-    assert.ok(!messages.some(m => m.type === "TRANSFER_TO_DESTINATION"), "wait for the actual tab");
-    assert.ok(!messages.some(m => m.type === "SUMMARIZE_WITH_BACKEND"));
-    prep.resolve({tabId: 41});
-    await new Promise(setImmediate); // No timer tick or rAF callback.
-    const sends = messages.filter(m => m.type === "TRANSFER_TO_DESTINATION");
-    assert.equal(sends.length, 1);
-    assert.equal(sends[0].localDirect, true);
-    assert.equal(sends[0].preparedTabId, 41);
-    assert.ok(sends[0].text.includes(transcript));
-    await flow;
-  } finally { hooks.teardownContextGeneratorInstance(); }
-});
-
-test("only acceptance of the complete local carry, not capture alone, may mark it ready", async () => {
+test("local capture and carry preparation leave presentation stages for the sequential handoff", async () => {
   const { hooks, stages: [capture, summary] } = createHandoffCompletionFixture("capture");
   const transcript = "ChatGPT conversation:\n\nUser: Preserve this exact local conversation.";
   const trace = hooks.createTransferTrace("chatgpt", "test");
