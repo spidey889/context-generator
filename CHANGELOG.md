@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-21
 
+- **Keep settings requests off the transfer path on the #414 testing branch.** Early renewal still left a wait when the cache was cold, overdue or the server was slow.
+  The worker now restores saved controls locally and refreshes them in the background. The picker and paste handler can proceed while a request is pending.
+  Existing pauses remain effective through restarts and outages. With no saved settings the extension uses the enabled defaults until it receives an update.
+  This accepts a delay in applying newly published stops. A draft already pasted before a stop arrives stays in place.
+  Regression coverage holds a settings response through destination creation and paste, checks saved pauses after restart and exercises later updates.
+
 - **Reduce intermittent “Checking chat” waits on the #414 testing branch.** A minute alarm just before settings expiry could skip renewal and leave the next transfer waiting for the network.
   Backported the settings refresh from #448 without changing handoff animation, capture or paste timing.
   The alarm and picker opening can renew five seconds early. A failed early check does not extend the original decision.

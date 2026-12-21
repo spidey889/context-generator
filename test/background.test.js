@@ -305,14 +305,14 @@ clockTest("a newer pause blocks a waiting destination even while the previous al
   }
 });
 
-clockTest("controls accepted after a transfer deadline cannot start a late paste", async t => {
+clockTest("local cache restored after a transfer deadline cannot start a late paste", async t => {
   const { create } = require("../extension/remote-controls");
   const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
   let respond;
   const client = create({
-    chrome: { storage: { local: { get: async () => ({}), set: async () => {} } } },
+    chrome: { storage: { local: { get: () => new Promise(resolve => { respond = resolve; }), set: async () => {} } } },
     endpoint: () => "https://example.invalid/extension-controls.json",
-    fetchImpl: () => new Promise(resolve => { respond = resolve; })
+    fetchImpl: async () => Response.json({ version: 1, disabled: {} })
   });
   const worker = loadBackgroundForTransferTest({ sourceTab, remoteClient: client,
     preparedTab: { id: 41, url: "https://chat.deepseek.com/", windowId: 1 } });
@@ -320,7 +320,7 @@ clockTest("controls accepted after a transfer deadline cannot start a late paste
   await new Promise(setImmediate);
   assert.equal(typeof respond, "function");
   t.mock.timers.tick(501);
-  respond(new Response('{"version":1,"disabled":{}}', { headers: { "Content-Type": "application/json" } }));
+  respond({});
   assert.equal((await pending).code, "transfer_timeout");
   assert.equal(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 0);
   assert.equal(worker.operations.created.length, 0);

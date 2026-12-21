@@ -67,7 +67,7 @@ test("a minute alarm arriving just before expiry renews without stalling a still
   assert.equal(h.calls.length, 2, "no duplicate fetch or cold wait on the next click");
 });
 
-test("a failed early alarm cannot authorize a tab or paste after the original allow expires", async () => {
+test("a failed early alarm retries in the background while the saved allow permits one paste", async () => {
   const { loadBackgroundForTransferTest } = require("./helpers/background-transfer");
   const source = { id: 5, url: "https://chatgpt.com/c/source", index: 0, windowId: 1 };
   const drain = () => new Promise(setImmediate);
@@ -90,19 +90,19 @@ test("a failed early alarm cannot authorize a tab or paste after the original al
   const restart = harness({ storage: h.storage, fetchImpl: () => recovered.promise });
   restart.advance(INTERVAL_MS);
   const restartedWorker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: restart.client });
-  const prepare = restartedWorker.prepare("gemini", source);
   const transfer = restartedWorker.sendTransfer("gemini", null, false, null, source, "retry-test", true);
-  await drain();
-  assert.equal(restart.calls.length, 1, "after expiry both operations need the recovered policy");
-  assert.equal(restartedWorker.operations.created.length, 0, "do not open a tab while awaiting the policy");
+  assert.equal((await transfer).ok, true);
+  assert.equal(restart.calls.length, 1, "retry in the background after expiry");
+  assert.equal(restart.calls[0][1].signal.aborted, false, "paste did not wait for settings timeout");
+  const pastes = () => restartedWorker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT");
+  assert.equal(pastes().length, 1, "deliver before the server replies");
   recovered.resolve(json(stopped));
-  assert.equal((await prepare).code, "feature_disabled");
-  assert.equal((await transfer).code, "feature_disabled");
-  assert.equal(restartedWorker.operations.created.length, 0);
-  assert.equal(restartedWorker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 0);
+  await drain();
+  assert.equal((await restartedWorker.prepare("gemini", source)).code, "feature_disabled");
+  assert.equal(pastes().length, 1);
 });
 
-test("an early renewal failing across expiry forces a shared fresh check for joined and restarted workers", async () => {
+test("a saved stop remains active across expiry and restart while background renewal retries", async () => {
   const { loadBackgroundForTransferTest } = require("./helpers/background-transfer");
   const source = { id: 5, url: "https://chatgpt.com/c/source", index: 0, windowId: 1 };
   const drain = () => new Promise(setImmediate);
@@ -110,7 +110,7 @@ test("an early renewal failing across expiry forces a shared fresh check for joi
     const early = Promise.withResolvers();
     const recovered = Promise.withResolvers();
     const h = harness({ fetchImpl: () => {
-      if (h.calls.length === 1) return json(defaults());
+      if (h.calls.length === 1) return json(stopped);
       if (h.calls.length === 2) return early.promise;
       return recovered.promise;
     } });
@@ -140,7 +140,7 @@ test("an early renewal failing across expiry forces a shared fresh check for joi
     const expected = restart ? 1 : 3;
     const requested = active.calls.length;
     const openedBeforeDecision = worker.operations.created.length;
-    recovered.resolve(json(stopped));
+    recovered.resolve(json(defaults()));
     assert.equal(requested, expected, "crossing the expiry must not spend the next real check");
     assert.equal(openedBeforeDecision, 0);
     assert.deepEqual((await Promise.all(attempts)).map(r => r.code), ["feature_disabled", "feature_disabled"]);

@@ -1,5 +1,5 @@
-// Installed worker/content scripts in a private Brave profile. Only the poll
-// interval is shortened in its disposable copy; all settings are synthetic.
+// Installed worker/content scripts in a private Brave profile. Shorten the poll
+// interval and hold the synthetic response beyond slow browser startup.
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -11,10 +11,12 @@ const { CdpSession, createSmokeExtension, startBrave, getTargets, waitFor,
 
 async function run() {
   let config = defaults(), unavailable = false, checks = 0;
+  let stall = false, heldResponse;
   const sourceText = "Remember the emergency test decision: keep the exact synthetic context available for manual copying.";
   const server = http.createServer((req, res) => {
     if (req.url === "/extension-controls.json") {
       checks++;
+      if (stall) { heldResponse ??= res; return; }
       res.writeHead(unavailable ? 503 : 200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
       res.end(JSON.stringify(config)); return;
     }
@@ -44,6 +46,7 @@ async function run() {
     assert.ok(controlsSource.includes("const INTERVAL_MS = 60000;"));
     assert.ok(controlsSource.includes("const RENEW_AHEAD_MS = 5000;"));
     await fs.writeFile(controlsPath, controlsSource
+      .replace("timeoutMs = 3000", "timeoutMs = 30000")
       .replace("const INTERVAL_MS = 60000;", "const INTERVAL_MS = 50;")
       .replace("const RENEW_AHEAD_MS = 5000;", "const RENEW_AHEAD_MS = 5;"));
     const profile = path.join(temp, "profile");
@@ -83,6 +86,29 @@ async function run() {
     await waitFor(orbVisible, "orb restored without reload");
     console.log("PASS remote alarm updates remove and restore the orb in an already open chat.");
 
+    // Hold a due refresh across the real picker and destination write. Waiting
+    // for the request to time out must not count as success.
+    stall = true;
+    await worker.evaluate(`chrome.alarms.create(${JSON.stringify(ALARM)}, {when: Date.now()+150})`);
+    await waitFor(() => heldResponse, "pending controls refresh");
+    await page.evaluate(`(() => {
+      document.getElementById("context-generator-bubble").click();
+      [...document.querySelectorAll(".context-generator-destination-tile")]
+        .find(tile => tile.textContent.includes("Claude")).click();
+    })()`, context);
+    const opened = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page" && t.url.includes("/destination")), "destination during refresh");
+    const draft = await CdpSession.connect(opened.webSocketDebuggerUrl);
+    try {
+      await waitFor(() => draft.evaluate(`document.querySelector("textarea")?.value.includes(${JSON.stringify(sourceText)})`), "draft before controls return");
+      assert.equal(heldResponse.destroyed, false, "settings request timed out before paste");
+    } finally { draft.close(); }
+    stall = false;
+    heldResponse.setHeader("Content-Type", "application/json");
+    heldResponse.end(JSON.stringify(config));
+    await waitFor(async () => !await page.evaluate("window.__capSmokeDomState()", context), "transfer completion");
+    await page.call("Target.closeTarget", { targetId: opened.id });
+    console.log("PASS orb-to-Claude transfer pasted while the settings response was still pending.");
+
     await update({ version: 1, disabled: { transfers: ["deepseek"] } });
     await waitFor(async () => !await orbVisible(), "transfer stop hides orb");
     const response = await page.evaluate('chrome.runtime.sendMessage({type:"PREPARE_DESTINATION", destination:"claude"})', context);
@@ -100,8 +126,9 @@ async function run() {
     await update({ version: 1, disabled: { automaticPaste: ["*"], jsonCapture: ["deepseek"] } });
     await waitFor(orbVisible, "orb after transfer restart");
     await page.evaluate('window.__capSmokeStartDomTransfer()', context);
-    await waitFor(() => page.evaluate(`document.getElementById("context-generator-fallback-text")?.value.includes(${JSON.stringify(sourceText)})`, context), "complete manual-copy context");
-    assert.match(await page.evaluate('document.getElementById("context-generator-fallback-desc")?.textContent', context), /temporarily paused/);
+    // The prior successful transfer can leave the same text in the hidden backup.
+    await waitFor(() => page.evaluate(`document.getElementById("context-generator-fallback-desc")?.textContent.includes("temporarily paused")
+      && document.getElementById("context-generator-fallback-text")?.value.includes(${JSON.stringify(sourceText)})`, context), "paused paste with complete manual-copy context");
     const destination = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page" && t.url.includes("/destination")), "prepared destination");
     const destinationPage = await CdpSession.connect(destination.webSocketDebuggerUrl);
     try { assert.equal(await destinationPage.evaluate('document.querySelector("textarea")?.value || ""'), ""); }

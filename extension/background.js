@@ -182,7 +182,9 @@ function remoteDisabledError(feature) {
 }
 
 async function checkRemoteControls(feature, ...platforms) {
-  await remoteControls?.refresh();
+  // Restore saved stops once per worker lifetime. Network renewal never gates an action.
+  await remoteControls?.ready;
+  remoteControls?.refresh().catch(() => {});
   if (remoteFeatureDisabled("transfers", ...platforms)) throw remoteDisabledError("transfers");
   if (remoteFeatureDisabled(feature, ...platforms)) throw remoteDisabledError(feature);
 }
@@ -1542,12 +1544,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         || !getPlatformFromUrl(sender.url || sender.tab.url)) {
       sendResponse({ ok: false }); return false;
     }
-    // Intent may begin a renewal, but its page reply follows the same freshness
-    // rule as any other request. An older prewarm reply must not arrive with a
-    // newer policy after a later selection already used a still-valid answer.
-    if (message.prewarm === true) remoteControls?.refresh({ proactive: true }).catch(() => {});
-    Promise.resolve(remoteControls?.refresh()).then(config => sendResponse({ ok: true,
-      config: config || globalThis.CapRemoteControls?.defaults() })).catch(() => sendResponse({ ok: false }));
+    // Return the worker's saved decision even if the network is offline or slow.
+    remoteControls?.refresh({ proactive: message.prewarm === true }).catch(() => {});
+    Promise.resolve(remoteControls?.ready).then(() => sendResponse({ ok: true,
+      config: remoteControls?.current() || globalThis.CapRemoteControls?.defaults() })).catch(() => sendResponse({ ok: false }));
     return true;
   }
   if (message?.type === "CHECK_USER_NOTICES" || message?.type === "DISMISS_USER_NOTICE") {

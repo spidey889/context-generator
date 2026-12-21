@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-early-controls-414";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-background-controls-414";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -546,7 +546,8 @@
 
   let isRunning = false;
   let remoteControlConfig = globalThis.CapRemoteControls?.defaults();
-  let remoteControlsReady = Promise.resolve();
+  let resolveLocalControls;
+  const remoteControlsReady = new Promise(resolve => { resolveLocalControls = resolve; });
   let remoteControlsStorageListener = null;
   let remoteControlsRequest = 0, remoteControlsApplied = 0;
 
@@ -607,6 +608,7 @@
       if (request > remoteControlsApplied) {
         remoteControlsApplied = request;
         applyRemoteControls(result.config);
+        resolveLocalControls();
       }
       return true;
     } catch { return false; } finally { clearTimeout(timer); }
@@ -614,7 +616,7 @@
 
   async function initializePageRemoteControls() {
     const controls = globalThis.CapRemoteControls;
-    if (!controls) return;
+    if (!controls) return resolveLocalControls();
     remoteControlsStorageListener = (changes, area) => {
       // The worker can accept a newer decision while an older save finishes.
       // The storage notice wakes this tab, but only the worker supplies the
@@ -627,7 +629,8 @@
       const stored = await chrome.storage?.local?.get?.(controls.STORAGE_KEY);
       if (!remoteControlsApplied) applyRemoteControls(stored?.[controls.STORAGE_KEY]?.config);
     } catch {}
-    await refreshRemoteControls();
+    resolveLocalControls();
+    void refreshRemoteControls();
   }
   let activeTransferTrace = null;
   const activePasteGuards = new Map();
@@ -1224,7 +1227,7 @@
   extensionRuntime.onMessage.addListener(handleRuntimeMessage);
   addOwnedEventListener(document, "keydown", handleTransferEscape, true);
   window[INSTANCE_TEARDOWN_KEY] = teardownContextGeneratorInstance;
-  remoteControlsReady = initializePageRemoteControls();
+  void initializePageRemoteControls();
 
   if (window.__CONTEXT_GENERATOR_TEST_HOOKS__?.register) {
     window.__CONTEXT_GENERATOR_TEST_HOOKS__.register({
@@ -3768,7 +3771,7 @@
     guard.reportCheckpoint = reportCheckpoint;
     let retainedGuard = false;
     try {
-      // Pin navigation before waiting for the worker's first controls reply.
+      // Pin navigation before restoring any locally saved pause.
       if (globalThis.CapRemoteControls) await remoteControlsReady;
       guard.check();
       const platformMatches = destination.id === currentPlatform.id;
@@ -8883,7 +8886,7 @@
       sheet.focus?.({ preventScroll: true });
     }
     // Warm only the worker’s settings cache. This does not select a destination,
-    // start a transfer, or create a tab. A later click still asks for current policy.
+    // start a transfer, or create a tab. Selection uses the local snapshot.
     void refreshRemoteControls(true);
     scheduleDestinationPickerWarmup();
   }
@@ -9588,16 +9591,10 @@
         rejectEmptyChat();
         return;
       }
-      // Selection owns this source before waiting for settings. Escape or an
-      // away-and-back navigation during the wait must revoke the same attempt.
-      // A validated worker reply supersedes the page's bootstrap cache, even
-      // if that disk read hasn't finished. Without a reply, retain the startup
-      // barrier: an unread cached stop must not become an implicit allow.
-      const controls = refreshRemoteControls();
-      // Replace the picker on the same click without claiming capture yet:
-      // updated controls can require the DOM even for an initially saved chat.
+      // Either the page or worker can restore the local snapshot. Neither
+      // waits for the network, and later updates still revoke active transfers.
       showOverlay(destinationId, { replacePicker: true, checkingSource: true, selectedTile, pressOrigin });
-      if (!await controls) await remoteControlsReady;
+      await remoteControlsReady;
       checkTransferDeadline(trace);
       const hasSavedConversation = hasSavedSourceConversation();
       const useClaudeJson = hasSavedConversation && currentPlatform.id === "claude" && jsonCaptureEnabled();
