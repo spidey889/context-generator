@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-background-controls-v335";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-parallel-local-motion-v336";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1402,20 +1402,23 @@
         return;
       }
       if (remoteFeatureDisabled("automaticPaste", currentPlatform.id, destinationId)) throw remoteDisabledError("automaticPaste");
-      const localPresentation = localDirect ? completeLocalHandoff(transferTrace, destinationPrepPromise) : null;
-      // Preparation/cancellation may settle while the same tab promise is awaited below.
-      localPresentation?.catch(() => {});
+      // The bars keep their order, but only destination readiness gates delivery.
+      if (localDirect) {
+        void completeLocalHandoff(transferTrace, destinationPrepPromise).then(() => {
+          if (activeTransferTrace === transferTrace && !transferTrace.completed && isHandoffOverlayVisible())
+            setHandoffProgress("paste", "active");
+        }).catch(() => {}); // The delivery path handles preparation and cancellation errors.
+      }
       checkTransferDeadline(transferTrace);
       transferStage = "destination";
       const preparedDestination = destinationPrepPromise ? await destinationPrepPromise : null;
-      await localPresentation;
       checkTransferDeadline(transferTrace);
       markTransferTrace(transferTrace, "tab open done", {
         tabId: preparedDestination?.tabId || null,
         background: preparedDestination?.timing || null
       });
       markTransferTrace(transferTrace, "paste request start");
-      setHandoffProgress("paste", "active");
+      if (!localDirect) setHandoffProgress("paste", "active");
       transferStage = "paste";
       advanceTransferTelemetryStage(transferTrace, "paste_started");
       startPasteHandoff(transferTrace, summary);
@@ -10998,33 +11001,43 @@
   }
 
   async function completeLocalHandoff(trace, destinationPreparation = null) {
+    // The source card can be reused while an earlier animation is asleep.
+    const obsolete = () => trace.completed || !instanceActive || (activeTransferTrace && activeTransferTrace !== trace);
     markTransferTrace(trace, "local handoff start");
     // Work is ready. Do not re-enter the ordinary 400 ms capture caption hold.
     clearTimeout(handoffStageAdvanceTimer);
     handoffStageAdvanceTimer = null;
     handoffCapturePresentation = null;
     await waitForHandoffPaint();
+    if (obsolete()) return;
     checkTransferDeadline(trace);
     stopHandoffActivityProgress();
     await completeHandoffStageLine("capture", 100);
+    if (obsolete()) return;
     // A timer can resolve between browser frames. Paint the finished capture
     // line before activating summary so their visible motion cannot overlap.
     await waitForHandoffPaint();
+    if (obsolete()) return;
     checkTransferDeadline(trace);
     // A delayed compositor can retain a little motion after the timer. Settle
     // the finished line before changing stage identity; never overlap sweeps.
     await completeHandoffStageLine("capture", 0);
+    if (obsolete()) return;
     checkTransferDeadline(trace);
     setHandoffProgress("summary", "active");
     await destinationPreparation;
+    if (obsolete()) return;
     checkTransferDeadline(trace);
     stopHandoffActivityProgress();
     await completeHandoffStageLine("summary", 160);
+    if (obsolete()) return;
     checkTransferDeadline(trace);
     await completeHandoffStageLine("summary", 0);
+    if (obsolete()) return;
     checkTransferDeadline(trace);
     setHandoffProgress("summary", "done");
     await waitForHandoffPaint();
+    if (obsolete()) return;
     checkTransferDeadline(trace);
     markTransferTrace(trace, "local handoff done");
   }

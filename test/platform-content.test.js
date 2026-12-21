@@ -1972,10 +1972,12 @@ clockTest("handoff announcements follow real requests, not an elapsed estimate o
     Object.defineProperty(announcer, "textContent", { get: () => spoken.at(-1) || "", set: text => spoken.push(text) });
     hooks.registerElementId("context-generator-handoff-announcer", announcer);
     const text = "Claude conversation:\n\nUser: Synthetic test.".repeat(online ? 400 : 1);
+    if (!online) hooks.document.visibilityState = "visible";
     const transfer = hooks.beginTransferAttempt("grok", "destination tile");
     hooks.markCaptureDone(transfer, text);
     const flow = hooks.runContextFlow("grok", Promise.resolve({ tabId: 42 }), text, transfer);
     await new Promise(setImmediate);
+    if (!online) assert.ok(messages.includes("TRANSFER_TO_DESTINATION"), "local paste starts before the first animation frame");
     if (online) {
       assert.deepEqual(spoken, ["Preparing your summary."]);
       t.mock.timers.tick(6000);
