@@ -2913,6 +2913,7 @@ async function pasteIntoDestinationWithActivation(
   // Focus is a paste prerequisite on these destinations, independent of whether
   // final activation is deferred. The source sends this request only after
   // it has the complete carry and starts paste presentation.
+  let localSettle = null;
   if ((destination.focusBeforePaste || trace?.localDirect) && trace?.operation?.pasteRevealedTabId !== tabId) {
     markBackgroundTrace(trace, "tab activate before paste start", { tabId });
     const activatedTab = await activateDestinationTab(tabId, trace?.deadlineAt, trace?.operation, trace?.operation,
@@ -2923,12 +2924,22 @@ async function pasteIntoDestinationWithActivation(
     markBackgroundTrace(trace, "tab activate before paste done", { tabId });
     if (destination.activationSettleMs) {
       markBackgroundTrace(trace, "tab activation settle start", { tabId, settleMs: destination.activationSettleMs });
-      await delay(destination.activationSettleMs);
-      markBackgroundTrace(trace, "tab activation settle done", { tabId });
+      if (trace?.localDirect) localSettle = delay(destination.activationSettleMs);
+      else {
+        await delay(destination.activationSettleMs);
+        markBackgroundTrace(trace, "tab activation settle done", { tabId });
+      }
     }
   }
 
   await checkTransferSource(trace?.operation);
+  if (localSettle) {
+    // Let the live source lookup overlap draft restoration. sendMessageWhenReady
+    // still checks the source again immediately before dispatch.
+    await localSettle;
+    checkTransferOperation(trace.operation);
+    markBackgroundTrace(trace, "tab activation settle done", { tabId });
+  }
   checkTransferDeadline(trace?.deadlineAt);
   markBackgroundTrace(trace, "paste message start", { tabId, destination: destinationId });
   const pasteResult = await pasteIntoDestinationTab(

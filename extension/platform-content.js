@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-orb-warmup-v339";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-short-capture-v340";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -2432,8 +2432,8 @@
     );
   }
 
-  function getDetectedConversationMessageCount() {
-    return getConversationTurns().filter((turn) => isDetectedConversationMessage(turn)).length;
+  function getDetectedConversationMessageCount(turns = getConversationTurns()) {
+    return turns.filter((turn) => isDetectedConversationMessage(turn)).length;
   }
 
   function getDestinationConversationMessages() {
@@ -9234,10 +9234,12 @@
     } catch { /* Local debugging never owns transfer progress. */ }
   }
 
-  function getPickerConversationState() {
+  function getPickerConversationState(trace = null) {
     // Compare rendered history, not the draft or picker UI. A new reply, edit,
     // branch switch or hydration means the early snapshot needs a fresh read.
-    return JSON.stringify(getConversationTurns().map(turn => [turn.sourceId || null, turn.role, turn.text]));
+    const turns = getConversationTurns();
+    if (trace) updateTransferDiagnostics(trace, { initial_rendered_turns: getDetectedConversationMessageCount(turns) });
+    return JSON.stringify(turns.map(turn => [turn.sourceId || null, turn.role, turn.text]));
   }
 
   function clearPickerJsonCapture() {
@@ -9252,6 +9254,7 @@
     entry.controller?.abort();
     // Release source text now; the shared queue still awaits native cleanup.
     entry.promise = null;
+    entry.readyLocal = null;
     entry.state = null;
   }
 
@@ -9406,13 +9409,18 @@
       else entry.jsonProgress = progress;
       if (entry.selected && entry.trace) recordJsonCaptureProgress(entry.trace, progress, "prefetch");
     })
-      .then(capture => entry.discarded ? {} : { capture }, error => entry.discarded ? {} : { error });
+      .then(capture => {
+        if (entry.discarded) return {};
+        const result = { capture };
+        if (capture?.text?.length < MIN_BACKEND_CONVERSATION_CHARS) entry.readyLocal = result;
+        return result;
+      }, error => entry.discarded ? {} : { error });
   }
 
-  function isPickerJsonCaptureCurrent(entry) {
+  function isPickerJsonCaptureCurrent(entry, trace = null) {
     try {
       entry.guard.check();
-      return entry.url === window.location.href && entry.state === getPickerConversationState();
+      return entry.url === window.location.href && entry.state === getPickerConversationState(trace);
     } catch { return false; }
   }
 
@@ -9526,16 +9534,19 @@
     try {
       if (entry) {
         try {
-          if (isPickerJsonCaptureCurrent(entry)) {
+          if (isPickerJsonCaptureCurrent(entry, trace)) {
             entry.trace = trace;
             entry.selected = true;
             if (entry.jsonProgress) recordJsonCaptureProgress(trace, entry.jsonProgress, "prefetch");
             if (entry.fileProgress) recordJsonCaptureProgress(trace, entry.fileProgress, "prefetch");
             const waitingAt = Date.now();
             traceChatGptCapture("prefetch_wait", { pending: true });
-            const result = await entry.promise;
+            // Snapshot readiness before yielding. A read that finishes during
+            // the await must still recheck edits, new replies and branch changes.
+            const ready = entry.readyLocal;
+            const result = ready || await entry.promise;
             traceChatGptCapture("prefetch_wait", { pending: false, elapsed_ms: Date.now() - waitingAt });
-            if (isPickerJsonCaptureCurrent(entry)) {
+            if (ready || isPickerJsonCaptureCurrent(entry)) {
               record(result.error || result.capture, "prefetch");
               if (result.error) throw result.error;
               return result.capture;
@@ -9622,7 +9633,8 @@
       const preparedDestinationPromise = earlyTab ?? (useNativeCapture || renderedTurns > 0 ? prepareDestinationTab(destinationId, trace, pickerUrl) : null);
       updateTransferDiagnostics(trace, { source_saved: hasSavedConversation,
         speed_enabled: jsonCaptureEnabled(), json_attempted: useNativeCapture,
-        initial_rendered_turns: renderedTurns ?? getDetectedConversationMessageCount() });
+        // A prefetched chat counts the very same turns used for validation.
+        initial_rendered_turns: renderedTurns ?? (pickerJsonCapture ? undefined : getDetectedConversationMessageCount()) });
       if (!preparedDestinationPromise) {
         rejectEmptyChat();
         return;
