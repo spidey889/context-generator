@@ -2,6 +2,7 @@
 // live telemetry, user profile or automatic upload is used. The unreadable-file
 // scenarios serve invalid UTF-8 or exhaust the retry with synthetic HTTP 429s.
 process.env.CAP_CONTEXT_JSON_SMOKE = "deepseek";
+const { hasLocalSweep } = require("./local-handoff-sweep");
 const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const path = require("node:path");
@@ -97,10 +98,45 @@ async function run() {
       const stages = [...(card?.querySelectorAll('.context-generator-handoff-stage') || [])].slice(0,2);
       if (stages.length === 2 && stages.every(stage => stage.dataset.state === 'complete')) window.__localHandoffCompleted = true;
     }).observe(document.documentElement, {subtree:true,childList:true,attributes:true,attributeFilter:['style','aria-hidden']});`);
-    if (localTransfer) await source.evaluate(`window.__localStages = []; new MutationObserver(() => {
-      const label = document.getElementById('context-generator-text-label')?.textContent;
-      if (label && label !== window.__localStages.at(-1)) window.__localStages.push(label);
-    }).observe(document.documentElement, {subtree:true,childList:true,characterData:true});`);
+    if (localTransfer) await source.evaluate(`(() => {
+      window.__localHandoffFrames = [];
+      // A busy renderer can miss an entire sweep. Record the actual browser
+      // transition before the bounded paint wait can settle it between frames.
+      window.__localSweeps = [];
+      const observer = new MutationObserver(records => {
+        for (const stage of new Set(records.map(record => record.target))) {
+          if (!stage.matches('.context-generator-handoff-stage[data-state="active"]')
+              || stage.style.getPropertyValue('--context-generator-stage-progress-ratio') !== '1.0000') continue;
+          const fill = stage.querySelector('.context-generator-handoff-stage-connector-fill');
+          if (!fill?.getBoundingClientRect().width || stage.nextElementSibling?.dataset.state !== 'upcoming') continue;
+          const index = stage.dataset.contextGeneratorStage === 'capture' ? 0 : 1;
+          for (const animation of fill.getAnimations()) {
+            if (animation.transitionProperty !== 'transform') continue;
+            const keys = animation.effect.getKeyframes();
+            window.__localSweeps.push({ index, at: performance.now(), duration: animation.effect.getTiming().duration,
+              from: keys[0].transform, to: keys.at(-1).transform });
+          }
+        }
+      });
+      observer.observe(document.documentElement, { subtree: true, attributes: true, attributeFilter: ['style'] });
+      const sample = () => {
+        const card = document.getElementById('context-generator-overlay');
+        let pasting = false;
+        if (card?.getAttribute('aria-hidden') === 'false') {
+          const stages = [...card.querySelectorAll('.context-generator-handoff-stage')].map(stage => ({
+            state: stage.dataset.state,
+            progress: stage.querySelector('.context-generator-handoff-stage-connector-fill')?.getBoundingClientRect().width
+              / stage.querySelector('.context-generator-handoff-stage-connector')?.getBoundingClientRect().width
+          }));
+          stages[0].at = performance.now();
+          window.__localHandoffFrames.push(stages);
+          pasting = stages[2]?.state === 'active';
+        }
+        if (!pasting) requestAnimationFrame(sample);
+        else observer.disconnect();
+      };
+      requestAnimationFrame(sample);
+    })()`);
     const clickedAt = Date.now();
     await source.evaluate("window.__capSmokeStartDomTransfer()", context);
     const dest = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page" && t.url.startsWith(origin + "/destination")), "destination tab");
@@ -123,12 +159,23 @@ async function run() {
     }
     const pasteMs = Date.now() - clickedAt;
     assert.equal(summaries.length, localTransfer ? 0 : 1);
+    // The dedicated local-transfer fixture owns frame-by-frame motion checks;
+    // the retry-exhaustion variant checks direct carry contents and delivery.
     if (localTransfer && !failedFile) {
       assert.equal(await source.evaluate("window.__localHandoffShown"), true, "Local transfer retains its handoff card.");
-      assert.equal(await source.evaluate("window.__localHandoffCompleted"), true, "The complete local carry is ready before delivery.");
-      const stages = await source.evaluate("window.__localStages");
-      assert.ok(!stages.includes("Summarizing"), "Never tell the user a model is working on a complete local carry.");
-      assert.ok(stages.some(stage => stage.startsWith("Pasting into ")), "Delivery remains distinct from preparing the text.");
+      assert.equal(await source.evaluate("window.__localHandoffCompleted"), true, "Both bars finish before delivery.");
+      // Check rendered widths, not just completed state/100% CSS targets:
+      // the old local path marked both stages ready while their lines overlapped.
+      const frames = await source.evaluate("window.__localHandoffFrames");
+      const sweeps = await source.evaluate("window.__localSweeps");
+      console.log('Local sweep evidence:', JSON.stringify(sweeps));
+      assert.ok(hasLocalSweep(frames, sweeps, 0, 100), `Capture must have its own visible completion sweep: ${JSON.stringify(frames.slice(0, 12))}`);
+      assert.ok(frames.every(([capture, summary]) => summary.state === 'upcoming' || capture.progress >= 0.999),
+        `Summary must wait until capture has visibly finished: ${JSON.stringify(frames.filter(([capture, summary]) => summary.state !== 'upcoming' && capture.progress < 0.999).slice(0, 6))}`);
+      assert.ok(hasLocalSweep(frames, sweeps, 1, 160), "Summary must have its own visible completion sweep.");
+      assert.ok(frames.some(([, , paste]) => paste.state === 'active'), "Paint the paste stage after both lines finish.");
+      assert.ok(frames.every(([, summary, paste]) => paste.state !== 'active' || summary.progress >= 0.999),
+        "Paste must wait until summary has visibly finished.");
     }
     assert.equal(destinations, 1);
     assert.equal(await destination.evaluate("window.sendClicks"), 0);

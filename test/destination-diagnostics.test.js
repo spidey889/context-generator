@@ -28,7 +28,7 @@ function fixture({ create, focus, reporting } = {}) {
     nowMs: () => now,
     getTransferOperation: () => operation,
     // Configuration transport is covered by the full-worker/control fixtures.
-    checkRemoteAutomaticPaste: async () => {}, getPlatformFromUrl: () => null,
+    checkRemoteControls: async () => {}, getPlatformFromUrl: () => null,
     checkTransferDeadline() {},
     checkTransferOperation: current => current?.controller.signal.throwIfAborted(),
     checkTransferSource: async current => { current?.controller.signal.throwIfAborted(); return source; },

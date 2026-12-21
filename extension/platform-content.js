@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-no-transfer-pause-v334";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-20-confirm-empty-cancelled-tab-v329";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -104,7 +104,6 @@
   const DESTINATION_SHEET_WIDTH = 352;
   const DESTINATION_SHEET_CLOSED_TRANSFORM = "scale(0.94)";
   const DESTINATION_SHEET_ENTRY_OPACITY = 0.82;
-  const ORB_CONTROLS_PREWARM_INTERVAL_MS = 10000;
   const MAX_PICKER_PREFETCH_CANDIDATES = 160;
   const DESTINATION_SHEET_EXIT_MS = 200;
   const DESTINATION_TRANSFER_PRESS_MS = 150;
@@ -550,16 +549,15 @@
   let remoteControlsReady = Promise.resolve();
   let remoteControlsStorageListener = null;
   let remoteControlsRequest = 0, remoteControlsApplied = 0;
-  let nextOrbControlsPrewarmAt = 0;
 
   function remoteFeatureDisabled(feature, ...platforms) {
     return globalThis.CapRemoteControls?.disabled(remoteControlConfig, feature, ...(platforms.length ? platforms : [currentPlatform.id])) || false;
   }
 
-  function remoteDisabledError(feature) {
+  function remoteDisabledError(feature = "transfers") {
     return Object.assign(new Error(feature === "automaticPaste"
       ? "Automatic paste is temporarily paused. Copy your context and paste it manually."
-      : "Fast chat capture is temporarily unavailable."), { code: "feature_disabled" });
+      : "Context transfers are temporarily paused for this AI. Please try again later."), { code: "feature_disabled" });
   }
 
   function jsonCaptureEnabled() {
@@ -586,17 +584,24 @@
     const config = globalThis.CapRemoteControls?.validate(value);
     if (!instanceActive || !config || JSON.stringify(config) === JSON.stringify(remoteControlConfig)) return;
     remoteControlConfig = config;
-    if (remoteFeatureDisabled("jsonCapture")) clearPickerJsonCapture();
-    if (remoteFeatureDisabled("inlineOrb")) removeRemoteDisabledOrb();
+    if (remoteFeatureDisabled("jsonCapture") || remoteFeatureDisabled("transfers")) clearPickerJsonCapture();
+    if (remoteFeatureDisabled("transfers", currentPlatform.id, activeTransferTrace?.destinationId)) {
+      hideDestinationSheet({ restoreFocus: false });
+      if (activeTransferTrace && !activeTransferTrace.completed) {
+        cancelSourceTransfer(activeTransferTrace.id, activeTransferTrace, { notifyWorker: true });
+        showErrorOverlay(remoteDisabledError());
+      }
+    }
+    if (remoteFeatureDisabled("transfers") || remoteFeatureDisabled("inlineOrb")) removeRemoteDisabledOrb();
     scheduleFloatingButtonUpdate();
   }
 
-  async function refreshRemoteControls(prewarm = false) {
+  async function refreshRemoteControls() {
     if (!globalThis.CapRemoteControls) return false;
     const request = ++remoteControlsRequest;
     let timer;
     try {
-      const result = await Promise.race([extensionRuntime.sendMessage({ type: "GET_REMOTE_CONTROLS", ...(prewarm ? { prewarm: true } : {}) }),
+      const result = await Promise.race([extensionRuntime.sendMessage({ type: "GET_REMOTE_CONTROLS" }),
         new Promise(resolve => { timer = setTimeout(() => resolve(null), 4000); })]);
       if (!result?.ok || !globalThis.CapRemoteControls.validate(result.config)) return false;
       if (request > remoteControlsApplied) {
@@ -605,16 +610,6 @@
       }
       return true;
     } catch { return false; } finally { clearTimeout(timer); }
-  }
-
-  function prewarmOrbRemoteControls(event) {
-    if (!event?.isTrusted || !instanceActive || document.visibilityState !== "visible"
-        || isRunning || isDestinationSheetOpen()) return;
-    const now = Date.now();
-    if (now < nextOrbControlsPrewarmAt) return;
-    // Warm the independent capture and paste settings; tab creation does not wait for them.
-    nextOrbControlsPrewarmAt = now + ORB_CONTROLS_PREWARM_INTERVAL_MS;
-    void refreshRemoteControls(true);
   }
 
   async function initializePageRemoteControls() {
@@ -1314,7 +1309,6 @@
       getHandoffProgressStatusText,
       showUserNotice,
       applyRemoteControls,
-      prewarmOrbRemoteControls,
       remoteFeatureDisabled,
       jsonCaptureEnabled,
       startPickerJsonCapture,
@@ -1405,10 +1399,13 @@
         return;
       }
       if (remoteFeatureDisabled("automaticPaste", currentPlatform.id, destinationId)) throw remoteDisabledError("automaticPaste");
-      if (localDirect) completeLocalHandoff(transferTrace);
+      const localPresentation = localDirect ? completeLocalHandoff(transferTrace, destinationPrepPromise) : null;
+      // Preparation/cancellation may settle while the same tab promise is awaited below.
+      localPresentation?.catch(() => {});
       checkTransferDeadline(transferTrace);
       transferStage = "destination";
       const preparedDestination = destinationPrepPromise ? await destinationPrepPromise : null;
+      await localPresentation;
       checkTransferDeadline(transferTrace);
       markTransferTrace(transferTrace, "tab open done", {
         tabId: preparedDestination?.tabId || null,
@@ -1528,7 +1525,7 @@
     if (error?.code === "feature_disabled") {
       if (summary) return showFallbackModal(summary, destinationName, false, false, false,
         { pastePaused: true, recovery: { transferId: details.transferId, destination: details.destinationId } });
-      showErrorOverlay(error);
+      showErrorOverlay(remoteDisabledError());
       return;
     }
 
@@ -1708,12 +1705,11 @@
     };
   }
 
-  function prepareDestinationTab(destinationId, trace = null, pickerClick = false) {
+  function prepareDestinationTab(destinationId, trace = null) {
     markTransferTrace(trace, "tab open start", { destination: destinationId });
     return notifyBackground({
       type: "PREPARE_DESTINATION",
       destination: destinationId,
-      ...(pickerClick ? { pickerClick: true } : {}),
       transferId: trace?.id || null,
       deadlineAt: trace?.deadlineAt
     }).then((response) => {
@@ -1733,6 +1729,7 @@
   }
 
   function checkTransferDeadline(trace) {
+    if (remoteFeatureDisabled("transfers", currentPlatform.id, trace?.destinationId)) throw remoteDisabledError();
     if (trace?.cancelled) throw createTransferCancelledError();
     if (trace?.expired || (trace?.deadlineAt && Date.now() >= trace.deadlineAt)) {
       const error = new Error("Transfer timed out. Please try again.");
@@ -2231,7 +2228,7 @@
   }
 
   function getUserFacingTransferErrorMessage(error) {
-    if (error?.code === "feature_disabled") return remoteDisabledError("automaticPaste").message;
+    if (error?.code === "feature_disabled") return remoteDisabledError().message;
     if (typeof error === "string") return error;
     const contract = globalThis.CapTransferDiagnostics;
     const details = contract?.errorDetails(error, error?.captureFailureReason || error?.jsonCapture ? "capture_json" : undefined) || error?.diagnostics || {};
@@ -7188,7 +7185,7 @@
   }
 
   function ensureFloatingButton(recalculationReason = "direct") {
-    if (remoteFeatureDisabled("inlineOrb")) {
+    if (remoteFeatureDisabled("transfers") || remoteFeatureDisabled("inlineOrb")) {
       removeRemoteDisabledOrb();
       return null;
     }
@@ -7321,9 +7318,8 @@
     addOwnedEventListener(reducedMotion, "change", updateMotion);
     // Picker/handoff owns the active scale; hover must not overwrite it.
     const canHover = () => !bubble.disabled && !isRunning && bubble.getAttribute("aria-expanded") !== "true";
-    addOwnedEventListener(bubble, "mouseenter", (event) => {
+    addOwnedEventListener(bubble, "mouseenter", () => {
       if (!canHover()) return;
-      prewarmOrbRemoteControls(event);
       updateMotion();
       bubble.style.filter = "brightness(1.1) saturate(1.08) drop-shadow(0 0 6px rgba(139,92,246,0.38)) drop-shadow(0 3px 5px rgba(0,0,0,0.18))";
       bubble.style.transform = "translate3d(0,-1px,0) scale(1.14)";
@@ -7334,11 +7330,7 @@
       bubble.style.filter = "none";
       bubble.style.transform = "translate3d(0,0,0) scale(1)";
     });
-    addOwnedEventListener(bubble, "focus", (event) => {
-      if (canHover() && bubble.matches(":focus-visible")) prewarmOrbRemoteControls(event);
-    });
-    addOwnedEventListener(bubble, "pointerdown", (event) => {
-      if (canHover() && event.button === 0 && event.isPrimary !== false) prewarmOrbRemoteControls(event);
+    addOwnedEventListener(bubble, "pointerdown", () => {
       if (!bubble.disabled && !isRunning && !reducedMotion?.matches) {
         bubble.style.transform = "translate3d(0,0,0) scale(0.95)";
       }
@@ -8717,7 +8709,7 @@
         if (isRunning || !isDestinationSheetOpen()) return;
         const origin = event.detail > 0 && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
           ? { centerX: event.clientX, centerY: event.clientY } : null;
-        startDestinationTransfer(option.id, button, origin, event.isTrusted);
+        startDestinationTransfer(option.id, button, origin);
       });
 
       grid.appendChild(button);
@@ -8817,6 +8809,10 @@
   }
 
   function toggleDestinationSheet({ openOnly = false, pointer = null } = {}) {
+    if (remoteFeatureDisabled("transfers")) {
+      showErrorOverlay(remoteDisabledError());
+      return;
+    }
     // Personal agents use a separate transcript that the ChatGPT reader cannot capture.
     if (currentPlatform.id === "chatgpt" && /^\/dots(?:\/|$)/.test(window.location.pathname)) {
       showErrorOverlay("Cap Context doesn’t support personal AI agents yet.", { userNotice: true });
@@ -8888,7 +8884,7 @@
     }
     // Warm only the worker’s settings cache. This does not select a destination,
     // start a transfer, or create a tab. A later click still asks for current policy.
-    void refreshRemoteControls(true);
+    void refreshRemoteControls();
     scheduleDestinationPickerWarmup();
   }
 
@@ -9052,15 +9048,16 @@
     // can expand from the same place instead of popping into the viewport center.
     await delay(DESTINATION_TRANSFER_PRESS_MS);
     checkTransferDeadline(trace);
-    pendingHandoffOrigin = getDestinationSheetOrigin();
+    rememberDestinationSheetOrigin();
     hideDestinationSheet({ preserveBackdrop: true, restoreFocus: false });
     await delay(DESTINATION_HANDOFF_OVERLAP_MS);
   }
 
-  function getDestinationSheetOrigin(selectedTile = null) {
+  function rememberDestinationSheetOrigin(selectedTile = null) {
     const tile = selectedTile?.getBoundingClientRect?.();
     if (tile?.width > 0 && tile.height > 0) {
-      return { centerX: tile.left + tile.width / 2, centerY: tile.top + tile.height / 2 };
+      pendingHandoffOrigin = { centerX: tile.left + tile.width / 2, centerY: tile.top + tile.height / 2 };
+      return;
     }
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
     // A fast selection must hand off from the picker's settled placement, not
@@ -9069,7 +9066,7 @@
       ? { left: parseFloat(sheet.style.left), top: parseFloat(sheet.style.top),
           width: sheet.offsetWidth, height: sheet.offsetHeight }
       : sheet?.getBoundingClientRect?.();
-    return sheetRect?.width > 0 && sheetRect.height > 0
+    pendingHandoffOrigin = sheetRect?.width > 0 && sheetRect.height > 0
       ? {
           centerX: sheetRect.left + sheetRect.width / 2,
           centerY: sheetRect.top + sheetRect.height / 2
@@ -9334,10 +9331,7 @@
     const transferTrace = isRunning ? activeTransferTrace : null;
     const queuedAt = Date.now(), queue = currentPlatform.id === "chatgpt" ? ++chatGptDebugSequence : 0;
     traceChatGptCapture("queued", { queue, measure: measureOnly });
-    const pending = pendingJsonCapture.then(async () => {
-      if (!instanceActive || signal?.aborted || !shouldRead()) throw createDiagnosticError("The conversation changed during capture.", "conversation_changed");
-      // This read (unlike opening a destination or doing DOM capture) must honor its own stop.
-      if (globalThis.CapRemoteControls && !await refreshRemoteControls()) await remoteControlsReady;
+    const pending = pendingJsonCapture.then(() => {
       if (remoteFeatureDisabled("jsonCapture")) throw remoteDisabledError("jsonCapture");
       traceChatGptCapture("dequeued", { queue, wait_ms: Date.now() - queuedAt, aborted: Boolean(signal?.aborted) });
       if (!instanceActive || signal?.aborted || !shouldRead()) throw createDiagnosticError("The conversation changed during capture.", "conversation_changed");
@@ -9376,7 +9370,7 @@
 
   function startPickerJsonCapture() {
     clearPickerJsonCapture();
-    const enabled = jsonCaptureEnabled();
+    const enabled = jsonCaptureEnabled() && !remoteFeatureDisabled("transfers");
     if (!enabled || !hasSavedSourceConversation() || !instanceActive || isRunning) return;
     // This cheap count only decides whether to start an optional read. Reading
     // and comparing rendered history now could block animation and selection
@@ -9577,7 +9571,7 @@
     }
   }
 
-  async function startDestinationTransfer(destinationId, selectedTile = null, pressOrigin = null, pickerClick = false) {
+  async function startDestinationTransfer(destinationId, selectedTile = null, pressOrigin = null) {
     const trace = beginTransferAttempt(destinationId, "destination tile");
     if (!trace) return;
     markTransferTrace(trace, "destination click", { destination: destinationId });
@@ -9588,49 +9582,49 @@
     const sourceUrl = window.location.href;
     try {
       checkTransferDeadline(trace);
-      const hasSavedConversation = hasSavedSourceConversation();
-      const canUseNativeCapture = hasSavedConversation && jsonCaptureEnabled();
-      let renderedTurns = canUseNativeCapture ? null : getDetectedConversationMessageCount();
-      if (renderedTurns === 0) {
+      // Empty unsaved/DOM-only chats need no remote admission. Keep their
+      // immediate feedback, including reduced-motion repeat clicks.
+      if ((!hasSavedSourceConversation() || !jsonCaptureEnabled()) && getDetectedConversationMessageCount() === 0) {
         rejectEmptyChat();
         return;
       }
-      // Dismiss the picker and acknowledge the click before any independent capture check.
-      const origin = pressOrigin || getDestinationSheetOrigin(selectedTile);
-      hideDestinationSheet({ immediate: true, restoreFocus: false });
-      showOverlay(destinationId, { origin, selected: true });
-      renderedTurns ??= getDetectedConversationMessageCount();
-      // Real rendered turns are enough to open a background tab. A saved chat
-      // with zero mounted turns needs its native reader to be enabled first.
-      let preparedDestinationPromise = renderedTurns > 0 ? prepareDestinationTab(destinationId, trace, pickerClick) : null;
-      if (canUseNativeCapture && globalThis.CapRemoteControls && !await refreshRemoteControls()) await remoteControlsReady;
+      // Selection owns this source before waiting for settings. Escape or an
+      // away-and-back navigation during the wait must revoke the same attempt.
+      // A validated worker reply supersedes the page's bootstrap cache, even
+      // if that disk read hasn't finished. Without a reply, retain the startup
+      // barrier: an unread cached stop must not become an implicit allow.
+      const controls = refreshRemoteControls();
+      // Replace the picker on the same click without claiming capture yet:
+      // updated controls can require the DOM even for an initially saved chat.
+      showOverlay(destinationId, { replacePicker: true, checkingSource: true, selectedTile, pressOrigin });
+      if (!await controls) await remoteControlsReady;
       checkTransferDeadline(trace);
-      const useNativeCapture = canUseNativeCapture && jsonCaptureEnabled();
-      const useClaudeJson = useNativeCapture && currentPlatform.id === "claude";
+      const hasSavedConversation = hasSavedSourceConversation();
+      const useClaudeJson = hasSavedConversation && currentPlatform.id === "claude" && jsonCaptureEnabled();
       const claudeJsonPath = useClaudeJson ? window.location.pathname : null;
-      const useChatGptJson = useNativeCapture && currentPlatform.id === "chatgpt";
+      const useChatGptJson = hasSavedConversation && currentPlatform.id === "chatgpt" && jsonCaptureEnabled();
       const chatGptJsonPath = useChatGptJson ? window.location.pathname : null;
-      const useNetworkJson = useNativeCapture && ["gemini", "grok", "deepseek"].includes(currentPlatform.id);
+      const useNetworkJson = hasSavedConversation && ["gemini", "grok", "deepseek"].includes(currentPlatform.id) && jsonCaptureEnabled();
+      const useNativeCapture = useClaudeJson || useChatGptJson || useNetworkJson;
       const geminiJsonPath = useNetworkJson && currentPlatform.id === "gemini" ? window.location.pathname : null;
       const grokJsonUrl = useNetworkJson && currentPlatform.id === "grok" ? window.location.href : null;
       const deepseekJsonPath = useNetworkJson && currentPlatform.id === "deepseek" ? window.location.pathname : null;
-      // While a saved chat waited for the native-history decision, browser
-      // hydration may have added (or removed) visible DOM turns.
-      if (canUseNativeCapture && !useNativeCapture) renderedTurns = getDetectedConversationMessageCount();
-      if (!preparedDestinationPromise && (useNativeCapture || renderedTurns > 0)) {
-        preparedDestinationPromise = prepareDestinationTab(destinationId, trace, pickerClick);
-      }
+      // Saved native chats can be admitted before their virtualized turns mount.
+      // Only DOM capture needs this count to authorize navigation. In the native
+      // case start the background tab before scanning the page for diagnostics.
+      const renderedTurns = useNativeCapture ? null : getDetectedConversationMessageCount();
+      const preparedDestinationPromise = useNativeCapture || renderedTurns > 0 ? prepareDestinationTab(destinationId, trace) : null;
       updateTransferDiagnostics(trace, { source_saved: hasSavedConversation,
-        speed_enabled: jsonCaptureEnabled(), json_attempted: useNativeCapture, initial_rendered_turns: renderedTurns });
-      if (!preparedDestinationPromise || (!useNativeCapture && renderedTurns === 0)) {
-        if (preparedDestinationPromise) void notifyBackground({ type: "CANCEL_TRANSFER", transferId: trace.id }).catch(() => {});
+        speed_enabled: jsonCaptureEnabled(), json_attempted: useNativeCapture,
+        initial_rendered_turns: renderedTurns ?? getDetectedConversationMessageCount() });
+      if (!preparedDestinationPromise) {
         rejectEmptyChat();
         return;
       }
       // Only the admitted attempt may advance the card or announce capture.
       // Presentation never gates the authorized tab or the capture.
       checkTransferDeadline(trace);
-      setHandoffProgress("capture", "active");
+      startHandoffCapturePresentation(destinationId);
       reportCaptureProgress(trace, useClaudeJson || useChatGptJson || useNetworkJson ? `${currentPlatform.id}-json` : "structured");
       advanceTransferTelemetryStage(trace, "capture_started");
       if (!useClaudeJson && !useChatGptJson && !useNetworkJson) await prepareSourceForCapture();
@@ -9679,7 +9673,7 @@
           if (currentPlatform.id === "deepseek" && destinationId === "chatgpt" && error.jsonCapture?.files_declared_bytes > 4100000) throw error;
           // Exhausted temporary provider failures may use normal page capture
           // on every platform. Other ChatGPT failures retain the reply exception.
-          if (useChatGptJson && error?.code !== "feature_disabled" && !trace.sourceJsonRetryExhausted && !isSourceReplyInProgress()) throw error;
+          if (useChatGptJson && !trace.sourceJsonRetryExhausted && !isSourceReplyInProgress()) throw error;
           if (trace?.diagnostics) { for (const key of ["error_code", "error_origin", "failure_site", "error_type", "error_file", "error_line", "error_column"]) delete trace.diagnostics[key]; }
           // Recovery stays within this attempt and reuses its destination.
           if (!isHandoffOverlayVisible()) {
@@ -10249,7 +10243,7 @@
             box-shadow:2px 0 9px rgba(159,125,216,0.36) !important;
             transform:scaleX(var(--context-generator-stage-progress-ratio,0));
             transform-origin:left center;
-            transition:transform var(--context-generator-stage-progress-duration,1.35s) var(--context-generator-stage-progress-easing,linear) var(--context-generator-stage-progress-delay,0ms);
+            transition:transform var(--context-generator-stage-progress-duration,1.35s) var(--context-generator-stage-progress-easing,linear);
             will-change:transform;
           }
           #context-generator-handoff-progress .context-generator-handoff-stage-progress-head{
@@ -10260,7 +10254,7 @@
             height:2px;
             opacity:0;
             transform:translate3d(var(--context-generator-stage-progress-position,0%),0,0);
-            transition:transform var(--context-generator-stage-progress-duration,1.35s) var(--context-generator-stage-progress-easing,linear) var(--context-generator-stage-progress-delay,0ms),opacity 160ms ease;
+            transition:transform var(--context-generator-stage-progress-duration,1.35s) var(--context-generator-stage-progress-easing,linear),opacity 160ms ease;
             will-change:transform;
           }
           #context-generator-handoff-progress .context-generator-handoff-stage-progress-head::after{
@@ -10472,7 +10466,20 @@
     announcer.textContent = message;
   }
 
-  function showOverlay(destinationId = null, { origin = pendingHandoffOrigin, selected = false } = {}) {
+  function startHandoffCapturePresentation(destinationId) {
+    const destinationName = getPlatform(destinationId)?.name || "destination";
+    // Start the existing capture cue at admission, not during a slow settings
+    // reply. When it is still pending, the first paint can refine this timestamp.
+    if (handoffCapturePresentation) handoffCapturePresentation.paintedAt = getNow();
+    announceHandoffStage(`Starting transfer to ${destinationName}.`);
+    setHandoffProgress("capture", "active", destinationName);
+  }
+
+  function showOverlay(destinationId = null, { replacePicker = false, checkingSource = false, selectedTile = null, pressOrigin = null } = {}) {
+    if (replacePicker) {
+      if (pressOrigin) pendingHandoffOrigin = pressOrigin;
+      else rememberDestinationSheetOrigin(selectedTile);
+    }
     traceChatGptCapture("handoff");
     hideErrorOverlay(undefined, { immediate: true });
     ensureFloatingOverlay();
@@ -10491,17 +10498,17 @@
       overlay.dataset.contextGeneratorDestinationName = destinationName;
       overlay.setAttribute("aria-hidden", "false");
       overlay.setAttribute("aria-busy", "true");
-      announceHandoffStage(`Starting transfer to ${destinationName}.`);
+      announceHandoffStage(checkingSource ? "Checking chat." : `Starting transfer to ${destinationName}.`);
       const capturePresentation = { paintedAt: null };
       handoffCapturePresentation = capturePresentation;
-      setHandoffProgress(selected ? "selected" : "capture", "active", destinationName);
+      setHandoffProgress(checkingSource ? "checking" : "capture", "active", destinationName);
       stopHandoffCountdown();
       overlay.classList.remove("context-generator-handoff-entering");
-      // A selection acknowledgement is visible before any background reply.
-      // CSS animates presentation only; capture never waits for a frame.
+      // The settled card and its controls exist on the selecting click. CSS
+      // animates presentation only; capture never waits for a frame or a timer.
       overlay.inert = false;
       overlay.style.pointerEvents = "auto";
-      overlay.style.transformOrigin = getHandoffTransformOrigin(origin);
+      overlay.style.transformOrigin = getHandoffTransformOrigin();
       pendingHandoffOrigin = null;
       overlay.style.display = "flex";
       overlay.style.opacity = "1";
@@ -10520,6 +10527,11 @@
       }
     }
 
+    if (replacePicker) {
+      hideDestinationSheet({ immediate: true, preserveBackdrop: true, restoreFocus: false });
+      releaseDestinationSheetBackdrop();
+    }
+
     if (bubble) {
       bubble.disabled = true;
       bubble.setAttribute("aria-expanded", "false");
@@ -10535,12 +10547,12 @@
     }
   }
 
-  function getHandoffTransformOrigin(origin) {
-    if (!origin) return "50% 50%";
+  function getHandoffTransformOrigin() {
+    if (!pendingHandoffOrigin) return "50% 50%";
     // The settled card is centered at (50vw, 47vh). Clamp an off-card
     // destination to its nearest edge instead of flying across the chat.
-    const x = Math.round(origin.centerX - window.innerWidth / 2);
-    const y = Math.round(origin.centerY - window.innerHeight * 0.47);
+    const x = Math.round(pendingHandoffOrigin.centerX - window.innerWidth / 2);
+    const y = Math.round(pendingHandoffOrigin.centerY - window.innerHeight * 0.47);
     if (!Number.isFinite(x) || !Number.isFinite(y)) return "50% 50%";
     return `clamp(0%, calc(50% + ${x}px), 100%) clamp(0%, calc(50% + ${y}px), 100%)`;
   }
@@ -10606,7 +10618,7 @@
 
   function getHandoffProgressState(stageId, phase = "active", destinationName = "destination") {
     const requestedIndex = HANDOFF_STAGES.findIndex((stage) => stage.id === stageId);
-    const currentIndex = stageId === "selected" ? -1 : Math.max(0, requestedIndex);
+    const currentIndex = stageId === "checking" ? -1 : Math.max(0, requestedIndex);
     const currentIsDone = phase === "done";
 
     return HANDOFF_STAGES.map((stage, index) => {
@@ -10627,7 +10639,7 @@
 
   function getHandoffProgressStatusText(stageId, phase = "active", destinationName = "destination", trace = activeTransferTrace) {
     const safeDestinationName = destinationName || "destination";
-    if (stageId === "selected") return `Transfer to ${safeDestinationName}`;
+    if (stageId === "checking") return "Checking chat";
     if (phase === "done") {
       if (stageId === "capture") return "Chat captured";
       if (stageId === "summary") return "Summary ready";
@@ -10842,7 +10854,7 @@
     handoffSummaryLabelTimer = setTimeout(advance, HANDOFF_SUMMARY_LABELS[0].durationMs);
   }
 
-  function setHandoffProgress(stageId, phase = "active", destinationName = null, inputChars = 0, localReady = false) {
+  function setHandoffProgress(stageId, phase = "active", destinationName = null, inputChars = 0) {
     stopHandoffSummaryLabels();
     const overlay = document.getElementById(OVERLAY_ID);
     const progress = document.getElementById("context-generator-handoff-progress");
@@ -10876,7 +10888,7 @@
         return;
       }
     }
-    if (stageId !== "capture" && stageId !== "selected") handoffCapturePresentation = null;
+    if (stageId !== "capture" && stageId !== "checking") handoffCapturePresentation = null;
     if (stageId !== "capture" || phase === "done") clearDomCaptureNotice();
 
     const resolvedDestinationName = destinationName
@@ -10904,15 +10916,11 @@
           void stageElement.offsetWidth;
           const skipMotion = document.visibilityState === "hidden"
             || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-          const duration = localReady ? (stage.id === "capture" ? 30 : 45) : HANDOFF_LINE_COMPLETE_MS;
-          // Keep the visible short sweeps in order without requiring JS timers or a frame on the source.
-          stageElement.style.setProperty("--context-generator-stage-progress-delay", localReady && stage.id === "summary" && !skipMotion ? "30ms" : "0ms");
-          stageElement.style.setProperty("--context-generator-stage-progress-duration", skipMotion ? "0ms" : `${duration}ms`);
+          stageElement.style.setProperty("--context-generator-stage-progress-duration", skipMotion ? "0ms" : `${HANDOFF_LINE_COMPLETE_MS}ms`);
           stageElement.style.setProperty("--context-generator-stage-progress-easing", "ease-out");
           setHandoffStageLineProgress(stage.id, 1);
         }
       } else {
-        stageElement.style.setProperty("--context-generator-stage-progress-delay", "0ms");
         stageElement.style.setProperty("--context-generator-stage-progress-duration", "0ms");
         stageElement.style.setProperty("--context-generator-stage-progress-easing", "linear");
         setHandoffStageLineProgress(stage.id, previousState === "active" && stage.state === "active"
@@ -10929,8 +10937,8 @@
       if (label) label.textContent = stage.label;
     });
 
-    const currentStatus = localReady ? "Ready to paste" : getHandoffProgressStatusText(stageId, phase, resolvedDestinationName);
-    const shouldAnimateHeadline = stageId !== "selected" && statusLabel.textContent !== currentStatus
+    const currentStatus = getHandoffProgressStatusText(stageId, phase, resolvedDestinationName);
+    const shouldAnimateHeadline = statusLabel.textContent !== currentStatus
       && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     statusText.style.animation = "none";
     statusLabel.textContent = currentStatus;
@@ -10992,15 +11000,35 @@
     }
   }
 
-  function completeLocalHandoff(trace) {
-    checkTransferDeadline(trace);
+  async function completeLocalHandoff(trace, destinationPreparation = null) {
     markTransferTrace(trace, "local handoff start");
-    // The exact local carry is ready now. A browser tab can still be opening;
-    // neither that wait nor the source's animation frames are summarization.
-    // CSS may finish the lines while the existing prepared tab is verified.
-    // It must never hold a ready transfer or claim that anything was pasted.
+    // Work is ready. Do not re-enter the ordinary 400 ms capture caption hold.
+    clearTimeout(handoffStageAdvanceTimer);
+    handoffStageAdvanceTimer = null;
     handoffCapturePresentation = null;
-    setHandoffProgress("summary", "done", null, 0, true);
+    await waitForHandoffPaint();
+    checkTransferDeadline(trace);
+    stopHandoffActivityProgress();
+    await completeHandoffStageLine("capture", 100);
+    // A timer can resolve between browser frames. Paint the finished capture
+    // line before activating summary so their visible motion cannot overlap.
+    await waitForHandoffPaint();
+    checkTransferDeadline(trace);
+    // A delayed compositor can retain a little motion after the timer. Settle
+    // the finished line before changing stage identity; never overlap sweeps.
+    await completeHandoffStageLine("capture", 0);
+    checkTransferDeadline(trace);
+    setHandoffProgress("summary", "active");
+    await destinationPreparation;
+    checkTransferDeadline(trace);
+    stopHandoffActivityProgress();
+    await completeHandoffStageLine("summary", 160);
+    checkTransferDeadline(trace);
+    await completeHandoffStageLine("summary", 0);
+    checkTransferDeadline(trace);
+    setHandoffProgress("summary", "done");
+    await waitForHandoffPaint();
+    checkTransferDeadline(trace);
     markTransferTrace(trace, "local handoff done");
   }
 

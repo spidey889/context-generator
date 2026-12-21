@@ -32,7 +32,6 @@ const PLATFORM_CONTENT_SCRIPT = "platform-content.js";
 const SOURCE_MESSAGE_TIMEOUT_MS = 12000;
 const DESTINATION_MESSAGE_TIMEOUT_MS = 30000;
 const MESSAGE_RETRY_INTERVAL_MS = 120;
-const PICKER_TAB_SNAPSHOT_MAX_AGE_MS = 150;
 const CANCELLED_DESTINATION_CLOSE_MS = 1500;
 const DESTINATION_WARMUP_TIMEOUT_MS = 9000;
 const SUMMARY_BACKEND_TIMEOUT_MS = 320000;
@@ -176,14 +175,16 @@ function remoteFeatureDisabled(feature, ...platforms) {
   return globalThis.CapRemoteControls?.disabled(remoteControls?.current(), feature, ...platforms) || false;
 }
 
-function remotePasteDisabledError() {
-  return Object.assign(new Error("Automatic paste is temporarily paused. Copy your context and paste it manually."),
-    { code: "feature_disabled" });
+function remoteDisabledError(feature) {
+  return Object.assign(new Error(feature === "automaticPaste"
+    ? "Automatic paste is temporarily paused. Copy your context and paste it manually."
+    : "Context transfers are temporarily paused for this AI. Please try again later."), { code: "feature_disabled" });
 }
 
-async function checkRemoteAutomaticPaste(...platforms) {
+async function checkRemoteControls(feature, ...platforms) {
   await remoteControls?.refresh();
-  if (remoteFeatureDisabled("automaticPaste", ...platforms)) throw remotePasteDisabledError();
+  if (remoteFeatureDisabled("transfers", ...platforms)) throw remoteDisabledError("transfers");
+  if (remoteFeatureDisabled(feature, ...platforms)) throw remoteDisabledError(feature);
 }
 
 function initializeRemoteControls() {
@@ -289,6 +290,7 @@ function getTransferOperation(transferId, sourceTab, deadlineAt) {
 function checkTransferOperation(operation) {
   operation?.controller.signal.throwIfAborted();
   checkTransferDeadline(operation?.deadlineAt);
+  if (operation && remoteFeatureDisabled("transfers", operation.sourcePlatform, operation.destinationId)) throw remoteDisabledError("transfers");
 }
 
 function sameDestinationLanding(opened, observed) {
@@ -428,7 +430,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm?.name === globalThis.CapRemoteControls?.ALARM) remoteControls?.refresh({ proactive: true }).catch(() => {});
+  if (alarm?.name === globalThis.CapRemoteControls?.ALARM) remoteControls?.refresh().catch(() => {});
   if (alarm?.name === RAW_TRANSCRIPT_EXPIRY_ALARM) expireStoredRawTranscript();
   if (alarm?.name === TELEMETRY_RETRY_ALARM) initializeTelemetryDelivery();
 });
@@ -1480,6 +1482,8 @@ async function handleToolbarClick(tab) {
       throw new Error("Open a supported AI chat, then click the extension icon.");
     }
 
+    await checkRemoteControls("transfers", platform);
+
     const pickerResult = await sendMessageWhenReady(
       tab.id,
       { type: "OPEN_DESTINATION_PICKER" },
@@ -1492,7 +1496,7 @@ async function handleToolbarClick(tab) {
     }
   } catch (error) {
     console.error("[Context Generator Relay]", error);
-    setToolbarMessage(tab?.id, getPlatformFromUrl(tab?.url)
+    setToolbarMessage(tab?.id, error.code === "feature_disabled" ? error.message : getPlatformFromUrl(tab?.url)
       ? "Cap Context couldn’t open here. Refresh this chat and try again."
       : "Open a Claude, ChatGPT, Gemini, Grok, or DeepSeek chat to use Cap Context.");
     await setBadge("ERR", "#b42318", 5000);
@@ -1525,6 +1529,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         delete operation.incomingPickerWarmup; // One initial document; never a later reload/reuse.
         if (!operation.controller.signal.aborted && operation.sourceTabId === tab.openerTabId && fresh.until > now
             && message.startedAt >= fresh.openedAt - 2
+            && !remoteFeatureDisabled("transfers", operation.sourcePlatform, "chatgpt")
             && !remoteFeatureDisabled("automaticPaste", operation.sourcePlatform, "chatgpt")) {
           sendResponse({ defer: true, until: fresh.until }); return false;
         }
@@ -1537,10 +1542,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         || !getPlatformFromUrl(sender.url || sender.tab.url)) {
       sendResponse({ ok: false }); return false;
     }
-    // Intent may begin a renewal, but its page reply follows the same freshness
-    // rule as any other request. An older prewarm reply must not arrive with a
-    // newer policy after a later selection already used a still-valid answer.
-    if (message.prewarm === true) remoteControls?.refresh({ proactive: true }).catch(() => {});
     Promise.resolve(remoteControls?.refresh()).then(config => sendResponse({ ok: true,
       config: config || globalThis.CapRemoteControls?.defaults() })).catch(() => sendResponse({ ok: false }));
     return true;
@@ -1611,7 +1612,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
     checkDestinationTransfer(message.transferId, message.sourceTabId, sender?.tab?.url)
       .then(allowed => sendResponse(allowed ? { ok: true } : { ok: false,
-        error: remotePasteDisabledError().message, code: "feature_disabled" }))
+        error: remoteDisabledError("automaticPaste").message, code: "feature_disabled" }))
       .catch(error => sendResponse({ ok: false, error: error.message, code: "user_cancelled" }));
     return true;
   }
@@ -1766,18 +1767,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message?.type === "PREPARE_DESTINATION") {
-    const picked = message.pickerClick === true && sender?.id === chrome.runtime.id && sender.frameId === 0
-      && typeof sender.url === "string" && Boolean(getPlatformFromUrl(sender.url));
-    const source = sender?.tab;
-    if (picked && source?.url && (!sameSourceChat(sender.url, source.url)
-        || (source.pendingUrl && !sameSourceChat(sender.url, source.pendingUrl)))) {
-      sendResponse({ ok: false, code: "user_cancelled", error: "Transfer cancelled." });
-      return false;
-    }
-    const pickerSnapshot = picked && source?.active === true && source.status === "complete" && source.url
-      && Number.isInteger(source.id) && Number.isInteger(source.windowId) && Number.isInteger(source.index)
-      ? { observedAt: nowMs() } : null;
-    prepareDestination(message.destination, message.deadlineAt, source, message.transferId, pickerSnapshot)
+    prepareDestination(message.destination, message.deadlineAt, sender?.tab, message.transferId)
       .then((result) => sendResponse({ ok: true, tabId: result.tabId, timing: result.timing }))
       .catch((error) => {
         if (error.code !== "user_cancelled") console.error("[Context Generator Relay]", error);
@@ -1929,6 +1919,7 @@ function markInterruptedSummaryResponse(error) {
 
 async function summarizeWithBackend(conversation, transferId = null, deadlineAt = null, sourceTab = null, messages = null, platform = null) {
   const operation = getTransferOperation(transferId, sourceTab, deadlineAt);
+  await checkRemoteControls("transfers", getPlatformFromUrl(sourceTab?.url));
   checkTransferDeadline(deadlineAt);
   await checkTransferSource(operation);
   const inputChars = typeof conversation === "string" ? conversation.length : 0;
@@ -2620,7 +2611,7 @@ async function transferToDestinationObserved(
     operation.destinationId = destinationId;
     operation.deliveryStarted = true;
   }
-  await checkRemoteAutomaticPaste(getPlatformFromUrl(sourceTab?.url), destinationId);
+  await checkRemoteControls("automaticPaste", getPlatformFromUrl(sourceTab?.url), destinationId);
   checkTransferOperation(operation);
   if (!text?.trim()) {
     const error = new Error("Context summary text was not available.");
@@ -2699,7 +2690,7 @@ async function transferToDestinationObserved(
   // A draft or authored history is intentional user state. Keep the existing
   // destination copy dialog rather than retrying in a fresh tab.
   const pasteErrorCode = pasteResult?.diagnostics?.error_code || globalThis.CapTransferDiagnostics?.errorCode(pasteResult);
-  if (pasteResult?.code === "feature_disabled") throw remotePasteDisabledError();
+  if (pasteResult?.code === "feature_disabled") throw remoteDisabledError("automaticPaste");
   if (!pasteResult?.ok && isSignInRecovery(pasteResult?.diagnostics)) {
     throw await createSignInRecoveryError(destinationTabId, destinationId, trimmedText, transferId, trace);
   }
@@ -2990,13 +2981,14 @@ function recordDestinationObservation(operation, event, changes = {}, { destinat
   } catch { /* Optional diagnosis must not alter native tab operations. */ }
 }
 
-async function prepareDestination(destinationId, deadlineAt = null, sourceTab = null, transferId = null, pickerSnapshot = null) {
+async function prepareDestination(destinationId, deadlineAt = null, sourceTab = null, transferId = null) {
   const operation = getTransferOperation(transferId, sourceTab, deadlineAt);
   if (operation) {
     operation.destinationId = destinationId;
     operation.preparingSourceUrl = operation.sourceUrl;
   }
   try {
+    await checkRemoteControls("transfers", getPlatformFromUrl(sourceTab?.url), destinationId);
     checkTransferOperation(operation);
     checkTransferDeadline(deadlineAt);
     const startedAt = nowMs();
@@ -3006,13 +2998,7 @@ async function prepareDestination(destinationId, deadlineAt = null, sourceTab = 
     }
 
     const openedAt = Date.now();
-    // Chrome supplied the top-frame click's route and placement together.
-    // Route/remove events protect this operation without placing another
-    // native lookup ahead of tab creation. Older snapshots and non-picker
-    // callers keep the live lookup. The remaining settings apply later.
-    const pickerSource = operation && pickerSnapshot
-      && nowMs() - pickerSnapshot.observedAt < PICKER_TAB_SNAPSHOT_MAX_AGE_MS ? sourceTab : null;
-    const destinationTabId = await createDestinationTab(destination, { active: false, sourceTab, deadlineAt, operation, pickerSource });
+    const destinationTabId = await createDestinationTab(destination, { active: false, sourceTab, deadlineAt, operation });
     if (destinationId === "chatgpt" && operation?.createdTabIds.has(destinationTabId)
         && !operation.controller.signal.aborted && !remoteFeatureDisabled("automaticPaste", operation.sourcePlatform, destinationId)) {
       operation.incomingPickerWarmup = { tabId: destinationTabId, openedAt, until: Math.min(operation.expiresAt, openedAt + 15000) };
@@ -3032,11 +3018,11 @@ async function createDestinationTab(destination, options = {}) {
   const openedAt = nowMs();
   recordDestinationObservation(options.operation, "destination_prepare", {}, { destination });
   try {
-    const checkedSource = options.pickerSource || await checkTransferSource(options.operation);
+    const checkedSource = await checkTransferSource(options.operation);
     let placement = {};
     if (Number.isInteger(options.sourceTab?.id)) {
-      // Outside the trusted immediate selection, read current placement: the
-      // user may have focused or moved to a different window during capture.
+      // The user can focus a different window while capture runs. Resolve the
+      // source's current position rather than opening in Chrome's current window.
       const source = checkedSource?.id === options.sourceTab.id ? checkedSource : await chrome.tabs.get(options.sourceTab.id);
       const expected = options.operation?.preparingSourceUrl;
       if (expected && (!sameSourceChat(expected, source.url)
@@ -3226,7 +3212,7 @@ async function pasteIntoDestinationTab(
   transferId = null,
   trace = null
 ) {
-  await checkRemoteAutomaticPaste(trace?.operation?.sourcePlatform, destinationId);
+  await checkRemoteControls("automaticPaste", trace?.operation?.sourcePlatform, destinationId);
   const operation = trace?.operation;
   const deadline = Math.min(trace?.deadlineAt || Infinity, Date.now() + (destination.messageTimeoutMs || DESTINATION_MESSAGE_TIMEOUT_MS));
   async function getDispatchTab() {

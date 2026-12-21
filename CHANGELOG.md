@@ -4,34 +4,6 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
-## 2026-12-21
-
-- **Remove the whole-transfer emergency pause.** The picker used to wait for a remote source/destination allow before opening the selected tab.
-  A chat with visible messages now starts its destination in the background without that round trip, even if an old cache says transfers are paused.
-  New builds ignore that one setting; its value stays intact for older installs and rollback. The independent orb, native-history and automatic-paste settings remain available.
-  A saved chat with no mounted messages still needs its native capture route, and an empty new chat still opens no tab. Focus remains at paste, not selection.
-  Offline Chromium verified one exact unsent local draft, including with a stalled settings endpoint. Destination preparation starts sooner; a cold capture or paste setting can still delay delivery.
-
-- **Open the actual destination sooner after a picker click.** A second browser lookup for the source tab could keep the handoff at “Ready to paste” even when its draft was ready and the destination had not opened.
-  A trusted selection can use the fresh route and placement Chrome already supplied. The new tab opens in the background; safety checks, paste timing, the progress card, and protection for existing drafts are unchanged.
-  When the worker cannot rely on fresh placement or settings, it takes the existing guarded path instead.
-
-- **Keep the handoff visible from selection and stop a missed settings refresh delaying the next tab.**
-  A click acknowledged the selection only after settings returned, so closing the picker could leave the original chat looking idle for seconds.
-  The periodic worker alarm could arrive just before its 60-second cache expired, skip the check and leave the next click to start the fetch.
-  Renew up to five seconds early on the existing alarm or picker intent, without extending the lifetime of a decision. A genuinely cold click still waits before a tab can open.
-  The existing handoff card acknowledges the chosen destination immediately with all stages pending; capture starts after admission, and the destination still stays in the background until paste.
-  An already-complete local carry used to be labeled “Summarizing” while waiting for the destination; holding only that reply reproduced over ten seconds of false progress. The card now says “Ready to paste”, and its CSS sweeps no longer hold the paste request.
-  In a synthetic Chromium Claude-to-Gemini transfer with the staggered alarm and stalled endpoint, time to create the inactive tab fell from about 2.8 seconds to 9 ms. A genuinely expired decision still took about 2.8 seconds, with visible acknowledgement in 10 ms. These are fixture timings, not measurements of a user's network.
-
-- **Start short local transfers sooner.** A stale settings check could keep “Checking chat” visible before any destination tab opened; the carry itself had not reached a model.
-  A trusted approach to the orb starts the existing worker refresh early, with one prewarm per source page per 10 seconds and no background polling.
-  It does not start capture or create a tab. Selection and the worker still verify settings, source ownership, and the existing empty-chat rules.
-  The picker closes immediately without a “Checking chat” screen. The first handoff stage is “Capturing chat” after admission. Escape still cancels before a tab can open.
-  The confirmed short local carry keeps its existing steps but spends 75 ms instead of 260 ms in the final visual sweeps. Longer summaries and focus at paste are unchanged.
-  In the offline Claude-to-Gemini fixture with a stalled settings endpoint, an approximately 0.8-second earlier approach reduced click-to-background-tab from 2.8 s to 1.9 s.
-  An immediate cold click may still wait for settings. This does not establish the cause of the longer cancelled live transfer.
-
 ## 2026-12-20
 
 - **Use the Gemini race on the live route after the compatible backend is released.** Flash 3.6 and Gemini 4 Hydrogen now race by default when production reaches Gemini on a chat through 350,000 characters. The free providers stay first, and Flash-Lite remains the fallback only if both fail and funded time and quota allow.
