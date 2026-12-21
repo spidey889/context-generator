@@ -20,6 +20,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   Tests cover delayed creation, a moved source, a changed chat and repeated rejection. Controlled Brave verified background creation and paste with settings refresh pending.
   The intermittent long delay remains unverified on live AI sites.
 
+- **Keep early capture available with long chat sidebars.** A short chat could wait until destination selection to start its history request.
+  Generic selectors matched chat links in navigation, pushing the page over the 160-candidate cutoff even though those links were never captured.
+  In a controlled Brave run with Claude and 161 sidebar links, the picker stayed open without starting a history read.
+  All five sources now apply the same navigation exclusions before counting candidates and before checking turn visibility.
+  The browser fixture includes a long sidebar and checks that selection reuses the early request. The long-history cutoff still applies.
+  This explains a delayed start only. The reported wrong-chat result remains unverified.
+
 - **Reduce repeated work on transfers.** Selection validates visible history and counts turns in one scan for every ready picker capture. This first reduced short chats from three scans to one, then removed the second scan for chats of 10,000 characters and above. Pending reads still check for edits after completion. Local delivery overlaps a source-tab lookup with the existing draft restoration wait on ChatGPT, Claude and Gemini. The cutoff and exact local text are unchanged.
 
 - **Request the background tab on selection, including after switching chats.** A trusted click could finish a short summary and then cancel without opening a tab in the Desktop test build.
