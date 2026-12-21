@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-picker-sidebar-v344";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-worker-wake-sidebar-v345";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1722,6 +1722,11 @@
       deadlineAt: trace?.deadlineAt
     }).then((response) => {
       markTransferTrace(trace, "tab open response", {
+        clickToWorkerMs: response?.timing?.clickToWorkerMs,
+        controlsMs: response?.timing?.controlsMs,
+        placementMs: response?.timing?.placementMs,
+        createMs: response?.timing?.createMs,
+        createAttempts: response?.timing?.createAttempts,
         tabId: response?.tabId || null,
         background: response?.timing || null
       });

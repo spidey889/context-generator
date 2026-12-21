@@ -137,6 +137,12 @@ async function run() {
     heldResponse.setHeader("Content-Type", "application/json");
     heldResponse.end(JSON.stringify(config));
     await waitFor(async () => !await page.evaluate("window.__capSmokeDomState()", context), "transfer completion");
+    const timing = await waitFor(() => worker.evaluate(`chrome.storage.local.get("context-generator-last-transfer-stats-v1")
+      .then(v => v["context-generator-last-transfer-stats-v1"]?.timeline?.find(m => m.label === "tab open response")?.detail)`),
+      "tab timing in local receipt");
+    assert.equal(timing.createAttempts, 1);
+    for (const key of ["clickToWorkerMs", "controlsMs", "placementMs", "createMs"]) assert.ok(timing[key] >= 0, key);
+    console.log("Background tab timing (ms)", timing);
     await page.call("Target.closeTarget", { targetId: opened.id });
     console.log("PASS orb-to-Claude transfer pasted while the settings response was still pending.");
 

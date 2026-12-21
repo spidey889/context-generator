@@ -6,6 +6,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-21
 
+- **Skip repeated tab repairs on worker wake.** In a delayed DeepSeek transfer the source requested a tab after 1 ms. The worker reached preparation at 12.7 seconds and creation completed at 19.8 seconds.
+  The original measurements cannot separate worker startup, settings, placement and browser scheduling. Capture completed after 421 ms.
+  Worker initialization repeated three script injections per supported open tab, even if the previous worker had just repaired them.
+  Successful repairs now set a session flag. Explicit startup and update events still repair tabs, and failed repairs can retry on a later wake.
+  A ten-tab worker test showed 30 fewer injections on the second wake. The controlled Brave transfer also verifies the new local timing breakdown.
+  This removes a confirmed source of work. The exact attribution of the original delay is unknown.
+
 - **Prioritize the tab request and retry rejected creation.** One transfer recorded about 20 seconds from selection to tab opening. A separate attempt reached paste after unsuccessful preparation.
   The picker sent reporting work first, and a rejected browser create previously fell through to later delivery recovery. The records do not identify the cause of the long browser delay.
   A trusted selection now asks for the background tab before reporting. A rejected native create gets one immediate retry with live source placement.

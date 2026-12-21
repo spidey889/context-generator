@@ -284,7 +284,9 @@ These timers are nested. A pending paste belongs to the source chat selected in 
 
 ### Composer and controls
 
-Overlapping browser and worker startup scans still discover open supported tabs. A tab at the same URL shares its in-flight script repair. Navigation, reload or removal ends that sharing. If the first repair fails, an overlapping request can retry after confirming the tab still points to the same page.
+Browser startup, installation and updates repair open supported tabs. After a successful scan, a session-only flag lets ordinary worker wakes skip the scan and script reinjection. Missing session storage or unsuccessful repairs leave the next wake eligible to retry. Overlapping scans share in-flight repairs for the same tab and URL. Navigation, reload or removal ends that sharing. If the first repair fails, an overlapping request can retry after confirming the tab still points to the same page.
+
+For trusted picker clicks, the local Latest Run timeline under **tab open response** separates click to worker receipt, controls, placement and browser creation time, plus the number of creation attempts. These figures measure browser API completion, not the first visible paint. They stay in the local receipt.
 
 The source card announces a transfer starting, a real online summary request, and a paste attempt to screen readers. Cosmetic captions and countdown ticks do not announce new work. Short local carries skip the online-summary announcement.
 

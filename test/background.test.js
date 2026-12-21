@@ -66,6 +66,7 @@ function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], i
         removeCSS: async args => { cssCalls.push({ operation: "remove", ...args }); if (cssError) throw new Error("not available"); }
       },
       storage: {
+        session: bootstrapHooks?.session,
         local: {
           get: async () => ({}),
           set: async () => {}
@@ -262,6 +263,10 @@ test("a rejected picker create retries once with live placement, never racing a 
     const result = await request;
     assert.equal(attempts, ["moved", "rejected"].includes(mode) ? 2 : 1);
     assert.equal(result.ok, ["moved", "slow"].includes(mode));
+    if (result.ok) {
+      assert.equal(result.timing.createAttempts, attempts);
+      for (const key of ["clickToWorkerMs", "controlsMs", "placementMs", "createMs"]) assert.ok(result.timing[key] >= 0);
+    }
     if (mode === "changed") assert.equal(result.code, "user_cancelled");
     if (attempts === 2) assert.equal(worker.operations.created[1].options.windowId, 12);
     assert.ok(worker.operations.created.every(({ options }) => options.active === false));
@@ -2239,6 +2244,36 @@ test("JSON scripts reinstall in MAIN then isolated on the matching platform tabs
     assert.deepEqual(platform.map(item => [...item.files]), [["json-capture-metrics-main.js", "network-json-data.js", "network-fetch-main.js"], ["transfer-diagnostics.js", "json-capture-metrics.js", "network-json-capture.js"], ["transfer-diagnostics.js", "remote-controls.js", "platform-content.js"]]);
     assert.equal(platform[0].world, "MAIN");
   }
+});
+
+test("ordinary worker wakes do not reinject every AI tab after successful session repair", async () => {
+  const tabs = Array.from({ length: 10 }, (_, id) => ({ id: id + 1, url: "https://chatgpt.com/c/" + id }));
+  const data = {}, injections = [];
+  let scans = 0;
+  const ops = { session: { get: async key => ({ [key]: data[key] }), set: async values => Object.assign(data, values) },
+    query: async () => { scans++; return tabs; } };
+  const wake = async () => {
+    loadBackgroundForSummaryTest(async () => {}, { tabs, injections, bootstrapHooks: ops });
+    await new Promise(setImmediate);
+  };
+  await wake();
+  assert.equal(injections.length, 30);
+  await wake();
+  assert.deepEqual([scans, injections.length], [1, 30]);
+  ops.install({ reason: "update" });
+  await new Promise(setImmediate);
+  assert.deepEqual([scans, injections.length], [2, 60]);
+});
+
+test("a failed session repair leaves the next worker wake eligible to retry", async () => {
+  const tabs = [{ id: 3, url: "https://claude.ai/chat/source" }];
+  const data = {}, injections = [];
+  const ops = { session: { get: async key => ({ [key]: data[key] }), set: async values => Object.assign(data, values) } };
+  for (const injectionError of [true, false, false]) {
+    loadBackgroundForSummaryTest(async () => {}, { tabs, injections, injectionError, bootstrapHooks: ops });
+    await new Promise(setImmediate);
+  }
+  assert.equal(injections.length, 6);
 });
 
 test("overlapping worker bootstrap and browser startup repair supported open tabs only once", async () => {

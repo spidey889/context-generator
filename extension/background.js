@@ -437,12 +437,12 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm?.name === TELEMETRY_RETRY_ALARM) initializeTelemetryDelivery();
 });
 
-initializeBackground();
+initializeBackground({ workerWake: true });
 
-function initializeBackground() {
+function initializeBackground({ workerWake = false } = {}) {
   initializeRemoteControls();
   registerUninstallFeedback();
-  injectIntoOpenSupportedTabs();
+  injectIntoOpenSupportedTabs(workerWake);
   scheduleStoredRawTranscriptExpiry();
   initializeTelemetryDelivery();
 }
@@ -3010,6 +3010,7 @@ function recordDestinationObservation(operation, event, changes = {}, { destinat
 }
 
 async function prepareDestination(destinationId, deadlineAt = null, sourceTab = null, transferId = null, pickerClickedAt = null) {
+  const receivedAt = Date.now();
   const operation = getTransferOperation(transferId, sourceTab, deadlineAt);
   if (operation) {
     operation.destinationId = destinationId;
@@ -3033,7 +3034,9 @@ async function prepareDestination(destinationId, deadlineAt = null, sourceTab = 
       && sourceTab.active === true && sourceTab.status === "complete" && sourceTab.url && !sourceTab.pendingUrl
       && Number.isInteger(sourceTab.windowId) && Number.isInteger(sourceTab.index) && sourceTab.index >= 0
       ? sourceTab : null;
-    const destinationTabId = await createDestinationTab(destination, { active: false, sourceTab, deadlineAt, operation, pickerSource,
+    const timing = { controlsMs: Math.max(0, Date.now() - receivedAt), placementMs: 0, createMs: 0, createAttempts: 0 };
+    if (pickerClickedAt) timing.clickToWorkerMs = Math.max(0, receivedAt - pickerClickedAt);
+    const destinationTabId = await createDestinationTab(destination, { active: false, sourceTab, deadlineAt, operation, pickerSource, timing,
       retryRejectedCreate: Boolean(operation && pickerClickedAt) });
     if (destinationId === "chatgpt" && operation?.createdTabIds.has(destinationTabId)
         && !operation.controller.signal.aborted && !remoteFeatureDisabled("automaticPaste", operation.sourcePlatform, destinationId)) {
@@ -3043,7 +3046,7 @@ async function prepareDestination(destinationId, deadlineAt = null, sourceTab = 
     warmDestinationTab(destinationTabId, destination, operation);
     return {
       tabId: destinationTabId,
-      timing: { openMs, tabId: destinationTabId }
+      timing: { ...timing, openMs, tabId: destinationTabId }
     };
   } finally {
     if (operation) delete operation.preparingSourceUrl;
@@ -3073,6 +3076,11 @@ async function createDestinationTab(destination, options = {}) {
     checkTransferOperation(options.operation);
     checkTransferDeadline(options.deadlineAt);
     let destinationTab;
+    const requestedAt = nowMs();
+    if (options.timing) {
+      options.timing.placementMs += Math.round(requestedAt - openedAt);
+      options.timing.createAttempts++;
+    }
     try {
       destinationTab = await chrome.tabs.create({
         url: destination.url,
@@ -3084,6 +3092,8 @@ async function createDestinationTab(destination, options = {}) {
       // reply may already own a tab. Refresh placement and all guards once.
       if (!options.retryRejectedCreate) throw error;
       return createDestinationTab(destination, { ...options, pickerSource: null, retryRejectedCreate: false });
+    } finally {
+      if (options.timing) options.timing.createMs += Math.round(nowMs() - requestedAt);
     }
     if (options.operation?.controller.signal.aborted) {
       // Creation cannot be withdrawn once submitted. The user may already have
@@ -3476,12 +3486,13 @@ function repairOpenSourceTab(tab) {
   const job = { url: tab.url, at: Date.now(), requestedAgain: false };
   openSourceRepairs.set(tab.id, job);
   job.promise = (async () => {
-    if (await ensureSourceContentScripts(tab.id, platform, true) || !job.requestedAgain || openSourceRepairs.get(tab.id) !== job) return;
+    if (await ensureSourceContentScripts(tab.id, platform, true)) return true;
+    if (!job.requestedAgain || openSourceRepairs.get(tab.id) !== job) return false;
     // A failed first stage still gets the independent lifecycle repair it would
     // have had before, provided this is still the same supported page.
     const here = await chrome.tabs.get(tab.id);
     if (openSourceRepairs.get(tab.id) === job && here.url === job.url && (!here.pendingUrl || here.pendingUrl === job.url)) {
-      await ensureSourceContentScripts(tab.id, platform, true);
+      return ensureSourceContentScripts(tab.id, platform, true);
     }
   })().catch(() => {}).finally(() => {
     if (openSourceRepairs.get(tab.id) === job) openSourceRepairs.delete(tab.id);
@@ -3489,14 +3500,22 @@ function repairOpenSourceTab(tab) {
   return job.promise;
 }
 
-async function injectIntoOpenSupportedTabs() {
+async function injectIntoOpenSupportedTabs(workerWake) {
+  // An idle worker can restart on the picker click itself. Existing content
+  // scripts outlive it. Only skip successful repairs in this browser session.
+  const key = "capContextOpenTabsRepaired";
+  const session = chrome.storage?.session;
+  if (workerWake && session) {
+    try { if ((await session.get(key))?.[key] === true) return; } catch { /* Repair on cache failure. */ }
+  }
   try {
     const tabs = await chrome.tabs.query({});
-    await Promise.all(
+    const results = await Promise.all(
       tabs
         .filter((tab) => tab.id && getPlatformFromUrl(tab.url))
         .map(repairOpenSourceTab)
     );
+    if (session) await session.set({ [key]: results.every(Boolean) });
   } catch (error) {
     console.debug("[Context Generator Relay] Startup content script injection skipped:", error?.message || error);
   }
