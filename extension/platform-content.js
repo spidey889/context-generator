@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-short-capture-v340";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-picker-sidebar-v341";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -5551,6 +5551,10 @@
     return [...new Set([...currentPlatform.conversationSelectors, ...GENERIC_CONVERSATION_SELECTORS])].join(",");
   }
 
+  function isOutsideConversation(element) {
+    return Boolean(element.closest("nav, header, footer, aside, menu"));
+  }
+
   function getConversationTurns({ includeShort = false, destinationHistory = false, renderedSource = false } = {}) {
     const candidates = [];
     const platformInput = findPlatformInput();
@@ -5977,7 +5981,7 @@
   }
 
   function isConversationCandidateElement(element, platformInput = null) {
-    if (!element || isContextGeneratorNode(element) || !isVisible(element)) return false;
+    if (!element || isOutsideConversation(element) || isContextGeneratorNode(element) || !isVisible(element)) return false;
     // Gemini's welcome screen uses assistant/message classes too. Exclude its
     // native zero-state boundary, not the greeting text a real turn may contain.
     if (currentPlatform.id === "gemini" && element.closest(GEMINI_WELCOME_SELECTOR)) return false;
@@ -5990,7 +5994,6 @@
     ) {
       return false;
     }
-    if (element.closest("nav, header, footer, aside, menu")) return false;
     if (isLikelyPromptSuggestionElement(element)) return false;
     return true;
   }
@@ -9388,7 +9391,14 @@
     // This cheap count only decides whether to start an optional read. Reading
     // and comparing rendered history now could block animation and selection
     // on a long chat. An actual selection still reads the full native history.
-    if (document.querySelectorAll(getConversationCandidateSelector()).length > MAX_PICKER_PREFETCH_CANDIDATES) return;
+    const candidates = document.querySelectorAll(getConversationCandidateSelector());
+    if (candidates.length > MAX_PICKER_PREFETCH_CANDIDATES) {
+      // Chat links in the sidebar match generic selectors but never become turns.
+      let count = 0;
+      for (const element of candidates) {
+        if (!isOutsideConversation(element) && ++count > MAX_PICKER_PREFETCH_CANDIDATES) return;
+      }
+    }
     const entry = {
       url: window.location.href,
       state: getPickerConversationState(),
