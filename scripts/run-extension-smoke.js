@@ -338,7 +338,7 @@ async function createSmokeExtension(tempRoot, origin) {
   window.__capSmokeHandoffStage = (stage, phase = "active") => { if (!isHandoffOverlayVisible()) showOverlay("claude"); setHandoffProgress(stage, phase, "Claude", 20000); };
   window.__capSmokeSummaryWord = word => changeHandoffSummaryLabel(word, () => {});
   window.__capSmokeStartDomTransfer = () => { startDestinationTransfer("claude"); return true; };
-  window.__capSmokeDomState = () => activeTransferTrace && ({ deadlineAt: activeTransferTrace.deadlineAt,
+  window.__capSmokeDomState = () => activeTransferTrace && ({ id: activeTransferTrace.id, deadlineAt: activeTransferTrace.deadlineAt,
     startedAt: activeTransferTrace.domCaptureStartedAt, estimateMs: activeTransferTrace.domSizeCheck?.estimateMs,
     cancelled: activeTransferTrace.cancelled, completed: activeTransferTrace.completed });
   window.__capSmokeHandoffStylesReady = () => handoffUserCssRequest;
@@ -1779,7 +1779,10 @@ async function verifySourceReloadReport({ sourceSession, sourceTargetId, browser
   })()`;
   await sourceSession.evaluate(start);
   await waitFor(() => state.summaryPending, "the first transfer's pending summary");
-  const attemptId = state.summaryRequests[0].telemetry.attempt_id;
+  // Summary attribution is optional when storage is slow. Match the actual source attempt.
+  const sourceAttempt = () => sourceSession.evaluate("window.__capSmokeDomState().id", sourceSession.getExtensionContextId());
+  const attemptId = await sourceAttempt();
+  assert.ok(attemptId);
   assert.equal(state.telemetryRequests.length, 0, "Reporting must wait while the transfer is active.");
   const firstTarget = await waitFor(async () => (await getTargets(devToolsPort)).find(item => item.type === "page" && item.url.startsWith(origin + "/destination")), "the first prepared destination");
   const firstDestination = await CdpSession.connect(firstTarget.webSocketDebuggerUrl);
@@ -1801,6 +1804,10 @@ async function verifySourceReloadReport({ sourceSession, sourceTargetId, browser
   await sourceSession.evaluate(start);
   const next = await waitFor(() => state.telemetryRequests.find(payload => payload.attempt_id !== attemptId && payload.status === "succeeded"), "the next document's successful transfer");
   assert.equal(next.last_stage, "completed");
+  assert.deepEqual(next.diagnostics.prepared_diagnostics.events.map(item => item.event),
+    ["admission", "destination_prepare", "destination_open", "completed"]);
+  assert.ok(next.diagnostics.events.some(item => item.event === "message_send"));
+  assert.ok(next.diagnostics.delivery_events.some(item => item.event === "destination_prepare"));
   assert.equal(state.summaryRequests.length, 2);
   const nextTarget = (await getTargets(devToolsPort)).find(item => item.type === "page" && item.id !== firstTarget.id && item.url.startsWith(origin + "/destination"));
   assert.ok(nextTarget, "The next transfer must have its own destination.");
@@ -1817,7 +1824,8 @@ async function verifySourceReloadReport({ sourceSession, sourceTargetId, browser
   await sourceSession.evaluate(`document.querySelector('article[data-message-author-role="user"]').append(" Verify source-tab closure on this new transfer.")`);
   await sourceSession.evaluate(start);
   await waitFor(() => state.summaryRequests.length === 3 && state.summaryPending, "the pending source-close transfer");
-  const closingId = state.summaryRequests[2].telemetry.attempt_id;
+  const closingId = await sourceAttempt();
+  assert.ok(closingId && closingId !== attemptId && closingId !== next.attempt_id);
   assert.equal(state.telemetryRequests.some(payload => payload.attempt_id === closingId), false);
   await browserSession.call("Target.closeTarget", { targetId: sourceTargetId });
   const closed = await waitFor(() => state.telemetryRequests.find(payload => payload.attempt_id === closingId && payload.status === "failed"), "the worker's source-tab-closed report");

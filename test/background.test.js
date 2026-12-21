@@ -263,6 +263,14 @@ test("a rejected picker create retries once with live placement, never racing a 
     const result = await request;
     assert.equal(attempts, ["moved", "rejected"].includes(mode) ? 2 : 1);
     assert.equal(result.ok, ["moved", "slow"].includes(mode));
+    const events = result.ok ? result.timing.preparation.events : result.diagnostics.events;
+    assert.deepEqual(Array.from(events, item => item.event), [
+      "admission", "destination_prepare", "destination_open",
+      ...(mode === "slow" ? [] : ["failure", "destination_prepare"]),
+      ...(attempts === 2 ? ["destination_open"] : []),
+      result.ok ? "completed" : "failure"
+    ]);
+    assert.ok(events.every((item, index) => item.at_ms >= (events[index - 1]?.at_ms ?? 0)));
     if (result.ok) {
       assert.equal(result.timing.createAttempts, attempts);
       for (const key of ["clickToWorkerMs", "controlsMs", "placementMs", "createMs"]) assert.ok(result.timing[key] >= 0);

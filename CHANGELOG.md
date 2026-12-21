@@ -6,6 +6,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-21
 
+- **Expose tab and paste delays in saved diagnostics.** Local timing marks previously required access to the tester's browser. Existing event lists now distinguish worker receipt, placement, browser creation, reply, handoff and prepared-tab checks without sending tab IDs or chat contents.
+
 - **Defer transfer reporting until the outcome.** Repeated progress updates caused storage and relay work while the browser was opening a tab and pasting.
   The worker now combines progress locally and sends the outcome after success, failure or cancellation. Signed summary receipts stay queued without delaying paste.
   Controlled Brave checks covered reload, source closure and a subsequent successful paste. The effect on intermittent delays under heavy system load is still unknown.

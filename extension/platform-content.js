@@ -1429,6 +1429,7 @@
         checkTransferDeadline(transferTrace);
       }
       announceHandoffStage(`Pasting into ${getPlatform(destinationId)?.name || "the destination"}.`);
+      updateTransferDiagnostics(transferTrace, {}, "message_send");
       const pasteResponse = await notifyBackground({
         type: "TRANSFER_TO_DESTINATION",
         destination: destinationId,
@@ -1730,7 +1731,10 @@
         tabId: response?.tabId || null,
         background: response?.timing || null
       });
-      updateTransferDiagnostics(trace, { destination_prepared: Number.isInteger(response?.tabId), destination_open_ms: response?.timing?.openMs });
+      // Keep tab IDs and other local trace details out of the report.
+      const preparation = globalThis.CapTransferDiagnostics?.validate(response?.timing?.preparation);
+      if (trace?.diagnostics && preparation?.events) trace.diagnostics.prepared_diagnostics = preparation;
+      updateTransferDiagnostics(trace, { destination_prepared: Number.isInteger(response?.tabId), destination_open_ms: response?.timing?.openMs }, "destination_open");
       return response;
     }).catch((error) => {
       const preparedDiagnostics = globalThis.CapTransferDiagnostics?.validate(error?.diagnostics);
