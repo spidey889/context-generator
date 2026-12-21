@@ -302,8 +302,8 @@ test("deferred picker warmup cannot capture a dismissed, navigated or selected c
   }
 });
 
-test("ready local capture validates and counts rendered history in one selection scan", async () => {
-  for (const size of [9999, 10000]) {
+test("ready capture at any size validates and counts rendered history in one selection scan", async () => {
+  for (const size of [9999, 10000, 50000]) {
     const { context, calls } = harness("chatgpt", { mode: "success" });
     const text = "a".repeat(size);
     let scans = 0;
@@ -314,7 +314,7 @@ test("ready local capture validates and counts rendered history in one selection
     await context.pickerJsonCapture.promise;
     scans = 0;
     await context.start("claude");
-    assert.equal(scans, size === 9999 ? 1 : 2);
+    assert.equal(scans, 1, String(size));
     assert.equal(calls.flows[0].text, text);
     assert.equal(calls.flows[0].trace.diagnostics.initial_rendered_turns, 1);
   }

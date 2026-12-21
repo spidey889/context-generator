@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-short-capture-v340";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-ready-capture-v342";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -9254,7 +9254,7 @@
     entry.controller?.abort();
     // Release source text now; the shared queue still awaits native cleanup.
     entry.promise = null;
-    entry.readyLocal = null;
+    entry.readyResult = null;
     entry.state = null;
   }
 
@@ -9412,7 +9412,7 @@
       .then(capture => {
         if (entry.discarded) return {};
         const result = { capture };
-        if (capture?.text?.length < MIN_BACKEND_CONVERSATION_CHARS) entry.readyLocal = result;
+        entry.readyResult = result;
         return result;
       }, error => entry.discarded ? {} : { error });
   }
@@ -9543,7 +9543,7 @@
             traceChatGptCapture("prefetch_wait", { pending: true });
             // Snapshot readiness before yielding. A read that finishes during
             // the await must still recheck edits, new replies and branch changes.
-            const ready = entry.readyLocal;
+            const ready = entry.readyResult;
             const result = ready || await entry.promise;
             traceChatGptCapture("prefetch_wait", { pending: false, elapsed_ms: Date.now() - waitingAt });
             if (ready || isPickerJsonCaptureCurrent(entry)) {
