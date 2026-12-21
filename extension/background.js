@@ -3033,7 +3033,8 @@ async function prepareDestination(destinationId, deadlineAt = null, sourceTab = 
       && sourceTab.active === true && sourceTab.status === "complete" && sourceTab.url && !sourceTab.pendingUrl
       && Number.isInteger(sourceTab.windowId) && Number.isInteger(sourceTab.index) && sourceTab.index >= 0
       ? sourceTab : null;
-    const destinationTabId = await createDestinationTab(destination, { active: false, sourceTab, deadlineAt, operation, pickerSource });
+    const destinationTabId = await createDestinationTab(destination, { active: false, sourceTab, deadlineAt, operation, pickerSource,
+      retryRejectedCreate: Boolean(operation && pickerClickedAt) });
     if (destinationId === "chatgpt" && operation?.createdTabIds.has(destinationTabId)
         && !operation.controller.signal.aborted && !remoteFeatureDisabled("automaticPaste", operation.sourcePlatform, destinationId)) {
       operation.incomingPickerWarmup = { tabId: destinationTabId, openedAt, until: Math.min(operation.expiresAt, openedAt + 15000) };
@@ -3071,11 +3072,19 @@ async function createDestinationTab(destination, options = {}) {
     }
     checkTransferOperation(options.operation);
     checkTransferDeadline(options.deadlineAt);
-    const destinationTab = await chrome.tabs.create({
-      url: destination.url,
-      active: options.active !== false,
-      ...placement
-    });
+    let destinationTab;
+    try {
+      destinationTab = await chrome.tabs.create({
+        url: destination.url,
+        active: options.active !== false,
+        ...placement
+      });
+    } catch (error) {
+      // Only a rejected native create can be retried. A slow or missing worker
+      // reply may already own a tab. Refresh placement and all guards once.
+      if (!options.retryRejectedCreate) throw error;
+      return createDestinationTab(destination, { ...options, pickerSource: null, retryRejectedCreate: false });
+    }
     if (options.operation?.controller.signal.aborted) {
       // Creation cannot be withdrawn once submitted. The user may already have
       // taken over the resulting tab; never remove a focused or repurposed tab.

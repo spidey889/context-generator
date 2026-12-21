@@ -6,6 +6,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-21
 
+- **Prioritize the tab request and retry rejected creation.** One transfer recorded about 20 seconds from selection to tab opening. A separate attempt reached paste after unsuccessful preparation.
+  The picker sent reporting work first, and a rejected browser create previously fell through to later delivery recovery. The records do not identify the cause of the long browser delay.
+  A trusted selection now asks for the background tab before reporting. A rejected native create gets one immediate retry with live source placement.
+  Pending creates and missing message replies cannot trigger this retry because they may already own a tab.
+  Tests cover delayed creation, a moved source, a changed chat and repeated rejection. Controlled Brave verified background creation and paste with settings refresh pending.
+  The intermittent long delay remains unverified on live AI sites.
+
 - **Reduce repeated work on transfers.** Selection validates visible history and counts turns in one scan for every ready picker capture. This first reduced short chats from three scans to one, then removed the second scan for chats of 10,000 characters and above. Pending reads still check for edits after completion. Local delivery overlaps a source-tab lookup with the existing draft restoration wait on ChatGPT, Claude and Gemini. The cutoff and exact local text are unchanged.
 
 - **Request the background tab on selection, including after switching chats.** A trusted click could finish a short summary and then cancel without opening a tab in the Desktop test build.
