@@ -150,11 +150,13 @@ Decode supported bodies with a streaming UTF-8 decoder. A split multibyte charac
 
 ### Profiles and exact local carries
 
+For every chat size, selection validates and counts visible turns in one scan when picker capture is ready. Pending reads check again after completion to detect edits and new replies.
+
 Route on the untrimmed captured JavaScript `String.length` before JSON escaping. Backend output profiles in [getSummaryProfile](api/summarize.js) control output budgets independently.
 
 | Captured length | Path | If generation fails |
 | --- | --- | --- |
-| Below 10,000 | Exact local carry. No summary request. | A ready picker capture counts and validates visible turns in one scan. A pending read checks again after it finishes. |
+| Below 10,000 | Exact local carry. No summary request. | Paste recovery still applies. |
 | 10,000–350,000 | `/api/summarize` · ordinary provider chain | Eligible failures retain the verified transcript for delivery |
 | 350,001–2,000,000 | Same endpoint · primary OpenRouter model then one available TokenHarbor key | Same ordinary recovery |
 | 2,000,001–3,000,000 | `/api/summarize` · one complete flat transcript if the request and wrapped provider body fit | Signed parallel parts on eligible size or context limits; otherwise existing full-text manual copy |
