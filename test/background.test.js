@@ -238,6 +238,36 @@ test("fresh picker clicks use the browser's placement before another tab lookup"
   }
 });
 
+test("a rejected picker create retries once with live placement, never racing a slow tab", async () => {
+  for (const mode of ["slow", "moved", "changed", "rejected"]) {
+    const source = { id: 9, windowId: 7, index: 3, active: true, status: "complete", url: "https://chatgpt.com/c/source" };
+    const first = Promise.withResolvers();
+    let attempts = 0;
+    const worker = loadBackgroundForTransferTest({ sourceTab: source,
+      tabGetImpl: id => id === source.id && attempts ? { ...source, windowId: 12,
+        url: mode === "changed" ? "https://chatgpt.com/c/other" : source.url } : undefined,
+      createTabImpl: async tab => {
+        if (++attempts === 1) await first.promise;
+        if (mode === "rejected") throw new Error("Browser busy");
+        return tab;
+      }
+    });
+    const request = worker.request({ type: "PREPARE_DESTINATION", destination: "claude",
+      transferId: "create-" + mode, pickerClickedAt: Date.now(), pickerUrl: source.url },
+    { id: "cap-context-test", frameId: 0, tab: source, url: source.url });
+    await new Promise(setImmediate);
+    assert.equal(attempts, 1);
+    if (mode === "slow") first.resolve();
+    else first.reject(new Error("Browser busy"));
+    const result = await request;
+    assert.equal(attempts, ["moved", "rejected"].includes(mode) ? 2 : 1);
+    assert.equal(result.ok, ["moved", "slow"].includes(mode));
+    if (mode === "changed") assert.equal(result.code, "user_cancelled");
+    if (attempts === 2) assert.equal(worker.operations.created[1].options.windowId, 12);
+    assert.ok(worker.operations.created.every(({ options }) => options.active === false));
+  }
+});
+
 test("remote transfer stops check both source and destination before opening a tab", async () => {
   const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
   for (const site of ["chatgpt", "claude", "*"]) {

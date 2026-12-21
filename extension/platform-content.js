@@ -2132,7 +2132,7 @@
     return Math.ceil((15000 + (turns * 1500 + chars / 1500 * 1000) / speed) / 60000) * 60000;
   }
 
-  function beginTransferAttempt(destinationId, source) {
+  function beginTransferAttempt(destinationId, source, deferReporting = false) {
     // Repeated picker/toolbar clicks belong to the running attempt. Allocating
     // another receipt here fabricated failures and replaced Latest Run.
     if (isRunning) return null;
@@ -2141,7 +2141,7 @@
     isRunning = true;
     clearRunningResetTimer();
     startTransferDeadline(trace);
-    startTransferTelemetry(trace);
+    if (!deferReporting) startTransferTelemetry(trace);
     return trace;
   }
 
@@ -9603,7 +9603,7 @@
   }
 
   async function startDestinationTransfer(destinationId, selectedTile = null, pressOrigin = null, pickerClick = false) {
-    const trace = beginTransferAttempt(destinationId, "destination tile");
+    const trace = beginTransferAttempt(destinationId, "destination tile", pickerClick);
     if (!trace) return;
     markTransferTrace(trace, "destination click", { destination: destinationId });
     traceChatGptCapture("selection", { pending: Boolean(pickerJsonCapture), visibility: document.visibilityState });
@@ -9623,6 +9623,8 @@
       // A trusted selection can reach the worker during page startup. The worker
       // independently restores saved stops before creating any background tab.
       const earlyTab = remoteControlsReady && !pickerClick ? null : prepareDestinationTab(destinationId, trace, pickerUrl);
+      // Give the browser the tab request before sending reports on the same channel.
+      if (pickerClick) startTransferTelemetry(trace);
       showOverlay(destinationId, { replacePicker: true, checkingSource: true, selectedTile, pressOrigin });
       await remoteControlsReady;
       checkTransferDeadline(trace);
@@ -9735,6 +9737,7 @@
 
       runContextFlow(destinationId, preparedDestinationPromise, conversationText, trace);
     } catch (error) {
+      if (pickerClick && !trace.telemetryStarted) startTransferTelemetry(trace);
       if (error?.code === "user_cancelled") {
         cancelSourceTransfer(trace.id, trace);
         return;
@@ -9748,6 +9751,7 @@
     }
 
     function rejectEmptyChat() {
+      if (pickerClick && !trace.telemetryStarted) startTransferTelemetry(trace);
       recordTransferFailureDiagnostics(trace, createDiagnosticError(NO_CONVERSATION_ERROR_MESSAGE, "no_conversation"));
       markTransferTrace(trace, `failed: ${NO_CONVERSATION_ERROR_MESSAGE}`);
       finishTransferTrace(trace, "no_conversation");
