@@ -49,6 +49,8 @@
   const DESTINATION_SHEET_ID = "context-generator-destination-sheet";
   const DESTINATION_SHEET_BACKDROP_ID = "context-generator-destination-backdrop";
   const DESTINATION_SHEET_STYLE_ID = "context-generator-destination-sheet-styles";
+  const CHRISTMAS_STYLE_ID = "context-generator-christmas";
+  const SNOW_TOGGLE_ID = "context-generator-snow-toggle";
   const LAST_TRANSFER_STATS_STORAGE_KEY = "context-generator-last-transfer-stats-v1";
   const RAW_TRANSCRIPT_RETENTION_MS = 24 * 60 * 60 * 1000;
   let latestTransferStatsWriteId = 0;
@@ -887,6 +889,7 @@
       DESTINATION_SHEET_ID,
       DESTINATION_SHEET_BACKDROP_ID,
       DESTINATION_SHEET_STYLE_ID,
+      CHRISTMAS_STYLE_ID,
       "context-generator-styles",
       "context-generator-error-overlay",
       "context-generator-sign-in-backdrop",
@@ -1199,6 +1202,23 @@
     }
   }
 
+  function christmasWeek(date = new Date()) {
+    return date.getMonth() === 11 && date.getDate() >= 20 && date.getDate() <= 26;
+  }
+
+  async function greetAtChristmas(status) {
+    // Reuse the verified paste cue. Never hold the paste reply for storage.
+    const key = "capChristmasGreetingYear";
+    const year = new Date().getFullYear();
+    try {
+      const local = chrome.storage?.local;
+      if (!local?.get || !local.set || (await local.get(key))?.[key] === year) return;
+      if (!instanceActive || document.getElementById(DESTINATION_STATUS_ID) !== status) return;
+      status.textContent += "\nMerry Christmas! ❄";
+      await local.set({ [key]: year });
+    } catch { /* The normal success notice works without storage. */ }
+  }
+
   function showDestinationPasteStatus(text = "Pasting your context....") {
     // Warmup can run before body exists; page hydration can also replace body.
     // Keep the cue outside that mount so a successful reply means visible UI.
@@ -1222,6 +1242,7 @@
         ? "Context ready. Review it, then send when you’re ready."
         : "Couldn’t add context. Return to your original tab to copy it.");
       setTimeout(() => status.remove(), succeeded ? 3000 : 6000);
+      if (succeeded && !message && christmasWeek()) void greetAtChristmas(status);
     };
   }
 
@@ -1250,6 +1271,8 @@
       mountInlineOrLegacyBackup,
       invalidateInlinePicker,
       toggleDestinationSheet,
+      christmasWeek,
+      showDestinationPasteStatus,
       hideDestinationSheet,
       scheduleDestinationSheetPreload,
       findProviderInlineToolbar,
@@ -7279,6 +7302,7 @@
   }
 
   function createFloatingButton() {
+    ensureChristmasStyles();
     const bubble = document.createElement("button");
     bubble.id = BUBBLE_ID;
     bubble.type = "button";
@@ -8242,6 +8266,68 @@
     }
   }
 
+  function addChristmasSnow(root) {
+    if (!document.getElementById(CHRISTMAS_STYLE_ID)) return;
+    // Clip the moving layer independently so it never scrolls the picker.
+    const layer = document.createElement("div");
+    layer.className = "context-generator-snow";
+    layer.setAttribute("aria-hidden", "true");
+    if (document.getElementById(SNOW_TOGGLE_ID)?.getAttribute("aria-pressed") === "false") {
+      layer.style.display = "none";
+    }
+    root.appendChild(layer);
+  }
+
+  function ensureChristmasStyles() {
+    const now = new Date();
+    if (!christmasWeek(now) || document.getElementById(CHRISTMAS_STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = CHRISTMAS_STYLE_ID;
+    style.className = "darkreader";
+    const picker = "#" + DESTINATION_SHEET_ID;
+    const card = "#" + OVERLAY_ID;
+    const home = picker + " .context-generator-destination-home-link";
+    // A repeating field moves on transforms. No per-flake nodes or JS animation loop.
+    const flakes = Array.from({ length: 22 }, (_, i) =>
+      `radial-gradient(circle at ${(i * 37 + 3) % 100}% ${(i * 61 + 8) % 100}%,rgba(255,255,255,${0.32 + i % 4 * 0.14}) ${i % 3 ? 0.6 : 1.1}px,transparent ${i % 3 ? 1.3 : 1.9}px)`
+    ).join(",");
+    style.textContent = `
+      #${BUBBLE_ID}{overflow:visible!important;contain:layout style!important}
+      ${home}{position:relative}
+      #${BUBBLE_ID}:where(:not(:disabled)[aria-expanded=false])::after,${home}::after,#context-generator-overlay-brand::before{
+        content:"";position:absolute;pointer-events:none;z-index:3;width:22px;height:16px;
+        left:1px;top:-5px;transform:rotate(-18deg);
+        background:radial-gradient(circle at 89% 58%,white 10%,transparent 13%),
+          linear-gradient(white,#e1e2f3) left bottom/84% 31% no-repeat,
+          radial-gradient(ellipse at 62% 46%,transparent 19%,#cd2041 21%,#fa4861 53%,transparent 55%) left top/100% 160% no-repeat;
+        clip-path:polygon(0 100%,0 70%,8% 67%,20% 25%,40% 3%,68% 4%,88% 24%,100% 48%,100% 77%,80% 77%,70% 43%,79% 68%,84% 70%,84% 100%)}
+      #${BUBBLE_ID}::after{width:82%;height:59%;top:-13%;left:1%}
+      #context-generator-overlay-brand::before{left:6px}
+      :is(${picker},${card}) > .context-generator-snow,${picker}::after,${card}::after{
+        content:"";position:absolute;pointer-events:none;z-index:4;inset:0;overflow:hidden;border-radius:inherit}
+      :is(${picker},${card}) > .context-generator-snow::before{
+        content:"";position:absolute;inset:-160px -12px 0;background-image:${flakes};background-size:260px 160px;
+        animation:cap-context-snow 7s linear infinite}
+      @keyframes cap-context-snow{0%{transform:translate(0,0)}50%{transform:translate(10px,80px)}100%{transform:translate(0,160px)}}
+      ${picker}::after,${card}::after{top:auto;height:12px;border-radius:0;
+        background:radial-gradient(ellipse 26% 100% at 10% 100%,#f5f6ff 90%,transparent 100%),
+          radial-gradient(ellipse 35% 85% at 90% 100%,#eef0ff 90%,transparent 100%),
+          radial-gradient(ellipse 52% 52% at 44% 100%,#cdd3ee 88%,transparent 100%)}
+      @media(prefers-reduced-motion:reduce){:is(${picker},${card}) > .context-generator-snow::before{animation:none!important}}
+    `;
+    (document.head || document.documentElement).appendChild(style);
+    applyOwnedUiStyleSheet(style);
+    // Expire even in a long-lived chat. The picker and card are reused across transfers.
+    setTimeout(() => {
+      style.remove();
+      ownedUiStyleSheets.get(CHRISTMAS_STYLE_ID)?.replaceSync("");
+      document.getElementById(SNOW_TOGGLE_ID)?.remove();
+      for (const id of [DESTINATION_SHEET_ID, OVERLAY_ID]) {
+        document.getElementById(id)?.querySelector(".context-generator-snow")?.remove();
+      }
+    }, new Date(now.getFullYear(), 11, 27) - now);
+  }
+
   function ensureDestinationSheetStyles() {
     if (document.getElementById(DESTINATION_SHEET_STYLE_ID)) return;
 
@@ -8582,6 +8668,27 @@
     title.textContent = DESTINATION_TITLE_TEXT;
     title.style.cssText = "font-family:'Cap Context EB Garamond',Georgia,'Times New Roman',serif;font-size:18px;font-style:normal;font-weight:400;letter-spacing:-0.015em;color:#ffffff !important;line-height:1.05;text-rendering:geometricPrecision";
     topLine.appendChild(brandLockup);
+    if (christmasWeek()) {
+      ensureChristmasStyles();
+      const snow = document.createElement("button");
+      snow.id = SNOW_TOGGLE_ID;
+      snow.type = "button";
+      snow.textContent = "❄";
+      snow.title = "Toggle snow";
+      snow.setAttribute("aria-label", "Snowfall");
+      snow.setAttribute("aria-pressed", "true");
+      snow.style.cssText = "cursor:pointer;width:28px;height:26px;border:0;background:transparent;padding:0;color:#e0d5ff;font:21px/1 system-ui";
+      addOwnedEventListener(snow, "click", () => {
+        const enabled = snow.getAttribute("aria-pressed") !== "true";
+        snow.setAttribute("aria-pressed", String(enabled));
+        snow.style.opacity = enabled ? "1" : "0.55";
+        for (const root of [sheet, document.getElementById(OVERLAY_ID)]) {
+          const layer = root?.querySelector(".context-generator-snow");
+          if (layer) layer.style.display = enabled ? "block" : "none";
+        }
+      });
+      topLine.appendChild(snow);
+    }
     header.appendChild(topLine);
     header.appendChild(title);
     sheet.appendChild(header);
@@ -8760,6 +8867,7 @@
       "text-overflow:ellipsis"
     ].join(";");
     sheet.appendChild(footer);
+    addChristmasSnow(sheet);
 
     addOwnedEventListener(sheet, "click", (event) => event.stopPropagation());
     addOwnedEventListener(window, "scroll", updateDestinationBackdropCutout, { capture: true, passive: true });
@@ -8786,6 +8894,8 @@
 
       const focusableTiles = [...sheet.querySelectorAll(".context-generator-destination-tile")]
         .filter((tile) => !tile.disabled && tile.getAttribute("aria-disabled") !== "true");
+      const snow = document.getElementById(SNOW_TOGGLE_ID);
+      if (snow) focusableTiles.push(snow);
       if (focusableTiles.length === 0) return;
       const focusedIndex = focusableTiles.indexOf(document.activeElement);
       const nextIndex = event.shiftKey
@@ -10482,6 +10592,7 @@
       overlay.appendChild(brand);
       overlay.appendChild(statusGroup);
       overlay.appendChild(progress);
+      addChristmasSnow(overlay);
       const palette = protectOverlayPalette(overlay);
       document.body.appendChild(overlay);
       // Outside the busy card: assistive technology may defer all changes inside
