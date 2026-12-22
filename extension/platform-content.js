@@ -7351,6 +7351,7 @@
     icon.style.pointerEvents = "none";
     icon.draggable = false;
     bubble.appendChild(icon);
+    addChristmasHat(bubble);
 
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)");
     const updateMotion = () => {
@@ -8266,8 +8267,27 @@
     }
   }
 
+  function drawChristmasShape(parent, tag, attributes) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+    parent.appendChild(node);
+    return node;
+  }
+
+  function addChristmasHat(root) {
+    if (!document.getElementById(CHRISTMAS_STYLE_ID) || !document.createElementNS) return;
+    // Keep the demo's solid, overlapping shapes at every zoom, independent of
+    // page image policies. The underlying icon still owns placement and sizing.
+    const hat = drawChristmasShape(root, "svg", { viewBox: "0 0 50 34", "aria-hidden": "true",
+      focusable: "false", class: "context-generator-hat" });
+    drawChristmasShape(hat, "path", { fill: "#be243b", d: "M7 24Q12 -3 31 3Q42 6 45 19L31 12L39 24Z" });
+    drawChristmasShape(hat, "path", { fill: "#ff5260", d: "M8 23Q13 1 29 3Q20 6 22 23Z" });
+    drawChristmasShape(hat, "path", { fill: "#fff", stroke: "#ddddea", d: "M6 20Q22 16 38 20Q44 23 39 30Q22 26 6 30Q1 25 6 20" });
+    drawChristmasShape(hat, "circle", { cx: 44, cy: 19, r: 6, fill: "white" });
+  }
+
   function addChristmasSnow(root) {
-    if (!document.getElementById(CHRISTMAS_STYLE_ID)) return;
+    if (!document.getElementById(CHRISTMAS_STYLE_ID) || !document.createElementNS) return;
     // Clip the moving layer independently so it never scrolls the picker.
     const layer = document.createElement("div");
     layer.className = "context-generator-snow";
@@ -8276,6 +8296,14 @@
       layer.style.display = "none";
     }
     root.appendChild(layer);
+    const bank = drawChristmasShape(root, "svg", { viewBox: "0 0 360 30", preserveAspectRatio: "none",
+      "aria-hidden": "true", focusable: "false", class: "context-generator-snowbank" });
+    const id = root.id + "-ice";
+    const ice = drawChristmasShape(bank, "linearGradient", { id, x2: "0", y2: "1" });
+    drawChristmasShape(ice, "stop", { "stop-color": "#fff" });
+    drawChristmasShape(ice, "stop", { offset: "1", "stop-color": "#bac2df" });
+    drawChristmasShape(bank, "path", { fill: "#8e91b9", d: "M0 15Q26 4 56 17T133 20T226 21T303 15T360 9V31H0Z" });
+    drawChristmasShape(bank, "path", { fill: "url(#" + id + ")", d: "M0 4C32 2 44 25 85 19S142 29 188 23S265 30 306 17Q329 8 360 15V31H0Z" });
   }
 
   function ensureChristmasStyles() {
@@ -8289,30 +8317,36 @@
     const home = picker + " .context-generator-destination-home-link";
     // A repeating field moves on transforms. No per-flake nodes or JS animation loop.
     const flakes = Array.from({ length: 22 }, (_, i) =>
-      `radial-gradient(circle at ${(i * 37 + 3) % 100}% ${(i * 61 + 8) % 100}%,rgba(255,255,255,${0.32 + i % 4 * 0.14}) ${i % 3 ? 0.6 : 1.1}px,transparent ${i % 3 ? 1.3 : 1.9}px)`
+      `radial-gradient(circle at ${(i * 37 + 3) % 100}% ${(i * 61 + 8) % 100}%,rgba(255,255,255,${0.32 + i % 4 * 0.14}) ${i % 3 ? 0.55 : 1.1}px,rgba(221,226,255,.12) ${i % 3 ? 1.2 : 1.9}px,transparent ${i % 3 ? 2 : 4}px)`
     ).join(",");
     style.textContent = `
       #${BUBBLE_ID}{overflow:visible!important;contain:layout style!important}
-      ${home}{position:relative}
-      #${BUBBLE_ID}:where(:not(:disabled)[aria-expanded=false])::after,${home}::after,#context-generator-overlay-brand::before{
-        content:"";position:absolute;pointer-events:none;z-index:3;width:22px;height:16px;
-        left:1px;top:-5px;transform:rotate(-18deg);
-        background:radial-gradient(circle at 89% 58%,white 10%,transparent 13%),
-          linear-gradient(white,#e1e2f3) left bottom/84% 31% no-repeat,
-          radial-gradient(ellipse at 62% 46%,transparent 19%,#cd2041 21%,#fa4861 53%,transparent 55%) left top/100% 160% no-repeat;
-        clip-path:polygon(0 100%,0 70%,8% 67%,20% 25%,40% 3%,68% 4%,88% 24%,100% 48%,100% 77%,80% 77%,70% 43%,79% 68%,84% 70%,84% 100%)}
-      #${BUBBLE_ID}::after{width:82%;height:59%;top:-13%;left:1%}
-      #context-generator-overlay-brand::before{left:6px}
-      :is(${picker},${card}) > .context-generator-snow,${picker}::after,${card}::after{
-        content:"";position:absolute;pointer-events:none;z-index:4;inset:0;overflow:hidden;border-radius:inherit}
+      ${picker}{padding:18px 16px 30px!important;border-radius:23px!important}
+      ${picker}::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+        background:radial-gradient(ellipse at 100% 0%,#30263f,transparent 58%),linear-gradient(#17151c,#0c0b10)}
+      ${picker} .context-generator-new-chat::before{content:"";position:absolute;inset:0;border-radius:inherit;
+        pointer-events:none;box-shadow:inset 0 0 0 1px #db967b44;background:linear-gradient(110deg,#cb805320,transparent)}
+      ${picker} .context-generator-destination-tile-name{font-size:13px!important;font-weight:650!important}
+      ${picker} .context-generator-destination-title{font-size:24px!important;line-height:1.15!important}
+      ${picker} .context-generator-destination-brand{font-size:13px!important;gap:10px!important}
+      ${home} .context-generator-destination-brand-icon{width:33px!important;height:33px!important;
+        padding:0!important;border:0!important;background:transparent!important;box-shadow:none!important}
+      ${picker} .context-generator-destination-helper{position:absolute;top:0;left:0;width:1px;height:1px;clip-path:inset(100%);margin:0!important;padding:0!important}
+      :is(#${BUBBLE_ID},.context-generator-destination-home-link,#context-generator-overlay-brand) > .context-generator-hat{
+        display:block;position:absolute;pointer-events:none;z-index:3;width:30px;height:20px;
+        left:1px;top:-7px;transform:rotate(-18deg);filter:drop-shadow(0 1px 1px #19072055)}
+      #${BUBBLE_ID} > .context-generator-hat{width:90%;height:61%;top:-20%;left:-2%}
+      #${BUBBLE_ID}:is(:disabled,[aria-expanded=true]) > .context-generator-hat{display:none}
+      ${home} > .context-generator-hat{width:100%;height:68%;left:-13%;top:-32%}
+      :is(${picker},${card}) > .context-generator-snowbank{
+        position:absolute;pointer-events:none;z-index:4;bottom:0;left:0;width:100%;height:28px}
+      ${card} > .context-generator-snowbank{height:19px}
+      :is(${picker},${card}) > .context-generator-snow{
+        position:absolute;pointer-events:none;z-index:4;inset:0;overflow:hidden;border-radius:inherit}
       :is(${picker},${card}) > .context-generator-snow::before{
         content:"";position:absolute;inset:-160px -12px 0;background-image:${flakes};background-size:260px 160px;
         animation:cap-context-snow 7s linear infinite}
       @keyframes cap-context-snow{0%{transform:translate(0,0)}50%{transform:translate(10px,80px)}100%{transform:translate(0,160px)}}
-      ${picker}::after,${card}::after{top:auto;height:12px;border-radius:0;
-        background:radial-gradient(ellipse 26% 100% at 10% 100%,#f5f6ff 90%,transparent 100%),
-          radial-gradient(ellipse 35% 85% at 90% 100%,#eef0ff 90%,transparent 100%),
-          radial-gradient(ellipse 52% 52% at 44% 100%,#cdd3ee 88%,transparent 100%)}
       @media(prefers-reduced-motion:reduce){:is(${picker},${card}) > .context-generator-snow::before{animation:none!important}}
     `;
     (document.head || document.documentElement).appendChild(style);
@@ -8322,8 +8356,10 @@
       style.remove();
       ownedUiStyleSheets.get(CHRISTMAS_STYLE_ID)?.replaceSync("");
       document.getElementById(SNOW_TOGGLE_ID)?.remove();
-      for (const id of [DESTINATION_SHEET_ID, OVERLAY_ID]) {
-        document.getElementById(id)?.querySelector(".context-generator-snow")?.remove();
+      for (const root of [document.getElementById(BUBBLE_ID), document.getElementById(DESTINATION_SHEET_ID), document.getElementById(OVERLAY_ID)]) {
+        root?.querySelector(".context-generator-hat")?.remove();
+        root?.querySelector(".context-generator-snowbank")?.remove();
+        root?.querySelector(".context-generator-snow")?.remove();
       }
     }, new Date(now.getFullYear(), 11, 27) - now);
   }
@@ -8600,6 +8636,7 @@
     if (sheet) return sheet;
 
     ensureDestinationSheetStyles();
+    ensureChristmasStyles();
 
     sheet = document.createElement("div");
     sheet.id = DESTINATION_SHEET_ID;
@@ -8656,10 +8693,12 @@
     brandIcon.alt = "";
     brandIcon.width = 26;
     brandIcon.height = 26;
-    brandIcon.style.cssText = "display:block;width:26px;height:26px;box-sizing:border-box;padding:3px;border:1px solid rgba(185,158,228,0.2) !important;border-radius:9px;background:linear-gradient(145deg,rgba(189,158,238,0.18),rgba(102,72,155,0.1)) !important;box-shadow:inset 0 1px 0 rgba(255,255,255,0.08),0 7px 18px rgba(74,48,121,0.2) !important;object-fit:contain";
+    brandIcon.style.cssText = christmasWeek() ? "display:block;object-fit:contain"
+      : "display:block;width:26px;height:26px;box-sizing:border-box;padding:3px;border:1px solid rgba(185,158,228,0.2) !important;border-radius:9px;background:linear-gradient(145deg,rgba(189,158,238,0.18),rgba(102,72,155,0.1));box-shadow:inset 0 1px 0 rgba(255,255,255,0.08),0 7px 18px rgba(74,48,121,0.2) !important;object-fit:contain";
     const brandName = document.createElement("span");
     brandName.textContent = "Cap Context";
     brandLink.appendChild(brandIcon);
+    addChristmasHat(brandLink);
     brandLockup.appendChild(brandLink);
     brandLockup.appendChild(brandName);
     const title = document.createElement("div");
@@ -8669,7 +8708,6 @@
     title.style.cssText = "font-family:'Cap Context EB Garamond',Georgia,'Times New Roman',serif;font-size:18px;font-style:normal;font-weight:400;letter-spacing:-0.015em;color:#ffffff !important;line-height:1.05;text-rendering:geometricPrecision";
     topLine.appendChild(brandLockup);
     if (christmasWeek()) {
-      ensureChristmasStyles();
       const snow = document.createElement("button");
       snow.id = SNOW_TOGGLE_ID;
       snow.type = "button";
@@ -10101,6 +10139,7 @@
       const brandText = document.createElement("span");
       brandText.textContent = "Cap Context";
       brand.appendChild(brandIcon);
+      addChristmasHat(brand);
       brand.appendChild(brandText);
 
       const statusGroup = document.createElement("div");

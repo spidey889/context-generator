@@ -1483,6 +1483,14 @@ async function verifyPickerProductChanges(session, state) {
   await pressTab(true);
   assert.equal(await session.evaluate(focusedPickerIndex), focusCount - 1);
   if (hasSnow) {
+    assert.equal(await session.evaluate(`(() => {
+      const sheet = document.getElementById("context-generator-destination-sheet");
+      const hat = sheet.querySelector(".context-generator-hat");
+      const drift = sheet.querySelector(".context-generator-snowbank");
+      return hat?.getBoundingClientRect().width > 0 && getComputedStyle(hat).pointerEvents === "none"
+        && drift?.getBoundingClientRect().bottom <= sheet.getBoundingClientRect().bottom
+        && sheet.scrollHeight <= sheet.clientHeight;
+    })()`), true, "Christmas art fits the desktop picker without blocking clicks or adding scrollbars.");
     for (const expected of ["none", "block"]) {
       assert.deepEqual(await session.evaluate(`(() => {
         document.activeElement.click();
