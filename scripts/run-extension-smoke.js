@@ -1470,25 +1470,38 @@ async function verifyPickerProductChanges(session, state) {
   assert.match(product.label, /Cap Context/);
   assert.equal(product.homeTabIndex, -1);
   assert.equal(product.bubbleTabIndex, -1);
+  const hasSnow = await session.evaluate('Boolean(document.getElementById("context-generator-snow-toggle"))');
+  const focusCount = product.controlCount + Number(hasSnow);
   const focusedPickerIndex = `(() => {
     const sheet = document.getElementById("context-generator-destination-sheet");
-    return [...sheet.querySelectorAll(".context-generator-destination-tile")]
-      .filter(node => !node.disabled && node.getAttribute("aria-disabled") !== "true")
-      .indexOf(document.activeElement);
+    const controls = [...sheet.querySelectorAll(".context-generator-destination-tile")]
+      .filter(node => !node.disabled && node.getAttribute("aria-disabled") !== "true");
+    const snow = sheet.querySelector("#context-generator-snow-toggle");
+    if (snow) controls.push(snow);
+    return controls.indexOf(document.activeElement);
   })()`;
   await pressTab(true);
-  assert.equal(await session.evaluate(focusedPickerIndex), product.controlCount - 1);
+  assert.equal(await session.evaluate(focusedPickerIndex), focusCount - 1);
+  if (hasSnow) {
+    for (const expected of ["none", "block"]) {
+      assert.deepEqual(await session.evaluate(`(() => {
+        document.activeElement.click();
+        const layer = document.querySelector("#context-generator-destination-sheet .context-generator-snow");
+        return [document.activeElement.id, document.activeElement.getAttribute("aria-pressed"), layer.style.display, getComputedStyle(layer).display];
+      })()`), ["context-generator-snow-toggle", String(expected === "block"), expected, expected]);
+    }
+  }
   await pressTab();
   assert.equal(await session.evaluate(focusedPickerIndex), 0);
   for (const shift of [false, true]) {
     const reached = new Set();
-    for (let step = 0; step < product.controlCount; step++) {
+    for (let step = 0; step < focusCount; step++) {
       await pressTab(shift);
       const index = await session.evaluate(focusedPickerIndex);
-      assert.ok(index >= 0, "Picker keyboard navigation must stay on destinations, skipping both orbs.");
+      assert.ok(index >= 0, "Picker keyboard navigation must stay on picker controls, skipping both orbs.");
       reached.add(index);
     }
-    assert.equal(reached.size, product.controlCount, "Every enabled picker control must remain reachable.");
+    assert.equal(reached.size, focusCount, "Every enabled picker control must remain reachable.");
   }
   assert.equal(product.speedControlCount, 0, "The picker must not expose a Speed control.");
   const sourceName = { chatgpt: "ChatGPT", claude: "Claude", gemini: "Gemini", grok: "Grok", deepseek: "DeepSeek" }[JSON_SOURCE || "chatgpt"];
@@ -1516,6 +1529,7 @@ async function verifyPickerProductChanges(session, state) {
   }
   await session.call("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: "reduce" }] });
   assert.equal(await session.evaluate('getComputedStyle(document.getElementById("context-generator-destination-sheet")).transitionDuration'), "0s");
+  if (hasSnow) assert.equal(await session.evaluate('getComputedStyle(document.querySelector("#context-generator-destination-sheet .context-generator-snow"), "::before").animationName'), "none");
   await session.call("Emulation.setEmulatedMedia", { features: [] });
   for (const width of [390, 320]) {
     // This loop checks a freshly opened picker at each narrow size. Close it

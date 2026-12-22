@@ -35,6 +35,37 @@ test("remote JSON stop is site-scoped, prevents picker reads and can be reversed
   }
 });
 
+clockTest("Christmas decorations expire locally and only the first successful paste gets a greeting", async t => {
+  const beforeMidnight = new Date(2026, 11, 26, 23, 59, 59).getTime();
+  t.mock.timers.setTime(beforeMidnight);
+  const saved = {};
+  const hooks = loadPlatformContent([], "chatgpt.com", {
+    storageGet: async () => saved,
+    storageSet: async update => Object.assign(saved, update)
+  });
+  installRecoveryDialogDom(hooks);
+  assert.equal(hooks.christmasWeek(new Date(2026, 11, 19)), false);
+  assert.equal(hooks.christmasWeek(new Date(2026, 11, 20)), true);
+  hooks.toggleDestinationSheet();
+  const toggle = hooks.document.getElementById("context-generator-snow-toggle");
+  assert.equal(toggle.getAttribute("aria-pressed"), "true");
+  toggle.click();
+  assert.equal(toggle.getAttribute("aria-pressed"), "false");
+  const finish = async success => {
+    hooks.showDestinationPasteStatus()(success);
+    await new Promise(setImmediate);
+    return hooks.document.getElementById("context-generator-destination-status").textContent;
+  };
+  assert.doesNotMatch(await finish(false), /Christmas/);
+  assert.match(await finish(true), /Context ready.*\nMerry Christmas/);
+  assert.equal(saved.capChristmasGreetingYear, 2026);
+  assert.doesNotMatch(await finish(true), /Christmas/);
+  t.mock.timers.tick(1001);
+  assert.equal(hooks.christmasWeek(), false);
+  assert.ok(!hooks.document.getElementById("context-generator-snow-toggle"));
+  assert.ok(!hooks.document.getElementById("context-generator-christmas"));
+});
+
 clockTest("destination picker anchors to the orb press and skips dismissal motion when reduced", (t) => {
   for (const reduced of [false, true]) {
     const input = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
