@@ -333,6 +333,8 @@ async function closeCancelledDestination(operation, tabId, landing) {
 function cancelTransferOperation(operation, { closeDestinations = false, waitForDestinations = false, sourceTabLost = false } = {}) {
   const newlyCancelled = !operation.controller.signal.aborted;
   if (newlyCancelled) {
+    // Freeze what this worker knew before abort can produce its own failure reply.
+    operation.pasteCutoff = snapshotPasteProgress(operation);
     // Escape cannot prove the state of a tab whose creation is still pending.
     if (closeDestinations) operation.keepLateCreatedTab = true;
     operation.controller.abort(createTransferCancelledError());
@@ -646,6 +648,21 @@ function enqueueTelemetryWork(work) {
 async function recordTransferTelemetry(event, sourceTabId = null) {
   const sanitizedEvent = sanitizeTransferTelemetryEvent(event);
   if (!sanitizedEvent || TELEMETRY_DELIVERY_SCOPE === null) return false;
+  if (sanitizedEvent.failureReason === "user_cancelled" && sanitizedEvent.lastStage === "paste_started") {
+    const operation = transferOperations.get(sanitizedEvent.attemptId);
+    if (operation && operation.sourceTabId === sourceTabId && operation.sourcePlatform === sanitizedEvent.sourcePlatform
+        && operation.destinationId === sanitizedEvent.destinationPlatform) {
+      // CANCEL_TRANSFER and the source terminal report can arrive in either order.
+      const cutoff = operation.pasteCutoff || snapshotPasteProgress(operation);
+      if (cutoff) {
+        const original = sanitizedEvent.diagnostics || { version: 1 };
+        const combined = globalThis.CapTransferDiagnostics?.snapshot({ ...original, ...cutoff,
+          ...mergePasteCheckpointEvents(original.delivery_events, cutoff.delivery_events, "delivery_events"),
+          ...mergePasteCheckpointEvents(original.paste_events, cutoff.paste_events) });
+        if (combined) sanitizedEvent.diagnostics = combined;
+      }
+    }
+  }
   if (!await hasTelemetryConsent()) return false;
   // Once capture has resolved the durable identity, later progress can update
   // its memory snapshot without waiting behind unrelated storage writes.
@@ -999,7 +1016,7 @@ async function recordInterruptedTransfersForTab(tabId, failureReason, errorCode,
       status: "failed",
       failureReason,
       diagnostics
-    }));
+    }, sourceTabId));
   }
   await Promise.all(work);
 }
@@ -1013,6 +1030,20 @@ function recordKnownTransferTelemetryStage(attemptId, lastStage) {
     lastStage,
     failureReason: null
   }).catch(() => {});
+}
+
+function snapshotPasteProgress(operation) {
+  const progress = operation.pasteProgress;
+  if (!progress?.diagnostics) return null; // A restarted worker cannot claim zero sends.
+  const d = progress.diagnostics;
+  const snapshot = { version: 1, diagnostics_revision: 4, message_attempts: progress.nativeSends };
+  // Keep observations only, not the later abort error, the source's failure site,
+  // a local trace mark's tab ID, or any transfer payload. No additional storage work.
+  for (const key of ["delivery_events", "paste_events", "events_truncated", "message_reply", "editor_seen", "editor_insert_attempted",
+    "editor_text_chars", "paste_attempts", "paste_populated", "paste_stable"]) {
+    if (d[key] !== undefined) snapshot[key] = d[key];
+  }
+  return globalThis.CapTransferDiagnostics?.snapshot(snapshot) || null;
 }
 
 function recordDeliveryDiagnostics(attemptId, destinationId, sourceTab, diagnostics) {
@@ -2665,6 +2696,7 @@ async function transferToDestinationObserved(
   if (operation) {
     operation.destinationId = destinationId;
     operation.deliveryStarted = true;
+    operation.pasteProgress = { diagnostics: trace.diagnostics, nativeSends: 0 };
   }
   await checkRemoteControls("automaticPaste", getPlatformFromUrl(sourceTab?.url), destinationId);
   checkTransferOperation(operation);
@@ -3321,6 +3353,7 @@ async function pasteIntoDestinationTab(
   await checkRemoteControls("automaticPaste", trace?.operation?.sourcePlatform, destinationId);
   const operation = trace?.operation;
   const deadline = Math.min(trace?.deadlineAt || Infinity, Date.now() + (destination.messageTimeoutMs || DESTINATION_MESSAGE_TIMEOUT_MS));
+  let reportedPendingNavigation = false;
   async function getDispatchTab() {
     // Never send a carry to a document the browser already knows is leaving.
     // Reuse the normal final tab read; only an actual pending navigation waits.
@@ -3337,6 +3370,10 @@ async function pasteIntoDestinationTab(
       if (!tab.pendingUrl) return tab;
       if (isDestinationLandingUrl(tab.url, destinationId) && isDestinationLandingUrl(target, destinationId)
           && new URL(tab.url).search !== new URL(target).search) throw destinationChatChangedError();
+      if (!reportedPendingNavigation) {
+        reportedPendingNavigation = true;
+        globalThis.CapTransferDiagnostics?.event(trace?.diagnostics, "destination_settle", nowMs() - (trace?.startedAt ?? nowMs()), "delivery_events");
+      }
       const left = deadline - Date.now();
       if (left <= 0) throw createUnconfirmedPasteError();
       await waitForTransferWork(delay(Math.min(MESSAGE_RETRY_INTERVAL_MS, left)), operation);
@@ -3597,7 +3634,7 @@ async function sendMessageWhenReady(tabId, message, timeoutMs, name, trace = nul
     alreadyTried = true;
     try {
       await checkTransferSource(trace?.operation);
-      const response = await sendMessageBeforeDeadline(tabId, message, deadline, name, trace?.operation);
+      const response = await sendMessageBeforeDeadline(tabId, message, deadline, name, trace?.operation, null, trace);
       checkTransferOperation(trace?.operation);
       if (message.type === "PASTE_CONTEXT" && typeof response?.ok !== "boolean") {
         globalThis.CapTransferDiagnostics?.update(trace?.diagnostics, { message_reply: response === undefined ? "missing" : "invalid" });
@@ -3673,13 +3710,17 @@ async function sendMessageWhenReady(tabId, message, timeoutMs, name, trace = nul
   throw Object.assign(new Error(`Timed out connecting to ${name}.${detail}`), { diagnosticCode: "message_receiver_missing" });
 }
 
-async function sendMessageBeforeDeadline(tabId, message, deadline, name, operation = null, target = null) {
+async function sendMessageBeforeDeadline(tabId, message, deadline, name, operation = null, target = null, trace = null) {
   checkTransferOperation(operation);
   const remainingMs = deadline - Date.now();
   if (remainingMs <= 0) throw createMessageTimeoutError(name);
 
   let timeout = null;
   try {
+    if (message.type === "PASTE_CONTEXT" && trace?.diagnostics) {
+      if (operation?.pasteProgress) operation.pasteProgress.nativeSends++;
+      globalThis.CapTransferDiagnostics?.event(trace.diagnostics, "message_send", nowMs() - trace.startedAt, "delivery_events");
+    }
     return await waitForTransferWork(Promise.race([
       target ? chrome.tabs.sendMessage(tabId, message, target) : sendMessage(tabId, message),
       new Promise((_, reject) => {
@@ -3793,8 +3834,10 @@ function markBackgroundTrace(trace, label, detail = null) {
     ...(label === "content script inject attempt" ? { script_injections: (trace.diagnostics.script_injections || 0) + 1 } : {}),
     ...(label.includes("message response") ? { message_ms: detail?.readyMs, message_attempts: detail?.attempts } : {}),
     ...(label === "tab activation settle start" ? { activation_settle_ms: detail?.settleMs } : {}) });
-  globalThis.CapTransferDiagnostics?.event(trace.diagnostics, failedReply ? "failure" : operation, mark.totalMs, "delivery_events",
-    failedReply ? trace.diagnostics.error_code || "paste_failed" : null);
+  // Entering delivery and receiving its reply are not native sends. The dispatch
+  // call records message_send itself; retain these local timing marks and counters.
+  if (operation !== "message_send" || failedReply) globalThis.CapTransferDiagnostics?.event(trace.diagnostics,
+    failedReply ? "failure" : operation, mark.totalMs, "delivery_events", failedReply ? trace.diagnostics.error_code || "paste_failed" : null);
   if (label.endsWith("open start")) trace.diagnosticOpenAt = at;
   if (label.endsWith("open done")) globalThis.CapTransferDiagnostics?.update(trace.diagnostics, { destination_open_ms: Math.round(at - trace.diagnosticOpenAt) });
   if (label.endsWith("activate before paste start") || label === "final tab activate start") trace.diagnosticActivateAt = at;

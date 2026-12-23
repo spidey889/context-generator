@@ -1374,6 +1374,66 @@ test("accepted paste checkpoints survive blocked storage, terminal races and wor
     "Only one valid clipping marker may supplement the bounded worker-owned milestones");
 });
 
+for (const waitAt of ["before dispatch", "after destination receipt"]) {
+  test(`manual Copy during paste retains the worker cutoff: ${waitAt}`, async () => {
+    const background = worker(async () => { throw new Error("offline"); });
+    await background.settled();
+    const transfer = event(1, { destinationPlatform: "deepseek", lastStage: "paste_started" });
+    await background.ack(transfer);
+    background.evaluate(`
+      globalThis.atWait = new Promise(resolve => globalThis.arrived = resolve);
+      globalThis.gate = new Promise(resolve => globalThis.releaseGate = resolve);
+      const source = { id: 42, url: "https://claude.ai/chat/source" };
+      chrome.tabs.get = async tabId => {
+        if (tabId === 42 && ${waitAt === "before dispatch"}) { arrived(); await gate; }
+        return tabId === 42 ? source : { id: 84, url: "https://chat.deepseek.com/", status: "complete" };
+      };
+      chrome.tabs.sendMessage = async (_id, message) => {
+        if (message.type === "PASTE_CONTEXT") { arrived(); await gate; }
+        return { ok: true };
+      };
+      globalThis.pendingTransfer = transferToDestination("deepseek", "PRIVATE_CARRY", 84, "${id(1)}", true,
+        Date.now() + 60000, source).catch(() => {});
+    `);
+    try {
+      await background.evaluate("atWait");
+      if (waitAt === "after destination receipt") {
+        const received = await pasteCheckpoint(background, "received", { paste_ms: 0 },
+          { tab: { id: 84, url: "https://chat.deepseek.com/" } }, { destination: "deepseek" });
+        assert.equal(received.ok, true);
+      }
+      const cancel = () => new Promise(resolve => background.listeners.message({ type: "CANCEL_TRANSFER",
+        transferId: id(1), preserveDestination: true }, { id: "fixture-extension", frameId: 0, tab: { id: 42 } }, resolve));
+      const terminal = () => background.ack({ ...transfer, status: "failed", failureReason: "user_cancelled",
+        diagnostics: { version: 1, error_origin: "source", error_code: "user_cancelled", last_operation: "paste_start",
+          events: [{ event: "cancelled", at_ms: 15000, code: "paste_unconfirmed" }] } });
+      if (waitAt === "before dispatch") {
+        // The source can report first after the live worker timeline has already been capped.
+        background.evaluate(`for (let i = 1; i <= 36; i++) CapTransferDiagnostics.event(
+          transferOperations.get("${id(1)}").pasteProgress.diagnostics, "destination_prepare", i, "delivery_events");`);
+        await terminal(); await cancel();
+      }
+      else { await cancel(); await terminal(); }
+    } finally {
+      background.evaluate("releaseGate()");
+      await background.evaluate("pendingTransfer");
+    }
+    await background.settled();
+    const report = background.shared.local[OUTBOX].find(entry => entry.payload.attempt_id === id(1)).payload;
+    assert.equal(report.status, "failed");
+    assert.equal(report.failure_reason, "user_cancelled");
+    assert.equal(report.diagnostics.error_origin, "source");
+    assert.equal(report.diagnostics.diagnostics_revision, 4);
+    assert.equal(report.diagnostics.message_attempts, waitAt === "before dispatch" ? 0 : 1);
+    if (waitAt === "before dispatch") assert.equal(report.diagnostics.events_truncated, true);
+    assert.ok(report.diagnostics.delivery_events.some(step => step.event === "paste_start"));
+    assert.equal(report.diagnostics.delivery_events.some(step => step.event === "message_send"), waitAt !== "before dispatch");
+    assert.equal(report.diagnostics.paste_events?.some(step => step.event === "paste_start") || false, waitAt !== "before dispatch");
+    assert.equal(report.diagnostics.paste_populated, undefined);
+    assert.doesNotMatch(JSON.stringify(report), /PRIVATE_CARRY|claude\.ai|chat\.deepseek/);
+  });
+}
+
 test("delivery diagnosis never waits for blocked storage", async () => {
   const background = worker(success);
   await background.settled();
@@ -1440,12 +1500,17 @@ for (const closed of [false, true]) test(`source ${closed ? "closure" : "reload"
   await background.ack(event(1, { lastStage: "paste_started", reportedModel: "local-direct" }));
   await background.settled();
   background.evaluate(`chrome.storage.session.get = async () => { throw new Error("session unavailable"); };`);
-  if (closed) await background.listeners.removed(42);
-  else await background.listeners.updated(42, { status: "loading" });
+  if (closed) {
+    background.evaluate(`const op = getTransferOperation("${id(1)}", { id: 42, url: "https://claude.ai/chat/source" }, Date.now() + 60000);
+      op.destinationId = "chatgpt";
+      op.pasteProgress = { diagnostics: { version: 1 }, nativeSends: 1 };`);
+    await background.listeners.removed(42);
+  } else await background.listeners.updated(42, { status: "loading" });
   await background.settled();
   assert.equal(delivered.at(-1).status, "failed");
   assert.equal(delivered.at(-1).failure_reason, closed ? "user_cancelled" : "client_interrupted");
   assert.equal(delivered.at(-1).diagnostics.error_code, closed ? "source_tab_closed" : "conversation_changed");
+  if (closed) assert.equal(delivered.at(-1).diagnostics.message_attempts, 1);
   assert.equal(delivered.at(-1).last_stage, "paste_started");
   assert.equal(delivered.at(-1).reported_model, "local-direct");
   // A failed restore must not revive an expired in-memory attempt later.
