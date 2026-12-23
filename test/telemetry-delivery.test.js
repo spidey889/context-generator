@@ -161,6 +161,70 @@ test("active transfers share no progress with the relay until their own outcome"
   assert.equal(background.shared.local[OUTBOX].length, 0);
 });
 
+for (const workerReceived of [false, true]) test(`slow paste posts one unfinished snapshot without a user action (worker receipt: ${workerReceived})`, async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
+  const sent = [];
+  let releasePost;
+  const background = worker(async (_, options) => {
+    sent.push(JSON.parse(options.body));
+    if (sent.length === 1 && workerReceived) return new Promise(resolve => { releasePost = () => resolve(success()); });
+    return success();
+  }, profile(), () => Date.now());
+  await background.settled();
+  const transfer = event(1, { destinationPlatform: "deepseek" });
+  await background.ack({ ...transfer, lastStage: "intent_started" });
+  await background.ack({ ...transfer, lastStage: "paste_started" });
+  if (workerReceived) background.evaluate(`
+    const op = getTransferOperation("${id(1)}", { id: 42, url: "https://claude.ai/chat/source" }, Date.now() + 60000);
+    op.destinationId = "deepseek";
+    op.pasteProgress = { nativeSends: 1, diagnostics: { version: 1, delivery_events: [
+      { event: "paste_start", at_ms: 0 }, { event: "message_send", at_ms: 14 }],
+      paste_events: [{ event: "paste_start", at_ms: 0 }] } };
+  `);
+  t.mock.timers.tick(9999);
+  await background.settled();
+  assert.equal(sent.length, 0);
+  t.mock.timers.tick(1);
+  await background.persisted();
+  await new Promise(setImmediate);
+  assert.equal(sent.length, 1, "the live outbox must actually call the relay");
+  const pending = sent[0];
+  assert.equal(pending.status, "started");
+  assert.equal(pending.failure_reason, null);
+  assert.equal(pending.last_stage, "paste_started");
+  assert.equal(pending.completed_at, undefined);
+  assert.equal(pending.diagnostics.message_attempts, workerReceived ? 1 : undefined);
+  assert.equal(!!pending.diagnostics.paste_events, workerReceived);
+  assert.ok(pending.diagnostics.delivery_events.some(e => e.event === "paste_verify" && e.code === "paste_unconfirmed"
+    && e.at_ms === NOW - Date.parse(transfer.attemptedAt) + 10000));
+  await background.ack({ ...transfer, lastStage: "paste_started" });
+  t.mock.timers.tick(workerReceived ? 1 : 20000);
+  await background.persisted();
+  assert.equal(sent.length, 1, "progress stays deferred after the one snapshot");
+  await background.ack({ ...transfer, lastStage: "completed", status: "succeeded" });
+  releasePost?.(); // Completing an older in-flight POST must not remove the terminal revision.
+  await background.settled();
+  assert.deepEqual(sent.map(p => [p.attempt_id, p.status]), [[id(1), "started"], [id(1), "succeeded"]]);
+  assert.deepEqual(background.shared.local[OUTBOX], []);
+});
+
+test("confirmed or cancelled pastes do not send a ten-second progress report", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
+  const sent = [];
+  const background = worker(async (_, options) => { sent.push(JSON.parse(options.body)); return success(); }, profile(), () => Date.now());
+  await background.settled();
+  for (const n of [1, 2]) {
+    await background.ack(event(n, { destinationPlatform: "gemini", lastStage: "intent_started" }));
+    await background.ack(event(n, { destinationPlatform: "gemini", lastStage: "paste_started" }));
+  }
+  await startOwnedPaste(background);
+  assert.equal((await pasteCheckpoint(background, "verified", { paste_populated: true })).ok, true);
+  await background.ack(event(2, { destinationPlatform: "gemini", lastStage: "paste_started", status: "failed", failureReason: "user_cancelled" }));
+  t.mock.timers.tick(10000);
+  await background.settled();
+  assert.deepEqual(sent.map(p => [p.attempt_id, p.status]), [[id(2), "failed"]]);
+});
+
 test("worker restart recovers the latest deferred progress without inventing a result", async () => {
   const background = worker(() => assert.fail("sent early"));
   await background.settled();
