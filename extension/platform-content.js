@@ -12282,9 +12282,9 @@
     if (!pendingSourceCopy) setTimeout(() => {
       if (modal.isConnected && modal.contextGeneratorCopyOwner === focusOwner) modal.focus?.({ preventScroll: true });
     }, 0);
-    // A normal successful transfer always keeps a backup box. Record opening
-    // only for recovery; a later explicit copy from any box still reports.
-    if (!isBackup || pendingSourceCopy) recordRecoveryCheckpoint(recovery, "box_shown", "dialog");
+    // Showing the passive Copy offer must not wake the worker. An explicit
+    // Copy still reports the takeover and clipboard outcome separately.
+    if (!isBackup) recordRecoveryCheckpoint(recovery, "box_shown", "dialog");
     return true;
   }
 

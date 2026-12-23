@@ -1407,7 +1407,12 @@ for (const waitAt of ["before dispatch", "after destination receipt"]) {
       const terminal = () => background.ack({ ...transfer, status: "failed", failureReason: "user_cancelled",
         diagnostics: { version: 1, error_origin: "source", error_code: "user_cancelled", last_operation: "paste_start",
           events: [{ event: "cancelled", at_ms: 15000, code: "paste_unconfirmed" }] } });
-      if (waitAt === "before dispatch") { await terminal(); await cancel(); }
+      if (waitAt === "before dispatch") {
+        // The source can report first after the live worker timeline has already been capped.
+        background.evaluate(`for (let i = 1; i <= 36; i++) CapTransferDiagnostics.event(
+          transferOperations.get("${id(1)}").pasteProgress.diagnostics, "destination_prepare", i, "delivery_events");`);
+        await terminal(); await cancel();
+      }
       else { await cancel(); await terminal(); }
     } finally {
       background.evaluate("releaseGate()");
@@ -1420,6 +1425,7 @@ for (const waitAt of ["before dispatch", "after destination receipt"]) {
     assert.equal(report.diagnostics.error_origin, "source");
     assert.equal(report.diagnostics.diagnostics_revision, 4);
     assert.equal(report.diagnostics.message_attempts, waitAt === "before dispatch" ? 0 : 1);
+    if (waitAt === "before dispatch") assert.equal(report.diagnostics.events_truncated, true);
     assert.ok(report.diagnostics.delivery_events.some(step => step.event === "paste_start"));
     assert.equal(report.diagnostics.delivery_events.some(step => step.event === "message_send"), waitAt !== "before dispatch");
     assert.equal(report.diagnostics.paste_events?.some(step => step.event === "paste_start") || false, waitAt !== "before dispatch");
@@ -1494,12 +1500,17 @@ for (const closed of [false, true]) test(`source ${closed ? "closure" : "reload"
   await background.ack(event(1, { lastStage: "paste_started", reportedModel: "local-direct" }));
   await background.settled();
   background.evaluate(`chrome.storage.session.get = async () => { throw new Error("session unavailable"); };`);
-  if (closed) await background.listeners.removed(42);
-  else await background.listeners.updated(42, { status: "loading" });
+  if (closed) {
+    background.evaluate(`const op = getTransferOperation("${id(1)}", { id: 42, url: "https://claude.ai/chat/source" }, Date.now() + 60000);
+      op.destinationId = "chatgpt";
+      op.pasteProgress = { diagnostics: { version: 1 }, nativeSends: 1 };`);
+    await background.listeners.removed(42);
+  } else await background.listeners.updated(42, { status: "loading" });
   await background.settled();
   assert.equal(delivered.at(-1).status, "failed");
   assert.equal(delivered.at(-1).failure_reason, closed ? "user_cancelled" : "client_interrupted");
   assert.equal(delivered.at(-1).diagnostics.error_code, closed ? "source_tab_closed" : "conversation_changed");
+  if (closed) assert.equal(delivered.at(-1).diagnostics.message_attempts, 1);
   assert.equal(delivered.at(-1).last_stage, "paste_started");
   assert.equal(delivered.at(-1).reported_model, "local-direct");
   // A failed restore must not revive an expired in-memory attempt later.

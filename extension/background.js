@@ -1016,7 +1016,7 @@ async function recordInterruptedTransfersForTab(tabId, failureReason, errorCode,
       status: "failed",
       failureReason,
       diagnostics
-    }));
+    }, sourceTabId));
   }
   await Promise.all(work);
 }
@@ -1039,7 +1039,7 @@ function snapshotPasteProgress(operation) {
   const snapshot = { version: 1, diagnostics_revision: 4, message_attempts: progress.nativeSends };
   // Keep observations only, not the later abort error, the source's failure site,
   // a local trace mark's tab ID, or any transfer payload. No additional storage work.
-  for (const key of ["delivery_events", "paste_events", "message_reply", "editor_seen", "editor_insert_attempted",
+  for (const key of ["delivery_events", "paste_events", "events_truncated", "message_reply", "editor_seen", "editor_insert_attempted",
     "editor_text_chars", "paste_attempts", "paste_populated", "paste_stable"]) {
     if (d[key] !== undefined) snapshot[key] = d[key];
   }
