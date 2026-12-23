@@ -112,6 +112,8 @@ const summaryInflight = new Map();
 const transferOperations = new Map();
 const activeTransferTelemetry = new Map();
 const deferredReports = new Map();
+const pendingPasteTimers = new Map();
+const PENDING_PASTE_REPORT_MS = 10000; // Same threshold as the source Copy offer, independent of its UI.
 const preparedSummaryTelemetry = new Map();
 const activeTransferSourceTabs = new Map();
 const summaryProofs = new Map();
@@ -333,6 +335,7 @@ async function closeCancelledDestination(operation, tabId, landing) {
 function cancelTransferOperation(operation, { closeDestinations = false, waitForDestinations = false, sourceTabLost = false } = {}) {
   const newlyCancelled = !operation.controller.signal.aborted;
   if (newlyCancelled) {
+    clearPendingPasteTimer(operation.transferId);
     // Freeze what this worker knew before abort can produce its own failure reply.
     operation.pasteCutoff = snapshotPasteProgress(operation);
     // Escape cannot prove the state of a tab whose creation is still pending.
@@ -572,6 +575,7 @@ function activeTelemetryStorageId(attemptId) {
 async function clearUnconsentedTelemetry() {
   for (const timer of deferredReports.values()) clearTimeout(timer);
   deferredReports.clear();
+  for (const attemptId of pendingPasteTimers.keys()) clearPendingPasteTimer(attemptId);
   preparedSummaryTelemetry.clear();
   activeTransferTelemetry.clear();
   activeTransferSourceTabs.clear();
@@ -646,6 +650,7 @@ function enqueueTelemetryWork(work) {
 }
 
 async function recordTransferTelemetry(event, sourceTabId = null) {
+  const receivedAt = event?.lastStage === "paste_started" ? Date.now() : null;
   const sanitizedEvent = sanitizeTransferTelemetryEvent(event);
   if (!sanitizedEvent || TELEMETRY_DELIVERY_SCOPE === null) return false;
   if (sanitizedEvent.failureReason === "user_cancelled" && sanitizedEvent.lastStage === "paste_started") {
@@ -687,6 +692,9 @@ async function recordTransferTelemetry(event, sourceTabId = null) {
     }
     activeTransferTelemetry.set(mergedEvent.attemptId, mergedEvent);
     if (Number.isInteger(sourceTabId)) activeTransferSourceTabs.set(mergedEvent.attemptId, sourceTabId);
+    if (mergedEvent.status === "started" && mergedEvent.lastStage === "paste_started" && known?.lastStage !== "paste_started") {
+      schedulePendingPasteReport(mergedEvent, activeTransferSourceTabs.get(mergedEvent.attemptId), receivedAt);
+    }
     const installId = await getOrCreateTelemetryInstallId();
     const payload = makeTelemetryPayload(mergedEvent, installId);
     updatePreparedSummaryTelemetry(mergedEvent, installId);
@@ -698,7 +706,55 @@ async function recordTransferTelemetry(event, sourceTabId = null) {
   });
 }
 
+function clearPendingPasteTimer(id) {
+  clearTimeout(pendingPasteTimers.get(id));
+  pendingPasteTimers.delete(id);
+}
+
+function pendingPasteObserved(diagnostics) {
+  return diagnostics?.delivery_events?.some(e => e.event === "paste_verify" && e.code === "paste_unconfirmed");
+}
+
+function schedulePendingPasteReport(event, sourceTabId, receivedAt) {
+  const id = event.attemptId;
+  const ownedOperation = () => {
+    const op = transferOperations.get(id);
+    return op?.sourceTabId === sourceTabId && op.sourcePlatform === event.sourcePlatform
+      && op.destinationId === event.destinationPlatform ? op : null;
+  };
+  const finished = op => op?.controller.signal.aborted || op?.verifiedPaste || op?.pasteCheckpoint?.events?.some(e => e.event === "paste_complete");
+  if (!Number.isInteger(sourceTabId) || pendingPasteTimers.has(id) || finished(ownedOperation())) return;
+  // Only the first accepted paste-stage transition arms this one-shot. Neither the
+  // source Copy offer nor the destination needs to send a new message.
+  const timer = setTimeout(() => {
+    enqueueTelemetryWork(async () => {
+      const active = activeTransferTelemetry.get(id), op = ownedOperation();
+      if (pendingPasteTimers.get(id) !== timer || !active || !sameTransferIdentity(event, active)
+          || active.status !== "started" || active.lastStage !== "paste_started" || activeTransferSourceTabs.get(id) !== sourceTabId
+          || finished(op) || pendingPasteObserved(active.diagnostics)) return;
+      const original = active.diagnostics || { version: 1 }, live = op && snapshotPasteProgress(op);
+      const diagnostics = { ...original, ...live,
+        ...mergePasteCheckpointEvents(original.delivery_events, live?.delivery_events, "delivery_events"),
+        ...mergePasteCheckpointEvents(original.paste_events, live?.paste_events) };
+      const contract = globalThis.CapTransferDiagnostics;
+      contract?.event(diagnostics, "paste_verify", Date.now() - Date.parse(active.attemptedAt), "delivery_events", "paste_unconfirmed");
+      const safe = contract?.snapshot(diagnostics);
+      if (!safe) return;
+      const updated = { ...active, diagnostics: safe };
+      activeTransferTelemetry.set(id, updated);
+      const installId = await getOrCreateTelemetryInstallId();
+      updatePreparedSummaryTelemetry(updated, installId);
+      await queueActiveTransferTelemetry(makeTelemetryPayload(updated, installId), id, false, true);
+    }).catch(() => {}).finally(() => {
+      if (pendingPasteTimers.get(id) === timer) clearPendingPasteTimer(id);
+    });
+  }, Math.max(0, PENDING_PASTE_REPORT_MS - (Date.now() - receivedAt)));
+  timer.unref?.();
+  pendingPasteTimers.set(id, timer);
+}
+
 function releaseTransferReport(attemptId) {
+  clearPendingPasteTimer(attemptId);
   clearTimeout(deferredReports.get(attemptId));
   deferredReports.delete(attemptId);
 }
@@ -718,12 +774,12 @@ function deferTransferReport(attemptId) {
   deferredReports.set(attemptId, timer);
 }
 
-async function queueActiveTransferTelemetry(payload, attemptId, receipt = false) {
+async function queueActiveTransferTelemetry(payload, attemptId, receipt = false, pendingPaste = false) {
   if (!await hasTelemetryConsent()) return false;
   if (payload.status !== "started") releaseTransferReport(attemptId);
   // Keep the initial attempt and signed receipts durable across browser exit.
   // Intermediate snapshots need only survive worker restart until paste finishes.
-  if (deferredReports.has(attemptId) && payload.last_stage !== "intent_started" && !receipt) {
+  if (deferredReports.has(attemptId) && payload.last_stage !== "intent_started" && !receipt && !pendingPaste) {
     try {
       await persistActiveTransferTelemetry(attemptId, true);
       return true;
@@ -739,11 +795,11 @@ async function queueActiveTransferTelemetry(payload, attemptId, receipt = false)
   try {
     // Preserve a failed queue append in the existing active store. The pending
     // bit survives worker restart and is cleared only after an outbox commit.
-    await persistActiveTransferTelemetry(attemptId, !queued);
+    await persistActiveTransferTelemetry(attemptId, !queued, pendingPaste && !queued);
   } catch (error) {
     console.warn("cap_context_telemetry", { reason: "active_storage_unavailable" });
     if (!queued) throw error;
-  } finally { if (!deferredReports.has(attemptId)) initializeTelemetryDelivery(); }
+  } finally { if (pendingPaste || !deferredReports.has(attemptId)) initializeTelemetryDelivery(); }
   return true;
 }
 
@@ -752,7 +808,7 @@ async function recoverPendingTransferTelemetry(entries) {
   for (const [attemptId, entry] of Object.entries(entries)) {
     const event = activeTransferTelemetry.get(attemptId);
     if (entry?.outboxPending !== true || !event || entry.expiresAt <= Date.now()) continue;
-    if (deferredReports.has(attemptId) && event.status === "started") continue;
+    if (deferredReports.has(attemptId) && event.status === "started" && !entry.pendingPasteReport) continue;
     await appendTelemetryOutbox(makeTelemetryPayload(event, installId));
     // Replaying a committed revision after a crash is safe: server writes are
     // idempotent. Keeping this marker after ordinary delivery would loop forever.
@@ -890,7 +946,7 @@ async function restoreActiveTransferTelemetry() {
     }
     const confirmation = sanitizeSummaryConfirmation(entry);
     retained[key] = { event, tabId: Number.isInteger(entry.tabId) ? entry.tabId : null, expiresAt: entry.expiresAt,
-      ...(entry.outboxPending === true ? { outboxPending: true } : {}),
+      ...(entry.outboxPending === true ? { outboxPending: true, ...(entry.pendingPasteReport === true ? { pendingPasteReport: true } : {}) } : {}),
       ...(entry.deliveryScope !== undefined ? { deliveryScope: scope } : {}), ...(confirmation || {}) };
     if (!telemetryEntryIsCurrent(entry)) continue;
     current[attemptId] = retained[key];
@@ -925,7 +981,7 @@ async function recordActiveTelemetryDrop(event, entry, expired = false) {
   }
 }
 
-async function persistActiveTransferTelemetry(attemptId, outboxPending = null) {
+async function persistActiveTransferTelemetry(attemptId, outboxPending = null, pendingPaste = false) {
   const activeStorage = chrome.storage.session || chrome.storage.local;
   const stored = await activeStorage.get(TELEMETRY_ACTIVE_STORAGE_KEY);
   const entries = stored?.[TELEMETRY_ACTIVE_STORAGE_KEY] || {};
@@ -944,7 +1000,8 @@ async function persistActiveTransferTelemetry(attemptId, outboxPending = null) {
     event: currentEvent,
     tabId: currentSourceTabId ?? null,
     expiresAt: Math.max(Date.now() + TELEMETRY_ACTIVE_MAX_AGE_MS, transferOperations.get(attemptId)?.expiresAt || 0),
-    ...((outboxPending ?? entries[key]?.outboxPending) === true ? { outboxPending: true } : {}),
+    ...((outboxPending ?? entries[key]?.outboxPending) === true ? { outboxPending: true,
+      ...(pendingPaste || entries[key]?.pendingPasteReport ? { pendingPasteReport: true } : {}) } : {}),
     ...(TELEMETRY_DELIVERY_SCOPE ? { deliveryScope: TELEMETRY_DELIVERY_SCOPE } : {}),
     ...(currentConfirmation || {})
   };
@@ -1102,6 +1159,7 @@ function recordPasteCheckpoint(message, sender) {
   for (const key of keys) if (safe[key] !== undefined) snapshot[key] = safe[key];
   snapshot.last_operation = searching ? "editor_wait" : ["paste_start", "editor_wait", "editor_insert", "editor_insert", "paste_verify", "paste_complete"][index];
   if (message.checkpoint === "verified") {
+    clearPendingPasteTimer(message.transferId);
     // Preserve only this validated readback clue if the final reply is lost.
     // Its original time lets the ordinary final reply dedupe the same event.
     const clipping = safe.paste_events?.find(entry => entry.event === "paste_verify" && entry.code === "paste_unconfirmed");
@@ -1312,7 +1370,8 @@ async function flushTelemetryOutbox() {
     const next = await enqueueTelemetryWork(async () => {
       // Another transfer may finish while this one is still pasting.
       const outbox = (await readTelemetryOutbox()).filter(entry => telemetryEntryIsCurrent(entry)
-        && (entry.payload.status !== "started" || !deferredReports.has(entry.payload.attempt_id)));
+        && (entry.payload.status !== "started" || !deferredReports.has(entry.payload.attempt_id)
+          || (entry.payload.last_stage === "paste_started" && pendingPasteObserved(entry.payload.diagnostics))));
       const diagnostics = await readTelemetryDiagnostics();
       if (!outbox.length) return null;
       if (currentTelemetryRetry(diagnostics)?.nextAttemptAt > Date.now()) {
@@ -2858,7 +2917,10 @@ async function transferToDestinationObserved(
   // The destination has acknowledged verified delivery. Focused destinations
   // need no further source-tab API round trip before returning that success.
   checkTransferOperation(operation);
-  if (operation) operation.verifiedPaste = { tabId: destinationTabId, destination: destinationId };
+  if (operation) {
+    operation.verifiedPaste = { tabId: destinationTabId, destination: destinationId };
+    clearPendingPasteTimer(operation.transferId);
+  }
   if (!deferFinalActivation && !destination.focusBeforePaste && !trace.localDirect && operation?.pasteRevealedTabId !== destinationTabId) {
     markBackgroundTrace(trace, "final tab activate start", { tabId: destinationTabId });
     await activateDestinationTab(destinationTabId, deadlineAt, operation);

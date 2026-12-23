@@ -317,7 +317,7 @@ For slow tab opening or paste, [read the preparation and dispatch timings](docs/
 
 Follow [queue and delivery](extension/background.js) from `persistActiveTransferTelemetry` through `appendTelemetryOutbox` and `flushTelemetryOutbox`. A source report, a durable local write and a committed database update are three different checkpoints.
 
-From `intent_started`, defer relay delivery per attempt until success, failure or cancellation. Keep the initial attempt and signed receipts in the local outbox. Intermediate progress updates the session recovery snapshot without repeatedly draining the queue. Summary requests still include permitted attribution. Paste can proceed while the worker queues a signed receipt. A worker restart or a missing final message after the operation expires can release unfinished progress for recovery.
+From `intent_started`, normally defer relay delivery per attempt until success, failure or cancellation. One exception: if paste is still unconfirmed 10 seconds after the worker receives the paste-stage report, send one `started/paste_started` snapshot through the normal retryable outbox. No Copy or Cancel action is needed. The timer does not poll the destination or change paste. A later terminal outcome updates the same attempt. Keep the initial attempt and signed receipts in the local outbox. Intermediate progress updates the session recovery snapshot without repeatedly draining the queue. Summary requests still include permitted attribution. Paste can proceed while the worker queues a signed receipt. A worker restart or a missing final message after the operation expires can release unfinished progress for recovery.
 
 | Observation | What to check next |
 | --- | --- |
