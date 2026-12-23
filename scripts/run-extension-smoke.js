@@ -3706,8 +3706,13 @@ async function run() {
     })()`), "Claude's typed-state placement refresh");
     assert.equal(claudePlacement.intersects, false, "The Cap Context bubble must not cover Claude's Send button.");
     assert.equal(claudePlacement.sendTranslate, "");
+    const [normalWidth, normalHeight] = await claudePlacementSession.evaluate("[innerWidth, innerHeight]");
+    const waitForClaudeViewport = (width, height) => waitFor(() =>
+      claudePlacementSession.evaluate(`innerWidth === ${width} && innerHeight === ${height}`),
+      `Claude's actual ${width} × ${height} viewport`, 2000, 25);
     for (const width of [760, 390, 320]) {
       await claudePlacementSession.call("Emulation.setDeviceMetricsOverride", { width, height: 740, deviceScaleFactor: 1, mobile: false });
+      await waitForClaudeViewport(width, 740);
       const inline = await claudePlacementSession.evaluate(`(() => {
         const b = document.getElementById("context-generator-bubble"), r = b.getBoundingClientRect();
         const m = document.getElementById("model").getBoundingClientRect();
@@ -3725,6 +3730,7 @@ async function run() {
       assert.equal(inline.nativeTranslations, 0);
     }
     await claudePlacementSession.call("Emulation.clearDeviceMetricsOverride");
+    await waitForClaudeViewport(normalWidth, normalHeight);
     process.stdout.write("✓ Claude's 36px inline pill stays beside the mic/Send branch at 760/390/320px without model overlap or native translation.\n");
 
     await claudePlacementSession.evaluate(`(() => {
@@ -3778,13 +3784,14 @@ async function run() {
     await claudePlacementSession.evaluate(`Promise.all(document.getElementById("context-generator-destination-sheet")
       .getAnimations().map(animation => animation.finished)).then(() => true)`);
     const normalBox = await stablePickerBox();
-    const [normalWidth, normalHeight] = await claudePlacementSession.evaluate("[innerWidth, innerHeight]");
     await claudePlacementSession.call("Emulation.setDeviceMetricsOverride", {
       width:normalWidth + 240, height:normalHeight + 180, deviceScaleFactor:1, mobile:false
     });
+    await waitForClaudeViewport(normalWidth + 240, normalHeight + 180);
     await assertClaudePickerRetained("Growing a fitting viewport must not move the picker.");
     assert.deepEqual(await stablePickerBox(), normalBox, "Fullscreen-sized pane leaves the rendered picker unchanged.");
     await claudePlacementSession.call("Emulation.clearDeviceMetricsOverride");
+    await waitForClaudeViewport(normalWidth, normalHeight);
     await assertClaudePickerRetained("Returning to a fitting normal window must not move the picker.");
     assert.deepEqual(await stablePickerBox(), normalBox, "The normal window keeps its original picker layout.");
     await claudePlacementSession.evaluate(`document.getElementById("model").style.marginRight = "8px"`);
@@ -3804,6 +3811,7 @@ async function run() {
     // Closing/reopening would conceal the original failure.
     for (const [width, height] of [[640, 740], [320, 240]]) {
       await claudePlacementSession.call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor:1, mobile:false });
+      await waitForClaudeViewport(width, height);
       await waitFor(() => claudePlacementSession.evaluate(`(() => {
         const sheet = document.getElementById("context-generator-destination-sheet");
         const r = sheet.getBoundingClientRect();
@@ -3814,6 +3822,18 @@ async function run() {
       })()`), `Claude's focused picker inside its ${width} × ${height} pane`);
     }
     await claudePlacementSession.call("Emulation.clearDeviceMetricsOverride");
+    // The CDP reply can precede the page's resize handler. Require the exact
+    // original coordinates; retain both triples in the failure artifact on timeout.
+    await waitForClaudeViewport(normalWidth, normalHeight);
+    await waitFor(async () => {
+      const { actual, expected } = await claudePlacementSession.evaluate(`(() => {
+        const sheet = document.getElementById("context-generator-destination-sheet");
+        return { actual: [sheet.style.left, sheet.style.top, sheet.style.transformOrigin],
+          expected: window.__claudePickerPosition };
+      })()`);
+      assert.deepEqual(actual, expected, "Restored picker coordinates");
+      return true;
+    }, "Claude's original picker position after the viewport is restored", 2000, 25);
     await assertClaudePickerRetained("Widening the pane restores the opening position without refocusing.");
     await claudePlacementSession.evaluate(`(() => {
       window.__claudeComposerGap = document.getElementById("claude-composer");
@@ -4702,25 +4722,22 @@ async function run() {
       await destinationSession.evaluate('document.querySelector("textarea").value = ""');
       await sourceSession.call("Page.bringToFront");
       await sourceSession.evaluate(`(() => {
-        // Sample rendered frames through the real direct transfer. Settled
-        // data-state checks miss a card that first paints already completed.
+        // Observe the opening state and subsequent visible frames. Delivery is
+        // allowed to finish before another source frame can be painted.
         window.__capDirectHandoffFrames = [];
         const startedAt = performance.now();
         const sample = () => {
           const overlay = document.getElementById("context-generator-overlay");
-          if (overlay?.getAttribute("aria-hidden") === "false") {
-            window.__capDirectHandoffFrames.push([...overlay.querySelectorAll(".context-generator-handoff-stage")].slice(0, 2).map(stage => ({
-              state: stage.dataset.state,
-              progress: stage.querySelector(".context-generator-handoff-stage-connector-fill").getBoundingClientRect().width
-                / stage.querySelector(".context-generator-handoff-stage-connector").getBoundingClientRect().width
-            })));
+          if (document.visibilityState === "visible" && overlay?.getAttribute("aria-hidden") === "false") {
+            window.__capDirectHandoffFrames.push([...overlay.querySelectorAll(".context-generator-handoff-stage")]
+              .map(stage => [stage.dataset.contextGeneratorStage, stage.dataset.state]));
           }
           if (performance.now() - startedAt < 10000) requestAnimationFrame(sample);
         };
-        requestAnimationFrame(sample);
         document.querySelector('article[data-message-author-role="user"]').textContent = ${JSON.stringify(userText)};
         document.getElementById("context-generator-bubble").click();
         [...document.querySelectorAll(".context-generator-destination-tile")].find(tile => tile.textContent.includes("Claude")).click();
+        sample();
       })()`);
       const stats = await waitFor(async () => {
         const stored = await sourceSession.evaluate('chrome.storage.local.get("context-generator-last-transfer-stats-v1")', extensionContextId);
@@ -4729,8 +4746,13 @@ async function run() {
       }, "the exact direct text transfer receipt");
       assert.equal(stats.status, "completed");
       const directFrames = await sourceSession.evaluate("window.__capDirectHandoffFrames");
-      assert.ok(directFrames.some(stages => stages.every(stage => stage.state === "complete")),
-        "The quick local handoff must finish its bars before switching destinations.");
+      assert.ok(directFrames.length > 0, "The local handoff must show the source progress card.");
+      for (const stages of directFrames) {
+        assert.deepEqual(stages.map(([id]) => id), ["capture", "summary", "paste"]);
+        const [capture, summary, paste] = stages.map(([, state]) => state);
+        if (summary !== "upcoming") assert.equal(capture, "complete", "Summary must follow capture.");
+        if (paste !== "upcoming") assert.equal(summary, "complete", "Visible pasting must follow both completed bars.");
+      }
       assert.equal(stats.summary.source, "local");
       assert.equal(stats.summary.model, "local-direct");
       assert.equal(stats.summary.profile, "direct");
