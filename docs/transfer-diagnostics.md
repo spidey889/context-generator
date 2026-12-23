@@ -90,6 +90,11 @@ These are saved in the same `transfers.diagnostics` record:
 | `message_reply`, `paste_populated`, `delivery_ms` and a fixed `error_code` when available | The destination replied, or delivery failed, and how long the worker waited. |
 | `events: cancelled` with `conversation_changed`, plus `source_changed: true` | The source document reloaded or navigated away. This does not distinguish a manual refresh from other navigation. |
 | `events: cancelled` with `source_tab_closed` | The source tab closed. |
+| `events: cancelled` with `paste_unconfirmed` | The user explicitly chose Copy while auto-paste still had no confirmed reply. Not an insertion error or proof of clipboard success. See the separate source `recovery_events` for box display and clipboard outcome. |
+
+On a revision-4 cancellation snapshot, `delivery_events.paste_start` means the worker received delivery. `message_attempts` counts native paste sends on that worker up to the cutoff (zero means none). After prepared-tab reuse, a DeepSeek `destination_settle` before the first send means Chrome reported a pending navigation and the worker waited rather than sending into the outgoing page. `delivery_events.message_send` marks each native send, not destination receipt. `paste_events.paste_start` means a receipt from the destination; editor and verification milestones are independent. If that live worker state was lost, missing fields mean unknown, not zero. Cancel does not wait for logging or reclassify an unconfirmed paste as success.
+
+Source events are elapsed from the attempt, worker paste-dispatch events in `delivery_events` from worker delivery start (the earlier tab-open observation is attempt-relative), and destination paste events from its handler. Recovery event times are observed by the worker relative to the attempt start; a queued recovery report is not an exact click timestamp.
 
 The worker saves delivery checkpoints independently of the source's final reply,
 without making delivery wait for storage. Checkpoints retain `started` until a

@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-21-worker-wake-sidebar-v345";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-23-paste-takeover-diagnostics-v346";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1806,7 +1806,7 @@
     if (!ownsTrace) return;
     recordTransferFailureDiagnostics(trace, createTransferCancelledError());
     const sourceChanged = trace.sourceChatChanged === true && Boolean(trace.pendingSourceCopy || trace.onlineSummaryOwner);
-    updateTransferDiagnostics(trace, { cancelled: true, ...(sourceChanged ? { source_changed: true } : {}) }, "cancelled");
+    updateTransferDiagnostics(trace, { cancelled: true, ...(sourceChanged ? { source_changed: true } : {}) }, "cancelled", trace.manualCopy ? "paste_unconfirmed" : null);
     markTransferTrace(trace, sourceChanged ? "failed: Transfer cancelled because the source chat changed." : "failed: Transfer cancelled.");
     finishTransferTrace(trace, "user_cancelled");
   }
@@ -2198,11 +2198,11 @@
     };
   }
 
-  function updateTransferDiagnostics(trace, changes, event = null) {
+  function updateTransferDiagnostics(trace, changes, event = null, code = null) {
     if (!trace) return;
     trace.diagnostics ||= { version: 1 };
     globalThis.CapTransferDiagnostics?.update(trace.diagnostics, changes);
-    if (event) globalThis.CapTransferDiagnostics?.event(trace.diagnostics, event, getNow() - trace.startedAt);
+    if (event) globalThis.CapTransferDiagnostics?.event(trace.diagnostics, event, getNow() - trace.startedAt, "events", code);
   }
 
   function reportCaptureProgress(trace, method = null, force = false) {
@@ -12284,7 +12284,7 @@
     }, 0);
     // A normal successful transfer always keeps a backup box. Record opening
     // only for recovery; a later explicit copy from any box still reports.
-    if (!isBackup) recordRecoveryCheckpoint(recovery, "box_shown", "dialog");
+    if (!isBackup || pendingSourceCopy) recordRecoveryCheckpoint(recovery, "box_shown", "dialog");
     return true;
   }
 
