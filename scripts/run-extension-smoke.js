@@ -3706,8 +3706,13 @@ async function run() {
     })()`), "Claude's typed-state placement refresh");
     assert.equal(claudePlacement.intersects, false, "The Cap Context bubble must not cover Claude's Send button.");
     assert.equal(claudePlacement.sendTranslate, "");
+    const [normalWidth, normalHeight] = await claudePlacementSession.evaluate("[innerWidth, innerHeight]");
+    const waitForClaudeViewport = (width, height) => waitFor(() =>
+      claudePlacementSession.evaluate(`innerWidth === ${width} && innerHeight === ${height}`),
+      `Claude's actual ${width} × ${height} viewport`, 2000, 25);
     for (const width of [760, 390, 320]) {
       await claudePlacementSession.call("Emulation.setDeviceMetricsOverride", { width, height: 740, deviceScaleFactor: 1, mobile: false });
+      await waitForClaudeViewport(width, 740);
       const inline = await claudePlacementSession.evaluate(`(() => {
         const b = document.getElementById("context-generator-bubble"), r = b.getBoundingClientRect();
         const m = document.getElementById("model").getBoundingClientRect();
@@ -3725,6 +3730,7 @@ async function run() {
       assert.equal(inline.nativeTranslations, 0);
     }
     await claudePlacementSession.call("Emulation.clearDeviceMetricsOverride");
+    await waitForClaudeViewport(normalWidth, normalHeight);
     process.stdout.write("✓ Claude's 36px inline pill stays beside the mic/Send branch at 760/390/320px without model overlap or native translation.\n");
 
     await claudePlacementSession.evaluate(`(() => {
@@ -3778,13 +3784,14 @@ async function run() {
     await claudePlacementSession.evaluate(`Promise.all(document.getElementById("context-generator-destination-sheet")
       .getAnimations().map(animation => animation.finished)).then(() => true)`);
     const normalBox = await stablePickerBox();
-    const [normalWidth, normalHeight] = await claudePlacementSession.evaluate("[innerWidth, innerHeight]");
     await claudePlacementSession.call("Emulation.setDeviceMetricsOverride", {
       width:normalWidth + 240, height:normalHeight + 180, deviceScaleFactor:1, mobile:false
     });
+    await waitForClaudeViewport(normalWidth + 240, normalHeight + 180);
     await assertClaudePickerRetained("Growing a fitting viewport must not move the picker.");
     assert.deepEqual(await stablePickerBox(), normalBox, "Fullscreen-sized pane leaves the rendered picker unchanged.");
     await claudePlacementSession.call("Emulation.clearDeviceMetricsOverride");
+    await waitForClaudeViewport(normalWidth, normalHeight);
     await assertClaudePickerRetained("Returning to a fitting normal window must not move the picker.");
     assert.deepEqual(await stablePickerBox(), normalBox, "The normal window keeps its original picker layout.");
     await claudePlacementSession.evaluate(`document.getElementById("model").style.marginRight = "8px"`);
@@ -3804,6 +3811,7 @@ async function run() {
     // Closing/reopening would conceal the original failure.
     for (const [width, height] of [[640, 740], [320, 240]]) {
       await claudePlacementSession.call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor:1, mobile:false });
+      await waitForClaudeViewport(width, height);
       await waitFor(() => claudePlacementSession.evaluate(`(() => {
         const sheet = document.getElementById("context-generator-destination-sheet");
         const r = sheet.getBoundingClientRect();
@@ -3814,6 +3822,18 @@ async function run() {
       })()`), `Claude's focused picker inside its ${width} × ${height} pane`);
     }
     await claudePlacementSession.call("Emulation.clearDeviceMetricsOverride");
+    // The CDP reply can precede the page's resize handler. Require the exact
+    // original coordinates; retain both triples in the failure artifact on timeout.
+    await waitForClaudeViewport(normalWidth, normalHeight);
+    await waitFor(async () => {
+      const { actual, expected } = await claudePlacementSession.evaluate(`(() => {
+        const sheet = document.getElementById("context-generator-destination-sheet");
+        return { actual: [sheet.style.left, sheet.style.top, sheet.style.transformOrigin],
+          expected: window.__claudePickerPosition };
+      })()`);
+      assert.deepEqual(actual, expected, "Restored picker coordinates");
+      return true;
+    }, "Claude's original picker position after the viewport is restored", 2000, 25);
     await assertClaudePickerRetained("Widening the pane restores the opening position without refocusing.");
     await claudePlacementSession.evaluate(`(() => {
       window.__claudeComposerGap = document.getElementById("claude-composer");
