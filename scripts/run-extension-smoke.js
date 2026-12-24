@@ -129,7 +129,6 @@ const SIZE_CAPTURE_SMOKE = Boolean(CLAUDE_OVERSIZE_SMOKE || DEEPSEEK_OVERSIZE_SM
   || CHATGPT_DECLARED_PASTE_OVERSIZE_SMOKE || CHATGPT_HISTORY_OVERSIZE_SMOKE);
 const JSON_FALLBACK_SMOKE = Boolean(DOM_ESTIMATE_SMOKE || (CLAUDE_PARTIAL_SMOKE || NETWORK_FAILURE) && !SIZE_CAPTURE_SMOKE);
 const EXPECTED_JSON_FALLBACK_REASON = "incomplete";
-const EXPECTED_JSON_FALLBACK_NOTICE = "Fast capture failed. Using normal capture instead.";
 const TELEMETRY_DATABASE_SMOKE = process.env.CAP_CONTEXT_TELEMETRY_SMOKE === "1";
 // Explicit opt-in uses the installed worker's real production endpoint. Mirror
 // its metadata-only reports locally for assertions; never send fixture receipts.

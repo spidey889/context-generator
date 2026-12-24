@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-23-paste-takeover-diagnostics-v346";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-24-layout-cleanup-v347";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -92,14 +92,7 @@
   const BUBBLE_SIZE = 42;
   const BUBBLE_GAP = 8;
   const BUBBLE_SLOT_WIDTH = BUBBLE_SIZE + BUBBLE_GAP + 6;
-  const CLAUDE_INLINE_SLOT_WIDTH = BUBBLE_SIZE + 62;
-  const CLAUDE_INLINE_BUBBLE_GAP = 46;
-  const CLAUDE_INLINE_RIGHT_MARGIN = 4;
-  const CLAUDE_EMPTY_COMPOSER_Y_NUDGE = -0.5;
-  const CLAUDE_EXISTING_CHAT_COMPOSER_Y_NUDGE = -5;
   const CLAUDE_MAX_COMPOSER_HORIZONTAL_PADDING = 160;
-  const CLAUDE_MODEL_LEFT_NUDGE = 48;
-  const CLAUDE_SIDE_CONTROL_RIGHT_NUDGE = 52;
   const TRANSIENT_COMPOSER_PLACEMENT_GRACE_MS = 700;
   const TRANSIENT_COMPOSER_PLACEMENT_PLATFORMS = new Set(["gemini", "grok", "deepseek"]);
   const INLINE_PATHNAME_POLL_MS = 80;
@@ -6459,60 +6452,6 @@
     return true;
   }
 
-  // Retained Claude legacy helpers from dc1ac96 are inactive; cleanup still
-  // restores reservations left by an older injected instance.
-  function getClaudeBubblePlacement(composerRect, input = null, composerSurface = null) {
-    const controls = getClaudeComposerControlCandidates(composerRect, composerSurface);
-    const anchorControl = findClaudeVoiceModeControl(controls) || findClaudeInlineFallbackControl(controls);
-    const reservationControls = getClaudeMountedReservationControls(composerSurface, controls);
-    const isFreshEmptyComposer = isClaudeFreshEmptyComposer(input);
-    const isExistingChatComposer = window.location.pathname.startsWith("/chat/");
-    const emptyComposerNudge = isExistingChatComposer
-      ? CLAUDE_EXISTING_CHAT_COMPOSER_Y_NUDGE
-      : isFreshEmptyComposer ? CLAUDE_EMPTY_COMPOSER_Y_NUDGE : 0;
-
-    if (anchorControl) {
-      const currentOffset = getClaudeCurrentControlOffset(anchorControl);
-      const baseAnchorRight = anchorControl.rect.right - currentOffset;
-      const anchorNudge = getClaudeControlTargetOffset(anchorControl, 0);
-      const maxLeft = Math.max(
-        BUBBLE_GAP,
-        composerRect.width - BUBBLE_SIZE - CLAUDE_INLINE_RIGHT_MARGIN
-      );
-      const preferredLeft = baseAnchorRight + anchorNudge - composerRect.left + CLAUDE_INLINE_BUBBLE_GAP;
-      const inlineShift = Math.min(
-        CLAUDE_INLINE_SLOT_WIDTH,
-        Math.max(0, preferredLeft - maxLeft)
-      );
-      const left = clampNumber(
-        baseAnchorRight + getClaudeControlTargetOffset(anchorControl, inlineShift) - composerRect.left + CLAUDE_INLINE_BUBBLE_GAP,
-        BUBBLE_GAP,
-        maxLeft
-      );
-      const top = getClaudeBubbleTop(
-        anchorControl.rect,
-        composerRect,
-        emptyComposerNudge
-      );
-
-      return {
-        left: Math.round(left),
-        top,
-        inlineShift: Math.round(inlineShift),
-        anchorControl,
-        controls,
-        reservationControls
-      };
-    }
-
-    return {
-      inlineShift: 0,
-      anchorControl: null,
-      controls,
-      reservationControls
-    };
-  }
-
   function getClaudeComposerControlCandidates(composerRect, composerSurface = null) {
     const rowTop = getClaudeComposerControlRowTop(composerRect);
 
@@ -6582,91 +6521,6 @@
       .sort((a, b) => b.rect.right - a.rect.right)[0] || null;
   }
 
-  function getClaudeMountedReservationControls(composerSurface, visibleControls) {
-    if (!composerSurface) return visibleControls;
-
-    const mountedControls = Array.from(composerSurface.querySelectorAll("button, [role='button'], [tabindex='0']"))
-      .filter((element) => element.id !== BUBBLE_ID && !isContextGeneratorNode(element) && element.isConnected && !isComposerPopupControl(element, composerSurface))
-      .map((element) => ({
-        element,
-        label: getElementLabel(element, true),
-        rect: element.getBoundingClientRect()
-      }))
-      .filter((control) => {
-        return (
-          control.rect.width > 0 &&
-          control.rect.width <= 280 &&
-          control.rect.height > 0 &&
-          control.rect.height <= 84 &&
-          /\b(model|sonnet|opus|haiku|send|submit|mic|microphone|voice|speak|speech|talk|dictation|audio)\b/.test(control.label)
-        );
-      });
-
-    return [...visibleControls, ...mountedControls].filter((control, index, all) => {
-      return all.findIndex((candidate) => candidate.element === control.element) === index;
-    });
-  }
-
-  function isClaudeFreshEmptyComposer(input) {
-    return window.location.pathname === "/new" && isClaudeComposerEmpty(input);
-  }
-
-  function isClaudeComposerEmpty(input) {
-    if (!input) return false;
-    const value = /^(input|textarea)$/.test(input.localName || "")
-      ? input.value
-      : input.innerText || input.textContent;
-    return String(value || "").trim() === "";
-  }
-
-  function getClaudeCurrentControlOffset(anchorControl) {
-    if (!anchorControl) return 0;
-    return reservedClaudeControlOffsets.get(anchorControl.element) || 0;
-  }
-
-  function getClaudeControlTargetOffset(control, inlineShift = 0) {
-    if (isClaudeModelControl(control)) {
-      return -CLAUDE_MODEL_LEFT_NUDGE;
-    }
-    if (isClaudeSideControl(control)) {
-      return CLAUDE_SIDE_CONTROL_RIGHT_NUDGE - Math.max(0, Math.round(inlineShift));
-    }
-    return 0;
-  }
-
-  function isClaudeModelControl(control) {
-    return /\b(model|sonnet|opus|haiku)\b/.test(control?.label || "");
-  }
-
-  function isClaudeSideControl(control) {
-    return (
-      control?.rect?.width <= 84 ||
-      /\b(send|submit|mic|microphone|voice|speak|speech|talk|dictation|audio)\b/.test(control?.label || "")
-    );
-  }
-
-  function getClaudeBubbleTop(targetRect, composerRect, opticalNudge = 0) {
-    const centeredTop = targetRect.top + (targetRect.height - BUBBLE_SIZE) / 2 - composerRect.top;
-    // Claude's control row can sit flush with the bottom of a shallower inner
-    // surface. Allow only the natural half-height overflow needed to keep the
-    // larger Cap Context bubble centered on the native control.
-    const bottomOverflow = Math.max(0, (BUBBLE_SIZE - targetRect.height) / 2);
-    const maxTop = Math.max(
-      BUBBLE_GAP,
-      composerRect.height - BUBBLE_SIZE + bottomOverflow
-    );
-    // Optical alignment may intentionally cross the local surface edge. Apply
-    // it after the legacy local bound; fixed-root placement is viewport-clamped.
-    return Math.round((clampNumber(centeredTop, BUBBLE_GAP, maxTop) + opticalNudge) * 2) / 2;
-  }
-
-  function getClaudeFixedBubblePlacement(localPlacement, composerRect) {
-    return clampFixedBubblePlacement(
-      composerRect.left + localPlacement.left,
-      composerRect.top + localPlacement.top
-    );
-  }
-
   function clampFixedBubblePlacement(left, top) {
     const minLeft = BUBBLE_GAP;
     const minTop = BUBBLE_GAP;
@@ -6679,130 +6533,7 @@
     };
   }
 
-  function reserveClaudeInlineBubbleSlot(anchorControl, controls, input, composerRect, inlineShift = 0) {
-    reserveClaudeInlineControls(
-      getClaudeInlineControlsToShift(controls, anchorControl),
-      getClaudeModelControlsToNudge(controls, anchorControl),
-      inlineShift,
-      input
-    );
-  }
-
-  function reserveClaudeInlineControls(
-    sideControls,
-    modelControls = [],
-    inlineShift = CLAUDE_INLINE_SLOT_WIDTH,
-    input = null
-  ) {
-    const shift = Math.max(0, Math.round(inlineShift));
-    const reservationOffsets = new Map();
-    const controlOffsets = new Map();
-
-    modelControls.forEach((control) => {
-      if (!control.element) return;
-      const offset = getClaudeControlTargetOffset(control, shift);
-      reservationOffsets.set(control.element, offset);
-      controlOffsets.set(control.element, offset);
-    });
-
-    const switchCluster = findClaudeControlSwitchCluster(sideControls, input);
-    sideControls.forEach((control) => {
-      if (!control.element) return;
-      const offset = getClaudeControlTargetOffset(control, shift);
-      controlOffsets.set(control.element, offset);
-      if (!switchCluster) reservationOffsets.set(control.element, offset);
-    });
-    if (switchCluster && sideControls.length > 0) {
-      reservationOffsets.set(switchCluster, getClaudeControlTargetOffset(sideControls[0], shift));
-    }
-
-    const elements = [...reservationOffsets.keys()].filter((element) => reservationOffsets.get(element) !== 0);
-    const overflowElements = getClaudeModelOverflowElements(modelControls);
-
-    if (elements.length === 0) {
-      releaseClaudeInlineControlSlots();
-      return;
-    }
-
-    if (reservedActionCluster) {
-      releaseActionClusterSlot();
-    }
-
-    reservedClaudeInlineControls
-      .filter((element) => !elements.includes(element))
-      .forEach(restoreReservedTranslate);
-
-    reservedClaudeOverflowElements
-      .filter((element) => !overflowElements.includes(element))
-      .forEach(restoreReservedOverflow);
-
-    overflowElements.forEach(reserveClaudeModelOverflow);
-
-    elements.forEach((element) => {
-      if (!element.hasAttribute("data-context-generator-original-translate")) {
-        element.setAttribute("data-context-generator-original-translate", element.style.translate || "");
-      }
-
-      const offset = reservationOffsets.get(element) || 0;
-      const targetTranslate = `${offset}px 0px`;
-      // Keep Cap Context's offset independent from Claude's animated transform.
-      // Overriding transform or transition can strand Claude's outgoing visual
-      // layer when the editor and control DOM update in separate React commits.
-      if (element.style.translate !== targetTranslate) {
-        element.style.translate = targetTranslate;
-      }
-    });
-
-    reservedClaudeInlineControls = elements;
-    reservedClaudeInlineShift = shift;
-    reservedClaudeControlOffsets = controlOffsets;
-    reservedClaudeOverflowElements = overflowElements;
-  }
-
-  function findClaudeControlSwitchCluster(sideControls, input = null) {
-    const elements = sideControls
-      .map((control) => control.element)
-      .filter((element, index, all) => element && element.isConnected && all.indexOf(element) === index);
-    if (elements.length === 0) return null;
-
-    let node = elements[0].parentElement;
-    let depth = 0;
-    while (node && node !== document.body && depth < 10) {
-      if (input && node.contains?.(input)) break;
-      if (elements.every((element) => node.contains?.(element))) {
-        const rect = node.getBoundingClientRect();
-        const style = window.getComputedStyle(node);
-        if (
-          style.display === "grid" &&
-          rect.width > 0 && rect.width <= 280 &&
-          rect.height > 0 && rect.height <= 84
-        ) {
-          return node;
-        }
-      }
-      node = node.parentElement;
-      depth += 1;
-    }
-    return null;
-  }
-
-  function getClaudeModelOverflowElements(modelControls) {
-    const elements = [];
-
-    modelControls.forEach((control) => {
-      let node = control.element;
-      let depth = 0;
-
-      while (node && node !== document.body && depth < 4) {
-        if (!elements.includes(node)) elements.push(node);
-        node = node.parentElement;
-        depth += 1;
-      }
-    });
-
-    return elements;
-  }
-
+  // Restore any reservations left by an older injected instance.
   function releaseClaudeInlineControlSlots() {
     if (!reservedClaudeInlineControls.length) return;
 
@@ -6812,30 +6543,6 @@
     reservedClaudeInlineShift = 0;
     reservedClaudeControlOffsets = new Map();
     reservedClaudeOverflowElements = [];
-  }
-
-  function getClaudeInlineControlsToShift(controls, anchorControl) {
-    const anchorCenterY = anchorControl.rect.top + anchorControl.rect.height / 2;
-    const minLeft = anchorControl.rect.left - 160;
-
-    return controls.filter((control) => {
-      const centerY = control.rect.top + control.rect.height / 2;
-      if (Math.abs(centerY - anchorCenterY) > 28) return false;
-      if (control.rect.right < minLeft) return false;
-      if (/\b(attach|upload|file|project|sidebar|side bar|menu|navigation|toggle|model|sonnet|opus|haiku)\b/.test(control.label)) {
-        return false;
-      }
-      return control === anchorControl || isClaudeSideControl(control);
-    });
-  }
-
-  function getClaudeModelControlsToNudge(controls, anchorControl) {
-    const anchorCenterY = anchorControl.rect.top + anchorControl.rect.height / 2;
-
-    return controls.filter((control) => {
-      const centerY = control.rect.top + control.rect.height / 2;
-      return Math.abs(centerY - anchorCenterY) <= 28 && isClaudeModelControl(control);
-    });
   }
 
   function getChatGptFixedBubblePlacement(input) {
@@ -7171,15 +6878,6 @@
     return hasClaudeSideControl && Boolean(
       findClaudeVoiceModeControl(controls) || findClaudeInlineFallbackControl(controls)
     );
-  }
-
-  function reserveClaudeModelOverflow(element) {
-    if (!element.hasAttribute("data-context-generator-original-overflow")) {
-      element.setAttribute("data-context-generator-original-overflow", element.style.overflow || "");
-    }
-    if (element.style.overflow !== "visible") {
-      element.style.overflow = "visible";
-    }
   }
 
   function restoreReservedTranslate(element) {

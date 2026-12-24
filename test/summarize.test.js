@@ -37,7 +37,6 @@ const {
   getSummaryQualityFlags,
   getMinimumValidSummaryWords,
   getGeminiGenerationBudget,
-  countWords,
   getSummaryProfile,
   createSummaryWithFallback,
   getContextCarryTemplate,
