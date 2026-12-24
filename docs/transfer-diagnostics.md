@@ -201,6 +201,17 @@ component, and `last_operation` its checkpoint. Specific examples include
 `editor_missing`, `editor_has_draft`, `paste_not_populated`, `paste_not_retained`,
 `paste_focus_changed`, `destination_activation_failed`, `message_reply_missing`,
 `message_reply_invalid`, `message_transport_failed` and `message_timeout`.
+
+A known browser rejection saying the message port or asynchronous reply channel
+closed before a response is classified as `message_reply_missing` with
+`message_reply: transport_failed`. A returned undefined reply instead records
+`message_reply: missing`. Other unclassified rejections remain
+`message_transport_failed`; an independently confirmed closed tab still takes
+precedence. Only fixed codes are kept, not the underlying error string. These
+codes do not identify why a channel closed or prove whether insertion ran. An
+`editor_wait` checkpoint with zero matches describes only the last observation;
+`editor_missing` is returned by the destination when its search finishes.
+
 Unexpected errors in an observed operation use that operation's broad failure
 code (such as `capture_json_failed`), `failure_site` and `error_type`. This locates
 the failure without claiming a network/auth cause. Where available, `error_file`,

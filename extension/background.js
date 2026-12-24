@@ -3731,10 +3731,14 @@ async function sendMessageWhenReady(tabId, message, timeoutMs, name, trace = nul
           });
         }
         if (destinationClosed || reloadReleased || !missingReceiver) {
+          // A native rejection explicitly reporting a closed reply channel differs
+          // from an arbitrary transport error or an undefined response. Keep the
+          // existing safe code/reply pair; neither proves whether insertion ran.
+          const replyChannelClosed = /^(?:The message port closed before a response was received|A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received)\.?$/.test(String(error?.message || ""));
           globalThis.CapTransferDiagnostics?.update(trace?.diagnostics, { message_attempts: attempts, message_ms: Date.now() - startedAt,
-            message_reply: error.code === "message_timeout" ? "timeout" : trace?.diagnostics?.message_reply || "transport_failed" });
+            message_reply: error.code === "message_timeout" ? "timeout" : replyChannelClosed ? "transport_failed" : trace?.diagnostics?.message_reply || "transport_failed" });
           throw Object.assign(createUnconfirmedPasteError(), { diagnosticCode: destinationClosed ? "destination_tab_closed"
-            : error.diagnosticCode || (error.code === "message_timeout" ? "message_timeout" : "message_transport_failed") });
+            : error.diagnosticCode || (error.code === "message_timeout" ? "message_timeout" : replyChannelClosed ? "message_reply_missing" : "message_transport_failed") });
         }
       }
       if (!isRetryableMessageError(error)) {
