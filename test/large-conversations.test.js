@@ -119,6 +119,31 @@ test("the verified 350k boundary reserves the distinct secondary credential for 
   }
 });
 
+test("raw structured length gates the backup without changing normalized ordinary routing", async t => {
+  configure(t);
+  const text = "User: Windows passed. Linux is pending. Do not deploy.\n".repeat(220).trim();
+  for (const sourceInputChars of [350000, 350001]) {
+    const calls = [];
+    global.fetch = async (url, options) => {
+      if (url.startsWith("https://generativelanguage.googleapis.com/")) {
+        calls.push("gemini");
+        return Response.json({ candidates: [{ content: { parts: [{ text: answer }] }, finishReason: "STOP" }] });
+      }
+      const key = options.headers.Authorization;
+      calls.push(key);
+      // Primary authentication failure may rotate; the new secondary gets
+      // one attempt only even though normalized text uses the ordinary chain.
+      return new Response("", { status: key === `Bearer ${keys.tokenharborApiKey}` ? 401 : 503 });
+    };
+    const result = await createSummaryWithFallback({ ...keys, conversation: text, profile: getSummaryProfile(text),
+      openrouterApiKey: undefined, mistralApiKey: undefined,
+      requestContext: { sourceInputChars } });
+    assert.deepEqual(calls, sourceInputChars === 350000 ? [`Bearer ${keys.tokenharborApiKey}`, "gemini"]
+      : [`Bearer ${keys.tokenharborApiKey}`, `Bearer ${keys.tokenharborBackupApiKey}`, "gemini"]);
+    assert.equal(result.model, "gemini-3.6-flash");
+  }
+});
+
 for (const firstFailureMs of [1000, 70000]) clockTest(`large ordinary network retry shares the original key lane (${firstFailureMs}ms before failure)`,
   { tickMs: 50, maxElapsedMs: 95000 }, async t => {
     configure(t);

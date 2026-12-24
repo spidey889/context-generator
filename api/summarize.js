@@ -540,7 +540,7 @@ function getEnabledOpenRouterModels() {
     : process.env[enabledEnv] === "true").map(({ model }) => model);
 }
 
-function getConfiguredSummaryRoutes({ geminiApiKey, mistralApiKey, openrouterApiKey, tokenharborApiKey, tokenharborBackupApiKey, tokenharborEnabled = TOKENHARBOR_ENABLED, largeInput = false }) {
+function getConfiguredSummaryRoutes({ geminiApiKey, mistralApiKey, openrouterApiKey, tokenharborApiKey, tokenharborBackupApiKey, tokenharborEnabled = TOKENHARBOR_ENABLED, largeInput = false, tokenharborBackupEligible = largeInput }) {
   const routes = [];
   if (openrouterApiKey) {
     for (const model of getEnabledOpenRouterModels()) {
@@ -556,7 +556,7 @@ function getConfiguredSummaryRoutes({ geminiApiKey, mistralApiKey, openrouterApi
   }
   // Keep a sole configured credential available to every size. A second key
   // is reserved for large transfers; never rotate through it on small chats.
-  if (tokenharborEnabled && backupKey && backupKey !== primaryKey && (largeInput || !primaryConfigured)) {
+  if (tokenharborEnabled && backupKey && backupKey !== primaryKey && (tokenharborBackupEligible || !primaryConfigured)) {
     routes.push({ provider: SUMMARY_PROVIDERS.tokenharbor, model: TOKENHARBOR_BACKUP_MODEL, apiKey: backupKey, keySlot: "backup" });
   }
   if (geminiApiKey) {
@@ -618,11 +618,14 @@ function logTokenHarborKey(track, keySlot, outcome, fields = {}) {
 }
 
 async function createSummaryWithFallback({ conversation, messages, platform, profile, geminiApiKey, mistralApiKey, openrouterApiKey, tokenharborApiKey, tokenharborBackupApiKey, tokenharborEnabled = TOKENHARBOR_ENABLED, requestContext = {} }) {
-  const largeInput = Math.max(conversation.length, requestContext.sourceInputChars ?? 0) > LARGE_CONVERSATION_THRESHOLD;
+  // Preserve the normalized-input ordinary/funded routing. Raw transcript
+  // length is a separate eligibility check for the Gemini race and backup key.
+  const largeInput = conversation.length > LARGE_CONVERSATION_THRESHOLD;
+  const tokenharborBackupEligible = Math.max(conversation.length, requestContext.sourceInputChars ?? 0) > LARGE_CONVERSATION_THRESHOLD;
   const singleLarge = conversation.length > LEGACY_MAX_CONVERSATION_CHARS && conversation.length <= MAX_CONVERSATION_CHARS;
   const fallbackMessages = getInitialSummaryMessages(conversation, profile, { messages, platform });
   const geminiMessages = !largeInput && getInitialSummaryMessages(conversation, profile, { messages, platform, plainHeader: true });
-  const routes = getConfiguredSummaryRoutes({ geminiApiKey, mistralApiKey, openrouterApiKey, tokenharborApiKey, tokenharborBackupApiKey, tokenharborEnabled, largeInput });
+  const routes = getConfiguredSummaryRoutes({ geminiApiKey, mistralApiKey, openrouterApiKey, tokenharborApiKey, tokenharborBackupApiKey, tokenharborEnabled, largeInput, tokenharborBackupEligible });
   let answerExposed = false;
   if (singleLarge) {
     const onDelta = requestContext.onDelta;
@@ -665,8 +668,8 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
   const skipRemaining = (start, reason) => {
     for (const route of plannedRoutes.slice(start)) {
       const skipReason = route.skipReason || reason;
-      if (largeInput && route.keySlot === "backup") logTokenHarborKey({}, "backup", "skipped", { reason: skipReason });
-      recordSkip(route.provider.id, route.model, skipReason, routeOrder(route), largeInput ? route.keySlot : undefined);
+      if (tokenharborBackupEligible && route.keySlot === "backup") logTokenHarborKey({}, "backup", "skipped", { reason: skipReason });
+      recordSkip(route.provider.id, route.model, skipReason, routeOrder(route), tokenharborBackupEligible ? route.keySlot : undefined);
     }
   };
 
@@ -686,7 +689,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
   // TokenHarbor's clock starts only when that stage is reached. Both keys and
   // retries share it; an early OpenRouter failure cannot enlarge either stage.
   let tokenharborDeadline = null;
-  const tokenharborPair = largeInput && routes.filter(route => route.provider.id === "tokenharbor").length === 2;
+  const tokenharborPair = tokenharborBackupEligible && routes.filter(route => route.provider.id === "tokenharbor").length === 2;
   let tokenharborPrimaryFailure = null, contextExcludedBackup = false;
   // Through 350k, TokenHarbor and OpenRouter occupy ONE original 90s slot. Never count
   // TokenHarbor as another funded fallback or renew this window on retries.
@@ -786,6 +789,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
               ? null : "stream_incomplete" } : {}) } : {}),
             ...(largeInput ? { maxAttempts: 1, firstAnswerTimeoutMs: PROVIDER_ATTEMPT_TIMEOUT_MS } : {}),
             ...(tokenharborPair && route.keySlot === "primary" ? tokenHarborNetworkRetry(tokenharborDeadline, singleLarge) : {}),
+            ...(isSecondary ? { maxAttempts: 1 } : {}),
             ...(singleLarge ? { allowEndpointContextError: provider.id === "openrouter", rejectResult: candidate => /^(?:length|max_tokens|max_output_tokens)$/i.test(candidate.finishReason)
               ? "large_token_limit" : null } : {}),
             ...(provider.id === "tokenharbor" ? { keySlot: route.keySlot,
@@ -1323,7 +1327,8 @@ function getGeneratedModelSelection(conversation, geminiConfigured, openrouterCo
     geminiApiKey: geminiConfigured, openrouterApiKey: openrouterConfigured,
     mistralApiKey: mistralConfigured, tokenharborApiKey: tokenharborConfigured ? "configured-primary" : undefined,
     tokenharborBackupApiKey: tokenharborBackupConfigured ? "configured-backup" : undefined,
-    largeInput: Math.max(conversation.length, sourceInputChars ?? 0) > LARGE_CONVERSATION_THRESHOLD
+    largeInput: conversation.length > LARGE_CONVERSATION_THRESHOLD,
+    tokenharborBackupEligible: Math.max(conversation.length, sourceInputChars ?? 0) > LARGE_CONVERSATION_THRESHOLD
   }).map(route => route.model);
   const steps = models.map(model => model === GEMINI_PRIMARY_MODEL && geminiRaceEnabled ? `(${model} + ${GEMINI_RACE_MODEL})` : model);
   return {
