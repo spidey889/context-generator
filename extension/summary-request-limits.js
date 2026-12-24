@@ -4,6 +4,7 @@
 (function (root) {
   const encoder = new TextEncoder();
   const limits = {
+    LARGE_CONVERSATION_THRESHOLD: 350000,
     LEGACY_MAX_CONVERSATION_CHARS: 2000000,
     MAX_CONVERSATION_CHARS: 3000000,
     MAX_CONVERSATION_BYTES: 4000000,

@@ -94,7 +94,7 @@ test("the new 2M part ceiling applies only to transfers above 4M and respects bo
   assert.equal(calls, 0);
 });
 
-test("8M source reaches the provider in four intact parts and one ordered, signed merge", async t => {
+for (const failover of [false, true]) test(`8M source reaches the provider in four intact parts and one ordered, signed merge (${failover ? "secondary TH key" : "NVIDIA"})`, async t => {
   const { summarize } = require("../extension/large-transfer");
   const chunks = Array.from("ABCD", label => (label + ": preserve this decision.\r\n").padEnd(2000000, label));
   const source = chunks.join("");
@@ -104,16 +104,24 @@ test("8M source reaches the provider in four intact parts and one ordered, signe
     const { messages, max_tokens } = JSON.parse(options.body);
     const text = JSON.parse(messages[1].content).conversation;
     const isPart = text.length === 2000000;
-    calls.push({ text, max_tokens });
+    const credential = options.headers.Authorization;
+    calls.push({ text, max_tokens, credential });
+    if (failover && credential === "Bearer primary") return new Response("", { status: 401 });
     if (isPart && text.startsWith("A")) await new Promise(resolve => setImmediate(resolve));
     const content = usefulSummary + (isPart ? " Marker " + text[0] + "." : " Final.");
     return new Response(JSON.stringify({ choices: [{ message: { content }, finish_reason: "stop" }] }));
   });
+  if (failover) {
+    delete process.env.OPENROUTER_API_KEY;
+    process.env.TOKENHARBOR_API_KEY = "primary";
+    process.env.TOKENHARBOR_BACKUP_API_KEY = "backup";
+  }
   const result = await summarize({ conversation: source, transferId, async post(payload) {
     const res = response();
     stages.push(payload.large.phase);
     await handler(request({ ...payload, telemetry: context }), res);
     assert.equal(res.statusCode, 200);
+    if (failover) assert.equal(res.body.timing.keySlot, "backup");
     if (payload.large.phase === "part") {
       assert.ok(res.body.receipt);
       assert.equal(res.body.summaryProofV3, undefined);
@@ -121,10 +129,12 @@ test("8M source reaches the provider in four intact parts and one ordered, signe
     return res.body;
   } });
   assert.deepEqual(stages, ["part", "part", "part", "part", "final"]);
-  assert.equal(calls.length, 5);
-  assert.deepEqual(calls.slice(0, 4).map(call => call.text), chunks);
-  assert.match(calls[4].text, /Marker A\.[\s\S]*Marker B\.[\s\S]*Marker C\.[\s\S]*Marker D\./);
-  assert.equal(calls[4].max_tokens, 16000);
+  assert.equal(calls.length, failover ? 10 : 5);
+  const accepted = failover ? calls.filter(call => call.credential === "Bearer backup") : calls;
+  assert.deepEqual(accepted.slice(0, 4).map(call => call.text), chunks);
+  if (failover) assert.deepEqual(calls.filter(call => call.credential === "Bearer primary").map(call => call.text), accepted.map(call => call.text));
+  assert.match(accepted[4].text, /Marker A\.[\s\S]*Marker B\.[\s\S]*Marker C\.[\s\S]*Marker D\./);
+  assert.equal(accepted[4].max_tokens, failover ? 24192 : 16000);
   assert.match(result.summary, /Final\./);
   const { verifySummaryReceipt } = await import("../supabase/functions/_shared/summary-proof.mjs");
   assert.deepEqual(await verifySummaryReceipt({ ...context, summary_proof: result.summaryProofV3,
@@ -368,12 +378,12 @@ test("the first valid NVIDIA result wins; absent or disabled NVIDIA uses the con
   assert.equal(disabled.statusCode, 200); assert.equal(calls[3].body.model, "deepseek-v4.1-flash:free");
 });
 
-test("a rate-limited TokenHarbor primary uses its distinct backup once with the same input", async t => {
+test("an unavailable TokenHarbor primary uses its distinct backup once with the same input", async t => {
   const calls = [];
   setup(t, async (url, options) => {
     calls.push({ url, auth: options.headers.Authorization, body: JSON.parse(options.body) });
     if (url.includes("openrouter")) return new Response("", { status: 502 });
-    if (options.headers.Authorization === "Bearer limited-primary") return new Response("PRIVATE_QUOTA", { status: 429 });
+    if (options.headers.Authorization === "Bearer limited-primary") return new Response("PRIVATE_QUOTA", { status: 401 });
     return new Response(JSON.stringify({ choices: [{ message: { content: usefulSummary }, finish_reason: "stop" }] }));
   });
   process.env.TOKENHARBOR_API_KEY = "limited-primary";
@@ -386,7 +396,7 @@ test("a rate-limited TokenHarbor primary uses its distinct backup once with the 
   assert.deepEqual(token[0].body, token[1].body);
   assert.equal(calls.length, 3);
   assert.equal(res.body.timing.keySlot, "backup");
-  assert.ok(res.body.timing.providerFailures.some(entry => entry.provider === "tokenharbor" && entry.key_slot === "primary" && entry.http_status === 429));
+  assert.ok(res.body.timing.providerFailures.some(entry => entry.provider === "tokenharbor" && entry.key_slot === "primary" && entry.http_status === 401 && entry.budget_ms > 0));
   assert.ok(res.body.receipt);
   assert.doesNotMatch(JSON.stringify(res.body), /limited-primary|working-backup|PRIVATE_QUOTA/);
 });
@@ -450,7 +460,7 @@ test("a transient peer failure still permits fast recovery during OpenRouter quo
   assert.equal(res.body.retryAfterMs, undefined);
 });
 
-test("two rate-limited TokenHarbor keys are bounded and skipped on subsequent warm requests", async t => {
+test("rate-limited TokenHarbor primary never consumes the backup, including subsequent warm requests", async t => {
   const calls = [];
   setup(t, async (_url, options) => { calls.push(options.headers.Authorization); return new Response("", { status: 429 }); });
   delete process.env.OPENROUTER_API_KEY;
@@ -461,17 +471,17 @@ test("two rate-limited TokenHarbor keys are bounded and skipped on subsequent wa
   assert.equal(first.statusCode, 429);
   assert.equal(first.headers["Retry-After"], "60");
   const failures = first.body.providerFailures.filter(entry => entry.failure_reason !== "provider_skipped");
-  assert.equal(failures.length, 2);
-  assert.deepEqual(failures.map(entry => entry.key_slot), ["primary", "backup"]);
+  assert.equal(failures.length, 1);
+  assert.deepEqual(failures.map(entry => entry.key_slot), ["primary"]);
   assert.ok(first.body.providerFailures.every(entry => Object.keys(entry).every(key =>
-    ["provider", "key_slot", "failure_reason", "skip_reason", "phase", "elapsed_ms", "http_status", "summary_phase", "part_index", "part_total"].includes(key))));
-  assert.deepEqual(calls, ["Bearer limited-primary", "Bearer limited-backup"]);
+    ["provider", "key_slot", "request_attempt", "budget_ms", "failure_reason", "skip_reason", "phase", "elapsed_ms", "http_status", "summary_phase", "part_index", "part_total"].includes(key))));
+  assert.deepEqual(calls, ["Bearer limited-primary"]);
   const second = response(); await handler(request(body), second);
   assert.equal(second.statusCode, 429);
   assert.ok(second.body.retryAfterMs > 0 && second.body.retryAfterMs <= 60000);
   assert.deepEqual(second.body.providerFailures.map(entry => [entry.provider, entry.skip_reason]),
     [["openrouter", "missing_key"], ["tokenharbor", "credential_cooldown"]]);
-  assert.equal(calls.length, 2, "Do not repeatedly hit known rate-limited keys while they cool down.");
+  assert.equal(calls.length, 1, "Do not repeatedly hit known rate-limited keys or use the second account while they cool down.");
   assert.equal(second.body.receipt, undefined);
   process.env.TOKENHARBOR_API_KEY = "fresh-primary";
   global.fetch = async (_url, options) => {
@@ -480,10 +490,10 @@ test("two rate-limited TokenHarbor keys are bounded and skipped on subsequent wa
   };
   const rotated = response(); await handler(request(body), rotated);
   assert.equal(rotated.statusCode, 200);
-  assert.equal(calls[2], "Bearer fresh-primary", "An environment rotation must not inherit another key's cooldown.");
+  assert.equal(calls[1], "Bearer fresh-primary", "An environment rotation must not inherit another key's cooldown.");
 });
 
-test("TokenHarbor does not rotate identical credentials or use a second key after non-quota errors", async t => {
+test("TokenHarbor rotates only distinct credentials after eligible operational errors", async t => {
   let calls = 0;
   setup(t, async () => { calls++; return new Response("", { status: 429 }); });
   delete process.env.OPENROUTER_API_KEY;
@@ -491,22 +501,22 @@ test("TokenHarbor does not rotate identical credentials or use a second key afte
   const body = { conversation: "a".repeat(600000), large: metadata };
   await handler(request(body), response());
   assert.equal(calls, 1);
-  for (const status of [401, 403, 503]) {
+  for (const status of [400, 401, 402, 403, 413, 429, 503]) {
     handler.__test.resetRateLimit(); calls = 0;
     process.env.TOKENHARBOR_API_KEY = "primary"; process.env.TOKENHARBOR_BACKUP_API_KEY = "backup";
     global.fetch = async () => { calls++; return new Response("", { status }); };
     await handler(request(body), response());
-    assert.equal(calls, 1, `HTTP ${status} must not consume a second key.`);
+    assert.equal(calls, [401, 503].includes(status) ? 2 : 1, `HTTP ${status} key policy`);
   }
 });
 
-test("cancellation before a TokenHarbor quota response cannot spend the backup key", async t => {
+test("cancellation before an eligible TokenHarbor failure cannot spend the backup key", async t => {
   let calls = 0;
   const res = response();
   setup(t, async () => {
     calls++;
     res.destroyed = true; res.emit("close");
-    return new Response("", { status: 429 });
+    return new Response("", { status: 401 });
   });
   delete process.env.OPENROUTER_API_KEY;
   process.env.TOKENHARBOR_API_KEY = "primary"; process.env.TOKENHARBOR_BACKUP_API_KEY = "backup";
@@ -515,11 +525,37 @@ test("cancellation before a TokenHarbor quota response cannot spend the backup k
   assert.equal(res.body?.receipt, undefined);
 });
 
-clockTest("the TokenHarbor backup shares the original deadline and a limited key recovers after cooldown", { tickMs: 1000, maxElapsedMs: 85000 }, async t => {
+test("concurrent parts respect a newly observed primary cooldown before any retry or alternate-key dispatch", async t => {
+  const calls = [];
+  let firstDispatched;
+  const started = new Promise(resolve => { firstDispatched = resolve; });
+  setup(t, async (_url, options) => {
+    calls.push(options.headers.Authorization);
+    if (calls.length === 1) {
+      firstDispatched();
+      throw new TypeError("fetch failed");
+    }
+    return new Response("", { status: 429, headers: { "Retry-After": "90" } });
+  });
+  delete process.env.OPENROUTER_API_KEY;
+  process.env.TOKENHARBOR_API_KEY = "primary"; process.env.TOKENHARBOR_BACKUP_API_KEY = "backup";
+  const body = { conversation: "a".repeat(600000), large: metadata };
+  const first = response(), second = response();
+  const pending = handler(request(body), first);
+  await started;
+  await handler(request({ ...body, large: { ...metadata, index: 1, offset: 600000 } }), second);
+  await pending;
+  assert.equal(second.statusCode, 429);
+  assert.equal(first.statusCode, 429);
+  assert.ok(first.body.retryAfterMs > 0);
+  assert.deepEqual(calls, ["Bearer primary", "Bearer primary"]);
+});
+
+clockTest("the TokenHarbor backup shares the original deadline after operational failure", { tickMs: 1000, maxElapsedMs: 85000 }, async t => {
   const calls = [];
   setup(t, async (_url, options) => {
     calls.push(options.headers.Authorization);
-    if (options.headers.Authorization === "Bearer primary") return new Response("", { status: 429 });
+    if (options.headers.Authorization === "Bearer primary") return new Response("", { status: 401 });
     return new Promise((_resolve, reject) => options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true }));
   });
   delete process.env.OPENROUTER_API_KEY;
@@ -535,10 +571,52 @@ clockTest("the TokenHarbor backup shares the original deadline and a limited key
   };
   const second = response(); await handler(request(body), second);
   assert.equal(second.statusCode, 200);
-  assert.equal(calls[2], "Bearer primary", "A 429 is a temporary cooldown, not permanent disablement.");
+  assert.equal(calls[2], "Bearer primary", "Operational failure does not permanently disable the primary.");
 });
 
-test("rejected or truncated NVIDIA output falls back, while two failures produce no receipt or extra retry", async t => {
+for (const phase of ["part", "final"]) clockTest(`large ${phase} retries only genuine primary network failure, then the backup uses remaining 75s lane`,
+  { tickMs: 50, maxElapsedMs: 80000 }, async t => {
+    const calls = [], events = [];
+    t.mock.method(console, "info", (name, value) => { if (name === "cap_context_tokenharbor_key") events.push(value); });
+    setup(t, async (_url, options) => {
+      calls.push({ key: options.headers.Authorization, body: options.body });
+      if (options.headers.Authorization === "Bearer primary") throw new TypeError("fetch failed");
+      return Response.json({ choices: [{ message: { content: usefulSummary }, finish_reason: "stop" }] });
+    });
+    delete process.env.OPENROUTER_API_KEY;
+    process.env.TOKENHARBOR_API_KEY = "primary"; process.env.TOKENHARBOR_BACKUP_API_KEY = "backup";
+    const body = phase === "part" ? { conversation: "a".repeat(600000), large: metadata, telemetry } : finalBody();
+    const res = response();
+    await handler(request(body), res);
+    assert.equal(res.statusCode, 200);
+    assert.deepEqual(calls.map(c => c.key), ["Bearer primary", "Bearer primary", "Bearer backup"]);
+    assert.ok(calls.every(c => c.body === calls[0].body));
+    assert.ok(events.some(e => e.summary_phase === phase && e.key_slot === "primary" && e.request_attempt === 2 && e.budget_ms <= 30000));
+    assert.ok(events.some(e => e.summary_phase === phase && e.key_slot === "backup" && e.outcome === "completed" && e.budget_ms < 75000));
+    assert.ok(phase === "part" ? res.body.receipt : res.body.summaryProofV3);
+  });
+
+test("an accepted NVIDIA result cancels a pending TokenHarbor primary before any backup dispatch", async t => {
+  const calls = [];
+  setup(t, async (url, options) => {
+    calls.push(options.headers.Authorization);
+    if (url.includes("openrouter")) {
+      await new Promise(resolve => setImmediate(resolve));
+      return Response.json({ choices: [{ message: { content: usefulSummary }, finish_reason: "stop" }] });
+    }
+    assert.equal(options.headers.Authorization, "Bearer primary");
+    await new Promise(resolve => options.signal.addEventListener("abort", resolve, { once: true }));
+    return new Response("", { status: 401 });
+  });
+  process.env.TOKENHARBOR_API_KEY = "primary"; process.env.TOKENHARBOR_BACKUP_API_KEY = "backup";
+  const res = response();
+  await handler(request({ conversation: "a".repeat(600000), large: metadata }), res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.timing.provider, "openrouter");
+  assert.deepEqual(calls, ["Bearer test-primary", "Bearer primary"]);
+});
+
+test("rejected or truncated NVIDIA output falls back, while exhausted lanes produce no receipt or unbounded retry", async t => {
   let calls = 0;
   setup(t);
   process.env.TOKENHARBOR_API_KEY = "test-backup";
@@ -558,7 +636,7 @@ test("rejected or truncated NVIDIA output falls back, while two failures produce
   assert.equal(calls, 4);
   global.fetch = async () => { calls++; return new Response("private failure", { status: 503 }); };
   const failed = response(); await handler(request(body), failed);
-  assert.equal(calls, 6); assert.equal(failed.statusCode, 502);
+  assert.equal(calls, 7); assert.equal(failed.statusCode, 502);
   assert.equal(failed.body.receipt, undefined); assert.equal(failed.body.summaryProofV3, undefined);
 });
 

@@ -54,13 +54,15 @@ test("350k keeps its profile and prompt; only larger input gains output headroom
   assert.equal(old.maxTokens, 7000);
 });
 
-test("large chats select only NVIDIA and one TokenHarbor key, respecting disabled/missing gateways", t => {
+test("large chats select only NVIDIA and distinct TokenHarbor keys, respecting disabled/missing gateways", t => {
   configure(t);
   const routes = options => getConfiguredSummaryRoutes({ ...keys, largeInput: true, ...options });
-  assert.deepEqual(routes().map(route => [route.model, route.apiKey]), [[NVIDIA, keys.openrouterApiKey], [DEEPSEEK, keys.tokenharborApiKey]]);
+  assert.deepEqual(routes().map(route => [route.model, route.apiKey]), [[NVIDIA, keys.openrouterApiKey], [DEEPSEEK, keys.tokenharborApiKey],
+    [DEEPSEEK, keys.tokenharborBackupApiKey]]);
   assert.deepEqual(routes({ tokenharborApiKey: undefined }).map(route => route.apiKey), [keys.openrouterApiKey, keys.tokenharborBackupApiKey]);
   process.env.OPENROUTER_DOTS_ENABLED = "false";
-  assert.deepEqual(routes().map(route => route.model), [DEEPSEEK]);
+  assert.deepEqual(routes().map(route => route.model), [DEEPSEEK, DEEPSEEK]);
+  assert.deepEqual(routes({ tokenharborBackupApiKey: ` ${keys.tokenharborApiKey} ` }).map(route => route.model), [DEEPSEEK]);
   assert.deepEqual(routes({ tokenharborEnabled: false }), []);
   assert.ok(getConfiguredSummaryRoutes(keys).some(route => route.provider.id === "gemini"));
 });
@@ -93,11 +95,112 @@ test("exhausted large-chat gateways preserve the full transcript through existin
   let calls = 0;
   global.fetch = async () => { calls++; return new Response(null, { status: 503 }); };
   const result = await run(conversation);
-  assert.equal(calls, 2);
+  assert.equal(calls, 3);
   assert.equal(result.provider, "local-direct");
-  assert.deepEqual(result.modelsTried, [NVIDIA, DEEPSEEK]);
+  assert.deepEqual(result.modelsTried, [NVIDIA, DEEPSEEK, DEEPSEEK]);
   assert.ok(result.summary.includes(conversation.split("\n").map(line => `> ${line}`).join("\n")));
 });
+
+test("the verified 350k boundary reserves the distinct secondary credential for large chats", async t => {
+  configure(t);
+  for (const size of [350000, 350001]) {
+    const text = "x".repeat(size), calls = [];
+    global.fetch = async (_url, options) => {
+      calls.push(options.headers.Authorization);
+      assert.equal(JSON.parse(JSON.parse(options.body).messages[1].content).conversation, text);
+      return options.headers.Authorization === `Bearer ${keys.tokenharborApiKey}`
+        ? new Response("", { status: 401 }) : jsonAnswer();
+    };
+    const result = await createSummaryWithFallback({ ...keys, conversation: text, profile: getSummaryProfile(text),
+      openrouterApiKey: undefined, geminiApiKey: undefined, mistralApiKey: undefined });
+    assert.deepEqual(calls, size === 350000 ? [`Bearer ${keys.tokenharborApiKey}`]
+      : [`Bearer ${keys.tokenharborApiKey}`, `Bearer ${keys.tokenharborBackupApiKey}`]);
+    assert.equal(result.provider, size === 350000 ? "local-direct" : "tokenharbor");
+  }
+});
+
+test("raw structured length gates the backup without changing normalized ordinary routing", async t => {
+  configure(t);
+  const text = "User: Windows passed. Linux is pending. Do not deploy.\n".repeat(220).trim();
+  for (const sourceInputChars of [350000, 350001]) {
+    const calls = [];
+    global.fetch = async (url, options) => {
+      if (url.startsWith("https://generativelanguage.googleapis.com/")) {
+        calls.push("gemini");
+        return Response.json({ candidates: [{ content: { parts: [{ text: answer }] }, finishReason: "STOP" }] });
+      }
+      const key = options.headers.Authorization;
+      calls.push(key);
+      // Primary authentication failure may rotate; the new secondary gets
+      // one attempt only even though normalized text uses the ordinary chain.
+      return new Response("", { status: key === `Bearer ${keys.tokenharborApiKey}` ? 401 : 503 });
+    };
+    const result = await createSummaryWithFallback({ ...keys, conversation: text, profile: getSummaryProfile(text),
+      openrouterApiKey: undefined, mistralApiKey: undefined,
+      requestContext: { sourceInputChars } });
+    assert.deepEqual(calls, sourceInputChars === 350000 ? [`Bearer ${keys.tokenharborApiKey}`, "gemini"]
+      : [`Bearer ${keys.tokenharborApiKey}`, `Bearer ${keys.tokenharborBackupApiKey}`, "gemini"]);
+    assert.equal(result.model, "gemini-3.6-flash");
+  }
+});
+
+for (const firstFailureMs of [1000, 70000]) clockTest(`large ordinary network retry shares the original key lane (${firstFailureMs}ms before failure)`,
+  { tickMs: 50, maxElapsedMs: 95000 }, async t => {
+    configure(t);
+    const calls = [], events = [], log = t.mock.method(console, "info", (name, value) => {
+      if (name === "cap_context_tokenharbor_key") events.push(value);
+    });
+    let primaryCalls = 0;
+    global.fetch = async (_url, options) => {
+      const key = options.headers.Authorization;
+      calls.push(key);
+      if (key === `Bearer ${keys.openrouterApiKey}`) return new Response("", { status: 503 });
+      if (key === `Bearer ${keys.tokenharborApiKey}`) {
+        if (++primaryCalls === 1) t.mock.timers.tick(firstFailureMs);
+        throw new TypeError("fetch failed");
+      }
+      return jsonAnswer();
+    };
+    const result = await run();
+    assert.equal(result.provider, "tokenharbor");
+    assert.equal(primaryCalls, firstFailureMs === 1000 ? 2 : 1);
+    assert.equal(calls.at(-1), `Bearer ${keys.tokenharborBackupApiKey}`);
+    const started = events.filter(e => e.outcome === "started");
+    assert.equal(started.filter(e => e.key_slot === "backup").length, 1);
+    assert.ok(started.at(-1).budget_ms > 0 && started.at(-1).budget_ms <= 90000 - firstFailureMs);
+    assert.ok(events.some(e => e.key_slot === "primary" && e.outcome === "failed" && e.failure_reason === "provider_request_failed"));
+    assert.ok(events.some(e => e.key_slot === "backup" && e.outcome === "completed"));
+    assert.doesNotMatch(JSON.stringify(log.mock.calls), /TEST_ONLY_HARBOR|TEST_ONLY_BACKUP|xxxxxxxx/);
+  });
+
+clockTest("an ordinary primary exhausting the full 90s lane cannot start backup even after early NVIDIA failure",
+  { tickMs: 1000, maxElapsedMs: 95000 }, async t => {
+    configure(t);
+    const calls = [], events = [];
+    t.mock.method(console, "info", (name, value) => { if (name === "cap_context_tokenharbor_key") events.push(value); });
+    global.fetch = async (_url, { headers, signal }) => {
+      calls.push(headers.Authorization);
+      if (calls.length === 1) return new Response("", { status: 503 });
+      return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    };
+    const result = await run();
+    assert.equal(result.provider, "local-direct");
+    assert.equal(calls.length, 2);
+    assert.ok(events.some(e => e.key_slot === "backup" && e.outcome === "skipped" && e.reason === "route_budget_exhausted"));
+  });
+
+for (const [status, headers] of [[429, {}], [402, {}], [503, { "Retry-After": "60" }], [413, {}], [403, {}]])
+  test(`ordinary large HTTP ${status} does not rotate to evade capacity, safety or provider wait`, async t => {
+    configure(t);
+    const calls = [];
+    global.fetch = async (_url, options) => {
+      calls.push(options.headers.Authorization);
+      return new Response(null, { status: calls.length === 1 ? 503 : status, headers });
+    };
+    const result = await run();
+    assert.equal(result.provider, "local-direct");
+    assert.deepEqual(calls, [`Bearer ${keys.openrouterApiKey}`, `Bearer ${keys.tokenharborApiKey}`]);
+  });
 
 for (const provider of ["openrouter", "tokenharbor"]) clockTest(`${provider} can start its large-chat answer after 80 seconds`,
   { tickMs: 100, maxElapsedMs: 100000 }, async t => {

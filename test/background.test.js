@@ -469,11 +469,11 @@ test("worker sends up to 3M once without trimming the newly eligible input or ch
     return { summary: "Large summary" };
   });
   const exact3M = " \r\n" + "x".repeat(2999995) + "\r\n";
-  for (const text of ["x".repeat(2000000), "x".repeat(2000001), exact3M, exact3M + "x", "漢".repeat(1500000), "\u0001".repeat(1100000)]) {
+  for (const text of ["x".repeat(350000) + " ", "x".repeat(2000000), "x".repeat(2000001), exact3M, exact3M + "x", "漢".repeat(1500000), "\u0001".repeat(1100000)]) {
     expected = text;
     assert.equal((await send(text)).ok, true);
   }
-  assert.deepEqual(routes, [["single", 2000000], ["single", 2000001], ["single", 3000000], ["parts", 3000001],
+  assert.deepEqual(routes, [["single", 350001], ["single", 2000000], ["single", 2000001], ["single", 3000000], ["parts", 3000001],
     ["parts", 1500000], ["parts", 1100000]]);
 });
 

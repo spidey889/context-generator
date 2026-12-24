@@ -206,10 +206,10 @@ for (const scenario of ["primary limited", "backup limited", "both limited", "se
       return;
     }
     assert.equal(result.provider, scenario === "backup limited" || scenario === "both limited" ? "tokenharbor" : "openrouter");
-    if (scenario === "second key") assert.equal(result.tokenharborMs, 15000);
+    if (scenario === "second key") assert.equal(result.tokenharborMs, 5000);
     else assert.ok(result.qualityFlags.includes("token_limit"));
     assert.deepEqual(resets, [0]);
-    assert.deepEqual(calls, scenario === "second key" ? [0, 45000, 50000] : [0, 45000]);
+    assert.deepEqual(calls, [0, 45000]);
   });
 }
 
