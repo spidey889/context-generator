@@ -1,7 +1,6 @@
 const PROVIDER_MAX_ATTEMPTS = 2;
 // Preserve all established profiles/routing through this boundary. Larger
 // inputs use only the two free gateways, once each, with independent budgets.
-const LARGE_CONVERSATION_THRESHOLD = 350000;
 const LARGE_CONVERSATION_MAX_TOKENS = 10000;
 const transferDiagnostics = require("../extension/transfer-diagnostics");
 const SUMMARY_MODEL_CONFIG = require("../config/summary-models.json");
@@ -28,7 +27,7 @@ const {
   acquireRequestSlot
 } = require("./request-security");
 // Same conservative wrapped-provider budget as the signed multipart endpoint.
-const { SINGLE_PROVIDER_MAX_BYTES: SINGLE_LARGE_PROVIDER_MAX_BYTES } = require("../extension/summary-request-limits");
+const { SINGLE_PROVIDER_MAX_BYTES: SINGLE_LARGE_PROVIDER_MAX_BYTES, LARGE_CONVERSATION_THRESHOLD } = require("../extension/summary-request-limits");
 const PROVIDER_RETRY_INTERVAL_MS = 450;
 const PROVIDER_ATTEMPT_TIMEOUT_MS = 90000;
 const PROVIDER_FIRST_ANSWER_TIMEOUT_MS = 30000;
@@ -355,7 +354,7 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
     const modelSelection = getGeneratedModelSelection(
       conversation, Boolean(geminiApiKey), Boolean(openrouterApiKey), Boolean(mistralApiKey), Boolean(tokenharborApiKey?.trim()),
       Boolean(tokenharborBackupApiKey?.trim() && tokenharborBackupApiKey.trim() !== tokenharborApiKey?.trim()),
-      canRaceGemini(conversation, requestContext)
+      canRaceGemini(conversation, requestContext), requestContext.sourceInputChars
     );
     logModelSelection(modelSelection);
     const providerResult = await createSummaryWithFallback({
@@ -509,6 +508,10 @@ function createLongSummaryResponse(res, options = {}) {
 module.exports = handler;
 module.exports.__test = {
   createSummaryWithProvider,
+  canRotateTokenHarborKey,
+  tokenHarborThrottle,
+  tokenHarborNetworkRetry,
+  logTokenHarborKey,
   getInitialSummaryMessages,
   getProviderRequestBody,
   createLongSummaryResponse,
@@ -547,11 +550,14 @@ function getConfiguredSummaryRoutes({ geminiApiKey, mistralApiKey, openrouterApi
   const tokenharborRoute = TOKENHARBOR_MODELS.find(route => route.enabled);
   const [primaryKey, backupKey] = [tokenharborApiKey, tokenharborBackupApiKey]
     .map(key => typeof key === "string" ? key.trim() : key);
-  if (tokenharborEnabled && primaryKey && tokenharborRoute) {
-    routes.push({ provider: SUMMARY_PROVIDERS.tokenharbor, model: tokenharborRoute.model, apiKey: primaryKey });
+  const primaryConfigured = tokenharborEnabled && primaryKey && tokenharborRoute;
+  if (primaryConfigured) {
+    routes.push({ provider: SUMMARY_PROVIDERS.tokenharbor, model: tokenharborRoute.model, apiKey: primaryKey, keySlot: "primary" });
   }
-  if (tokenharborEnabled && backupKey && backupKey !== primaryKey) {
-    routes.push({ provider: SUMMARY_PROVIDERS.tokenharbor, model: TOKENHARBOR_BACKUP_MODEL, apiKey: backupKey });
+  // Keep a sole configured credential available to every size. A second key
+  // is reserved for large transfers; never rotate through it on small chats.
+  if (tokenharborEnabled && backupKey && backupKey !== primaryKey && (largeInput || !primaryConfigured)) {
+    routes.push({ provider: SUMMARY_PROVIDERS.tokenharbor, model: TOKENHARBOR_BACKUP_MODEL, apiKey: backupKey, keySlot: "backup" });
   }
   if (geminiApiKey) {
     for (const model of [GEMINI_PRIMARY_MODEL, FLASH_LITE_FALLBACK_MODEL]) {
@@ -562,10 +568,9 @@ function getConfiguredSummaryRoutes({ geminiApiKey, mistralApiKey, openrouterApi
     routes.push({ provider: SUMMARY_PROVIDERS.mistral, model: MISTRAL_PRIMARY_MODEL, apiKey: mistralApiKey });
   }
   if (largeInput) {
-    // A second TokenHarbor key is an alternative when the main key is absent,
-    // not a third attempt. Opt-in OpenRouter models retain their normal path only.
+    // Opt-in OpenRouter models retain their normal path only.
     return [routes.find(route => route.provider.id === "openrouter" && route.model === OPENROUTER_MODELS[0].model),
-      routes.find(route => route.provider.id === "tokenharbor")].filter(Boolean);
+      ...routes.filter(route => route.provider.id === "tokenharbor")].filter(Boolean);
   }
   return routes;
 }
@@ -575,8 +580,45 @@ function canRaceGemini(conversation, context) {
     && Math.max(conversation.length, context.sourceInputChars ?? 0) <= LARGE_CONVERSATION_THRESHOLD);
 }
 
+function isContextRefusal(error) {
+  return error?.upstream_message === "Context length exceeded."
+    && [null, 400, 413, 422].includes(error.providerStatus);
+}
+
+function tokenHarborThrottle(error) {
+  return error?.providerStatus === 429 || (error?.retry_after_ms || 0) > 0
+    || ["Rate limit exceeded.", "Quota exhausted.", "Insufficient credits."].includes(error?.upstream_message)
+    || error?.providerStatus === 402;
+}
+
+function canRotateTokenHarborKey(error) {
+  // Retry the same model only after a genuine operational failure, not after
+  // a quota, request/context capacity, safety or ambiguous permission refusal.
+  if (!error || tokenHarborThrottle(error) || [400, 403, 404, 413, 422].includes(error.providerStatus)
+      || ["Context length exceeded.", "Request blocked by safety policy."].includes(error.upstream_message)
+      || ["invalid_request_error", "context_length_exceeded", "content_filter", "safety"].includes(error.upstream_type)
+      || ["refusal_only", "safety_filter"].includes(error.failure_detail)) return false;
+  return [401, 408].includes(error.providerStatus) || isRetryableProviderStatus(error.providerStatus)
+    || ["AbortError", "TimeoutError"].includes(error.name) || isRetryableProviderNetworkError(error)
+    || ["Authentication failed.", "Provider unavailable."].includes(error.upstream_message)
+    || ["provider_invalid_json", "provider_empty", "provider_output_rejected"].includes(error.summaryFailureDetail);
+}
+
+function tokenHarborNetworkRetry(laneDeadline, stopAfterAnswer = false, canRetryNetwork) {
+  // An opportunistic retry after a real network failure has no new budget.
+  // Leave the existing DeepSeek 45s slice for a possible alternate credential.
+  return { maxAttempts: 2, networkRetryDeadline: laneDeadline - TOKENHARBOR_SHARED_SLICE_MS, stopNetworkRetryAfterAnswer: stopAfterAnswer, canRetryNetwork };
+}
+
+function logTokenHarborKey(track, keySlot, outcome, fields = {}) {
+  if (!track || !keySlot) return;
+  // All callers construct fixed status/clock fields; never log an error object,
+  // credential, prompt, upstream body or response text here.
+  console.info("cap_context_tokenharbor_key", { ...track, key_slot: keySlot, outcome, ...fields });
+}
+
 async function createSummaryWithFallback({ conversation, messages, platform, profile, geminiApiKey, mistralApiKey, openrouterApiKey, tokenharborApiKey, tokenharborBackupApiKey, tokenharborEnabled = TOKENHARBOR_ENABLED, requestContext = {} }) {
-  const largeInput = conversation.length > LARGE_CONVERSATION_THRESHOLD;
+  const largeInput = Math.max(conversation.length, requestContext.sourceInputChars ?? 0) > LARGE_CONVERSATION_THRESHOLD;
   const singleLarge = conversation.length > LEGACY_MAX_CONVERSATION_CHARS && conversation.length <= MAX_CONVERSATION_CHARS;
   const fallbackMessages = getInitialSummaryMessages(conversation, profile, { messages, platform });
   const geminiMessages = !largeInput && getInitialSummaryMessages(conversation, profile, { messages, platform, plainHeader: true });
@@ -621,7 +663,11 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     + (geminiIndex >= 0 && route.index != null
       && (route.provider.id === "mistral" || model === FLASH_LITE_FALLBACK_MODEL) ? 1 : 0);
   const skipRemaining = (start, reason) => {
-    for (const route of plannedRoutes.slice(start)) recordSkip(route.provider.id, route.model, route.skipReason || reason, routeOrder(route));
+    for (const route of plannedRoutes.slice(start)) {
+      const skipReason = route.skipReason || reason;
+      if (largeInput && route.keySlot === "backup") logTokenHarborKey({}, "backup", "skipped", { reason: skipReason });
+      recordSkip(route.provider.id, route.model, skipReason, routeOrder(route), largeInput ? route.keySlot : undefined);
+    }
   };
 
   const modelsTried = [];
@@ -640,6 +686,8 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
   // TokenHarbor's clock starts only when that stage is reached. Both keys and
   // retries share it; an early OpenRouter failure cannot enlarge either stage.
   let tokenharborDeadline = null;
+  const tokenharborPair = largeInput && routes.filter(route => route.provider.id === "tokenharbor").length === 2;
+  let tokenharborPrimaryFailure = null, contextExcludedBackup = false;
   // Through 350k, TokenHarbor and OpenRouter occupy ONE original 90s slot. Never count
   // TokenHarbor as another funded fallback or renew this window on retries.
   // With the code switch off/missing key, retain the original route budgets.
@@ -666,10 +714,27 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
       const { provider, apiKey } = route;
       const model = geminiAttempt?.model || route.model;
       const routeIndex = routeOrder(route, model);
+      const isSecondary = tokenharborPair && route.keySlot === "backup";
+      const skipBackup = (reason, receiptReason) => {
+        logTokenHarborKey({}, "backup", "skipped", { reason, budget_ms: 0 });
+        if (receiptReason) recordSkip(provider.id, model, receiptReason, routeIndex, "backup");
+      };
+      if (isSecondary && !canRotateTokenHarborKey(tokenharborPrimaryFailure)) {
+        if (isContextRefusal(tokenharborPrimaryFailure)) contextExcludedBackup = true;
+        skipBackup(contextExcludedBackup ? "context_refused" : tokenHarborThrottle(tokenharborPrimaryFailure)
+          ? "provider_throttled" : "non_retryable_failure");
+        continue;
+      }
       const startedAt = Date.now();
       const remainingMs = deadline - startedAt;
       if (remainingMs <= 0) { skipRemaining(plannedIndex, "route_budget_exhausted"); break; }
       let routeBudgetMs = index === 0 ? PROVIDER_ATTEMPT_TIMEOUT_MS : fallbackBudgetMs;
+      if (largeInput && provider.id === "tokenharbor") {
+        // Both keys share the first TokenHarbor attempt's existing 90-second
+        // lane, even if the earlier NVIDIA attempt failed immediately.
+        tokenharborDeadline ??= Math.min(deadline, startedAt + PROVIDER_ATTEMPT_TIMEOUT_MS);
+        routeBudgetMs = tokenharborDeadline - startedAt;
+      }
       if (sharedFreeWindow && ["tokenharbor", "openrouter"].includes(provider.id)) {
         const freeRemainingMs = freeDeadline - startedAt;
         if (freeRemainingMs <= 0) { recordSkip(provider.id, model, "route_budget_exhausted", routeIndex); continue; }
@@ -684,7 +749,18 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         }
       }
       const requestBudgetMs = Math.min(context.hedgePrimary ? freeDeadline - startedAt : routeBudgetMs, remainingMs);
-      if (requestBudgetMs <= 0) { recordSkip(provider.id, model, "route_budget_exhausted", routeIndex); continue; }
+      if (requestBudgetMs <= 0) {
+        if (isSecondary) skipBackup("route_budget_exhausted", "route_budget_exhausted");
+        else recordSkip(provider.id, model, "route_budget_exhausted", routeIndex);
+        continue;
+      }
+      // Through 2M the old primary route retains its admission rules. Never
+      // send a new secondary-key attempt over the established free wire cap.
+      if (isSecondary && Buffer.byteLength(JSON.stringify(getProviderStreamingBody(provider, fallbackMessages, profile, model,
+        typeof context.onDelta === "function")), "utf8") > SINGLE_LARGE_PROVIDER_MAX_BYTES) {
+        skipBackup("request_too_large");
+        continue;
+      }
       activeSince.set(provider.id, startedAt);
       let earlierModels, failureAtDispatch;
       const markAttempt = () => {
@@ -709,10 +785,11 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
             }, ...(geminiAttempt.requireComplete ? { rejectResult: candidate => /^STOP$/i.test(candidate.finishReason)
               ? null : "stream_incomplete" } : {}) } : {}),
             ...(largeInput ? { maxAttempts: 1, firstAnswerTimeoutMs: PROVIDER_ATTEMPT_TIMEOUT_MS } : {}),
+            ...(tokenharborPair && route.keySlot === "primary" ? tokenHarborNetworkRetry(tokenharborDeadline, singleLarge) : {}),
             ...(singleLarge ? { allowEndpointContextError: provider.id === "openrouter", rejectResult: candidate => /^(?:length|max_tokens|max_output_tokens)$/i.test(candidate.finishReason)
               ? "large_token_limit" : null } : {}),
-            ...(provider.id === "tokenharbor" ? { keySlot: typeof tokenharborBackupApiKey === "string"
-              && apiKey === tokenharborBackupApiKey.trim() && apiKey !== tokenharborApiKey?.trim() ? "backup" : "primary" } : {}) }
+            ...(provider.id === "tokenharbor" ? { keySlot: route.keySlot,
+              ...(tokenharborPair ? { trackKeyAttempt: {} } : {}) } : {}) }
         });
         context.signal?.throwIfAborted();
         if (geminiAttempt?.state) geminiAttempt.state.accepted = true;
@@ -749,6 +826,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         lastProviderFailure = error?.publicMessage ? error : createProviderError(provider,
           error?.name === "AbortError" ? `${provider.label} request timed out` : `${provider.label} request failed`, 502, null,
           error?.code === "funded_budget_unavailable" ? "funded_budget_unavailable" : error?.name === "AbortError" ? "provider_timeout" : "provider_request_failed");
+        if (tokenharborPair && route.keySlot === "primary") tokenharborPrimaryFailure = error;
         // All OpenRouter models share this key/account. Another model cannot fix
         // rejected credentials or an exhausted credit balance. Model-specific
         // failures and 429s still retain the ordinary configured fallback order.
@@ -757,11 +835,13 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         }
         console.error(`[Context Generator] ${model} failed:`, getProviderFailureLog(lastProviderFailure));
         if (singleLarge) {
-          if (lastProviderFailure.upstream_message === "Context length exceeded."
-              && [null, 400, 413, 422].includes(lastProviderFailure.providerStatus)) contextRefusals++;
+          if (isContextRefusal(lastProviderFailure)) contextRefusals++;
           // Once any answer text escaped this request, neither replace it with
           // a new gateway answer nor invite the worker to replay it as parts.
-          if (answerExposed) break;
+          if (answerExposed) {
+            if (tokenharborPair && route.keySlot === "primary") logTokenHarborKey({}, "backup", "skipped", { reason: "answer_already_exposed", budget_ms: 0 });
+            break;
+          }
         }
         if (error?.code === "funded_budget_unavailable") {
           fundedBudgetUnavailable = true;
@@ -874,7 +954,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     // Only a fully observed, explicit capacity refusal can change routing.
     // The verified source remains available for manual recovery on any other
     // failure. Do not return a multi-megabyte "success" or sign a receipt.
-    if (!answerExposed && routes.length > 0 && contextRefusals === routes.length) {
+    if (!answerExposed && routes.length > 0 && contextRefusals === routes.length - Number(contextExcludedBackup)) {
       throw Object.assign(lastProviderFailure, {
         statusCode: 413, contextLengthExceeded: true,
         publicMessage: "Conversation exceeds model context"
@@ -994,7 +1074,7 @@ async function createSummaryWithProvider({ provider, apiKey, profile, model, ini
     initialResponse.recordFailure?.(rawSummary.trim() ? "provider_output_rejected" : "provider_empty", detail);
     const reason = rawSummary.trim() ? contentRejection : "an empty summary";
     throw Object.assign(createProviderError(provider, `${provider.label} returned ${reason}`, 502, null,
-      rawSummary.trim() ? "provider_output_rejected" : "provider_empty"), { failure_detail: detail });
+      rawSummary.trim() ? "provider_output_rejected" : "provider_empty"), initialResponse.errorDiagnostics, { failure_detail: detail });
   }
 
   const validation = validateContextCarrySummary(rawSummary, profile);
@@ -1038,8 +1118,9 @@ async function createSummaryWithProvider({ provider, apiKey, profile, model, ini
   if (rejection) {
     initialResponse.recordFailure?.("provider_output_rejected", rejection);
     throw Object.assign(createProviderError(provider, "Incomplete summary result", 502, null, "provider_output_rejected"),
-      { failure_detail: rejection });
+      initialResponse.errorDiagnostics, { failure_detail: rejection });
   }
+  initialResponse.recordSuccess?.();
   return result;
 }
 
@@ -1072,7 +1153,9 @@ function requestProviderSummary(provider, apiKey, messages, profile, model, opti
   const serializedBody = JSON.stringify(body);
   // Weighted work allowance, not a dollar estimate: include the full prompt
   // envelope and the maximum output (Gemini includes hidden reasoning).
-  const units = Buffer.byteLength(serializedBody, "utf8") + (body.max_tokens ?? body.generationConfig.maxOutputTokens);
+  const requestBytes = Buffer.byteLength(serializedBody, "utf8");
+  const units = requestBytes + (body.max_tokens ?? body.generationConfig.maxOutputTokens);
+  const oversizedRetry = Number.isFinite(options.networkRetryDeadline) && requestBytes > SINGLE_LARGE_PROVIDER_MAX_BYTES;
   return fetchWithRetry(providerUrl, {
     method: "POST",
     headers,
@@ -1088,12 +1171,16 @@ function requestProviderSummary(provider, apiKey, messages, profile, model, opti
     routeIndex: options.routeIndex,
     allowEndpointContextError: options.allowEndpointContextError,
     keySlot: options.keySlot,
-    requestBytes: Buffer.byteLength(serializedBody, "utf8"),
+    requestBytes,
     maxOutputTokens: body.max_tokens ?? body.generationConfig.maxOutputTokens,
     requestDeadline: options.requestDeadline,
     retryBefore: options.retryBefore,
-    maxAttempts: options.maxAttempts,
+    maxAttempts: oversizedRetry ? 1 : options.maxAttempts,
     firstAnswerTimeoutMs: options.firstAnswerTimeoutMs,
+    networkRetryDeadline: options.networkRetryDeadline,
+    stopNetworkRetryAfterAnswer: options.stopNetworkRetryAfterAnswer,
+    canRetryNetwork: options.canRetryNetwork,
+    trackKeyAttempt: options.trackKeyAttempt,
     // Both gateways are pinned to explicit never-billed free IDs. Gemini and
     // Mistral keep their existing funded reservation, including on retries.
     reserveFunded: ["openrouter", "tokenharbor"].includes(provider.id) || !options.reserveFunded ? null : () => options.reserveFunded(units)
@@ -1231,11 +1318,12 @@ function getLocalDirectModelSelection(conversation) {
 }
 
 function getGeneratedModelSelection(conversation, geminiConfigured, openrouterConfigured = false, mistralConfigured = true,
-    tokenharborConfigured = false, tokenharborBackupConfigured = false, geminiRaceEnabled = false) {
+    tokenharborConfigured = false, tokenharborBackupConfigured = false, geminiRaceEnabled = false, sourceInputChars = conversation.length) {
   const models = getConfiguredSummaryRoutes({
     geminiApiKey: geminiConfigured, openrouterApiKey: openrouterConfigured,
-    mistralApiKey: mistralConfigured, tokenharborApiKey: tokenharborConfigured,
-    tokenharborBackupApiKey: tokenharborBackupConfigured ? "configured-backup" : undefined
+    mistralApiKey: mistralConfigured, tokenharborApiKey: tokenharborConfigured ? "configured-primary" : undefined,
+    tokenharborBackupApiKey: tokenharborBackupConfigured ? "configured-backup" : undefined,
+    largeInput: Math.max(conversation.length, sourceInputChars ?? 0) > LARGE_CONVERSATION_THRESHOLD
   }).map(route => route.model);
   const steps = models.map(model => model === GEMINI_PRIMARY_MODEL && geminiRaceEnabled ? `(${model} + ${GEMINI_RACE_MODEL})` : model);
   return {
@@ -1321,7 +1409,7 @@ async function readResponseJson(response, provider) {
   } catch (error) {
     response.recordFailure?.("provider_invalid_json", error.providerFailureDetail || "json_parse_failed");
     throw Object.assign(createProviderError(provider, `${provider.label} returned invalid JSON`, 502, null, "provider_invalid_json"),
-      { failure_detail: error.providerFailureDetail || "json_parse_failed" });
+      response.errorDiagnostics, { failure_detail: error.providerFailureDetail || "json_parse_failed" });
   }
 }
 
@@ -1409,22 +1497,26 @@ async function fetchWithRetry(url, options, requestBudgetMs, context = {}) {
   // Request serialization consumes the original budget too.
   const deadline = context.requestDeadline ?? Date.now() + requestBudgetMs;
   const maxAttempts = context.maxAttempts ?? PROVIDER_MAX_ATTEMPTS;
+  const networkRetryDeadline = Number.isFinite(context.networkRetryDeadline)
+    ? Math.min(deadline, context.networkRetryDeadline) : null;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     context.signal?.throwIfAborted();
     if (Date.now() >= deadline || (context.retryBefore != null && attempt > 1 && Date.now() >= context.retryBefore)) break;
+    if (attempt > 1 && context.canRetryNetwork && !context.canRetryNetwork()) break;
     if (context.reserveFunded && !await context.reserveFunded()) {
       const error = new Error("Funded summary budget exhausted or unavailable");
       error.code = "funded_budget_unavailable";
       throw error;
     }
     context.signal?.throwIfAborted();
-    const remainingMs = deadline - Date.now();
+    const effectiveDeadline = attempt > 1 && networkRetryDeadline !== null ? networkRetryDeadline : deadline;
+    const remainingMs = effectiveDeadline - Date.now();
     if (remainingMs <= 0) break;
 
     const controller = new AbortController();
     const attemptStartedAt = Date.now();
-    const attemptDeadline = Math.min(deadline, Date.now() + PROVIDER_ATTEMPT_TIMEOUT_MS);
+    const attemptDeadline = Math.min(effectiveDeadline, Date.now() + PROVIDER_ATTEMPT_TIMEOUT_MS);
     const timeout = setTimeout(() => controller.abort(), Math.max(0, attemptDeadline - Date.now()));
     // Headers/heartbeats are not generated answers. Only real answer text
     // disarms this watchdog; the full completion deadline stays in force.
@@ -1440,10 +1532,23 @@ async function fetchWithRetry(url, options, requestBudgetMs, context = {}) {
       budget_ms: Math.max(1, attemptDeadline - attemptStartedAt), phase: "waiting_headers",
       ...(firstAnswerDeadline !== null ? { first_answer_budget_ms: Math.max(1, firstAnswerDeadline - attemptStartedAt) } : {}),
       ...(context.keySlot ? { key_slot: context.keySlot } : {}) };
-    let reported = false, payload;
+    let reported = false, dispatched = false, payload;
+    const logKey = (outcome, fields = {}) => {
+      if (dispatched) logTokenHarborKey(context.trackKeyAttempt, context.keySlot, outcome, {
+        request_attempt: attempt, budget_ms: observed.budget_ms,
+        elapsed_ms: Math.max(0, Date.now() - attemptStartedAt), ...fields });
+    };
     const recordFailure = (failureReason, detail) => {
-      if (reported || context.signal?.aborted || !context.onProviderFailure) return;
+      if (reported) return;
       reported = true;
+      if (context.signal?.aborted) {
+        if (Date.now() >= attemptDeadline) logKey("failed", { failure_reason: "provider_timeout" });
+        else logKey("cancelled");
+        return;
+      }
+      logKey("failed", { failure_reason: failureReason, ...(detail ? { failure_detail: detail } : {}),
+        ...(observed.http_status ? { http_status: observed.http_status } : {}) });
+      if (!context.onProviderFailure) return;
       if (detail) observed.failure_detail = detail;
       const usage = normalizeProviderUsage({ id: context.provider }, payload);
       const finishReason = getProviderFinishReason({ id: context.provider }, payload || {});
@@ -1480,6 +1585,8 @@ async function fetchWithRetry(url, options, requestBudgetMs, context = {}) {
       checkAttemptDeadline();
       const signal = context.signal ? AbortSignal.any([context.signal, controller.signal]) : controller.signal;
       context.onStart?.();
+      dispatched = true;
+      logKey("started");
       const response = await fetch(url, { ...options, signal });
       observed.headers_ms = Math.max(0, Date.now() - attemptStartedAt);
       observed.http_status = response.status;
@@ -1548,6 +1655,9 @@ async function fetchWithRetry(url, options, requestBudgetMs, context = {}) {
         status: response.status,
         headers: response.headers,
         recordFailure,
+        recordSuccess() {
+          if (!reported) { reported = true; logKey("completed"); }
+        },
         errorDiagnostics: Object.fromEntries(["upstream_code", "upstream_type", "upstream_message", "retry_after_ms", "upstream_request_id"]
           .filter(key => observed[key] !== undefined).map(key => [key, observed[key]])),
         async json() {
@@ -1562,7 +1672,7 @@ async function fetchWithRetry(url, options, requestBudgetMs, context = {}) {
       else if (payload?.error || payload?.choices?.[0]?.error
         || ["error", "content_filter"].includes(payload?.choices?.[0]?.finish_reason)) recordFailure("provider_generation_failed",
           ["safety", "content_filter"].includes(embedded?.type) ? "safety_filter" : "upstream_error");
-      if (!retryableStatus || attempt === maxAttempts) {
+      if (!retryableStatus || attempt === maxAttempts || networkRetryDeadline !== null) {
         return lastResponse;
       }
     } catch (error) {
@@ -1570,7 +1680,8 @@ async function fetchWithRetry(url, options, requestBudgetMs, context = {}) {
       recordFailure(timedOut ? "provider_timeout" : "provider_request_failed");
       checkAttemptDeadline();
       lastError = error;
-      if (!isRetryableProviderNetworkError(error) || attempt === maxAttempts) throw error;
+      if (!isRetryableProviderNetworkError(error) || attempt === maxAttempts
+          || (networkRetryDeadline !== null && context.stopNetworkRetryAfterAnswer && answerStarted)) throw error;
     } finally {
       clearTimeout(timeout);
       clearTimeout(firstAnswerTimeout);
@@ -1582,6 +1693,9 @@ async function fetchWithRetry(url, options, requestBudgetMs, context = {}) {
     );
     // Do not start another primary attempt once the backup is due.
     if (retryDelayMs <= 0 || (context.retryBefore != null && Date.now() + retryDelayMs >= context.retryBefore)) break;
+    // Don't spend the alternate key's useful window on a near-expired retry.
+    // This is an admission floor for a second attempt only, not a new timer.
+    if (networkRetryDeadline !== null && Date.now() + retryDelayMs + 15000 > networkRetryDeadline) break;
     await delay(retryDelayMs, context.signal);
   }
 

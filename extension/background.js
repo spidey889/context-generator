@@ -21,6 +21,7 @@ const UNINSTALL_FEEDBACK_URL = "https://docs.google.com/forms/d/e/1FAIpQLSdrKf4a
 const SUMMARY_CLIENT_HEADER = "cap-context-extension/1";
 const {
   LEGACY_MAX_CONVERSATION_CHARS: SUMMARY_LEGACY_MAX_CHARS,
+  LARGE_CONVERSATION_THRESHOLD: SUMMARY_LARGE_CONVERSATION_THRESHOLD,
   MAX_CONVERSATION_CHARS: SUMMARY_SINGLE_MAX_CHARS,
   MAX_CONVERSATION_BYTES: SUMMARY_MAX_CONVERSATION_BYTES,
   // Keep the serialized body below Vercel's 4.5 MB ceiling. Character count
@@ -2078,8 +2079,12 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
   // The source still uses its existing large-chat handoff above 2M. Send
   // exactly that verified flattened transcript, which also feeds recovery.
   const expandedSingle = inputChars > SUMMARY_LEGACY_MAX_CHARS;
-  const conversationText = expandedSingle ? conversation : conversation?.trim();
-  if (!conversationText || (expandedSingle && !conversationText.trim())) {
+  const trimmed = expandedSingle ? conversation : conversation?.trim();
+  // Ordinarily retain the legacy trimming behavior. At the routing boundary,
+  // do not let whitespace alone change which key policy owns the verified chat.
+  const conversationText = inputChars > SUMMARY_LARGE_CONVERSATION_THRESHOLD
+    && trimmed?.length <= SUMMARY_LARGE_CONVERSATION_THRESHOLD ? conversation : trimmed;
+  if (!trimmed || !conversationText || (expandedSingle && !conversationText.trim())) {
     throw Object.assign(new Error("AI conversation text could not be captured."), { diagnosticCode: "capture_dom_failed" });
   }
   // Byte-heavy chats that previously used parts must still fit the transport.

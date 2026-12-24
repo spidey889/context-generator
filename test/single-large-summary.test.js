@@ -211,7 +211,7 @@ for (const [transport, reply] of [
 }
 
 test("all configured routes explicitly refusing context before an answer produces a typed 413", async t => {
-  configure(t);
+  configure(t, { TOKENHARBOR_BACKUP_API_KEY: "offline-reserve" });
   const calls = [];
   t.mock.method(globalThis, "fetch", async url => {
     calls.push(new URL(url).hostname);
@@ -227,6 +227,25 @@ test("all configured routes explicitly refusing context before an answer produce
   assert.equal(result.contextLengthExceeded, true);
   assert.equal(result.summary, undefined);
   assert.equal(result.summaryProofV3, undefined);
+});
+
+test("a 3M whole transcript reaches the authorized backup once after a primary operational failure", async t => {
+  configure(t, { TOKENHARBOR_BACKUP_API_KEY: "offline-reserve" });
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push({ host: new URL(url).hostname, key: options.headers.Authorization, body: options.body });
+    assert.equal(JSON.parse(JSON.parse(options.body).messages[1].content).conversation, flatThreeMillion);
+    if (calls.length === 1) return new Response("", { status: 503 });
+    if (calls.length === 2) return new Response("", { status: 401 });
+    return success();
+  });
+  const { result } = await post(flatThreeMillion);
+  assert.deepEqual(calls.map(call => call.host), ["openrouter.ai", "tokenharbor.ai", "tokenharbor.ai"]);
+  assert.equal(calls[1].body, calls[2].body);
+  assert.equal(calls[2].key, "Bearer offline-reserve");
+  assert.equal(result.summaryModel, "deepseek-v4.1-flash:free");
+  assert.ok(result.summaryProofV3);
+  assert.doesNotMatch(JSON.stringify(result), /offline-reserve|offline-backup/);
 });
 
 test("the expanded band honors the runtime TokenHarbor pause even when a key is configured", async t => {

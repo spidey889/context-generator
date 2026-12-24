@@ -4,6 +4,15 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-24
+
+- **Reserve the second TokenHarbor key for large transfers (#522).** Smaller chats previously spent both free credentials while ordinary large chats discarded the second.
+  A configured primary is the only TokenHarbor key through 350k; an absent primary can still be replaced by the sole configured credential.
+  Larger ordinary requests and multipart parts/final merges can advance to the distinct backup only after an eligible operational failure. Both keys share the unchanged 90s ordinary or 75s multipart lane; a full first-attempt timeout leaves no backup time.
+  A short, genuine network interruption may get one primary retry inside that lane while preserving time for the backup. Quota, provider waits, input/context and policy refusals never rotate accounts.
+  Safe dispatch/failure/completion/skip observations report key slot and clock, without recording transcript or credentials. A backend-only expansion of the existing deadlines would outlive older workers; no clocks or receipt schema changed.
+  Controlled fixtures exercise exact boundaries through 3M, 8M parts and signed final consolidation, retries, cancellation, hard failures and exhausted budgets. Live provider timing and the deployed telemetry connection are not established by these checks.
+
 ## 2026-12-21
 
 - **Expose tab and paste delays in saved diagnostics.** Local timing marks previously required access to the tester's browser. Existing event lists now distinguish worker receipt, placement, browser creation, reply, handoff and prepared-tab checks without sending tab IDs or chat contents.

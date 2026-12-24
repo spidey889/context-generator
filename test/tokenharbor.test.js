@@ -8,6 +8,7 @@ const MODEL = "deepseek-v4.1-flash:free";
 const DEEPSEEK = "deepseek-v4.1-flash:free";
 const NVIDIA = "nvidia/nemotron-3.5-super-vl:free";
 const conversation = "User: Windows passed. Linux is pending. Do not deploy.\n".repeat(220);
+const largeConversation = conversation.padEnd(350001, "x");
 const keys = { tokenharborApiKey: "TEST_ONLY_TOKENHARBOR", openrouterApiKey: "TEST_ONLY_OPENROUTER",
   geminiApiKey: "TEST_ONLY_GOOGLE", mistralApiKey: "TEST_ONLY_MISTRAL" };
 function configure(t, values = {}) {
@@ -133,14 +134,14 @@ test("the code switch off and a missing key omit TokenHarbor from routing", t =>
   const backupOnly = getConfiguredSummaryRoutes({ ...keys, tokenharborApiKey: undefined, tokenharborBackupApiKey: "TEST_ONLY_BACKUP" });
   assert.equal(backupOnly[1].model, DEEPSEEK);
   assert.equal(backupOnly[1].apiKey, "TEST_ONLY_BACKUP");
-  assert.deepEqual(getConfiguredSummaryRoutes({ ...keys, tokenharborBackupApiKey: "TEST_ONLY_BACKUP" }).map(route => route.model), [NVIDIA, MODEL, DEEPSEEK, ...legacy.slice(1)]);
+  assert.deepEqual(getConfiguredSummaryRoutes({ ...keys, tokenharborBackupApiKey: "TEST_ONLY_BACKUP" }).map(route => route.model), [NVIDIA, MODEL, ...legacy.slice(1)]);
   assert.deepEqual(getConfiguredSummaryRoutes({ ...keys, tokenharborBackupApiKey: ` ${keys.tokenharborApiKey} ` }).map(route => route.model), [NVIDIA, MODEL, ...legacy.slice(1)]);
   assert.deepEqual(getConfiguredSummaryRoutes({ ...keys, tokenharborBackupApiKey: "TEST_ONLY_BACKUP", tokenharborEnabled: false }).map(route => route.model), legacy);
 });
 
-test("both keys use DeepSeek and main-key rejection preserves backup recovery and secret isolation", async t => {
+test("large chats use both DeepSeek keys for operational failure recovery, or the sole configured key", async t => {
   configure(t, { TOKENHARBOR_API_KEY: "TEST_ONLY_MAIN", TOKENHARBOR_BACKUP_API_KEY: "TEST_ONLY_BACKUP" });
-  for (const primaryStatus of [200, 401, 429, null]) {
+  for (const primaryStatus of [200, 401, 503, null]) {
     if (primaryStatus === null) delete process.env.TOKENHARBOR_API_KEY;
     const credentials = [];
     let payload;
@@ -149,12 +150,12 @@ test("both keys use DeepSeek and main-key rejection preserves backup recovery an
       credentials.push(options.headers.Authorization);
       const body = JSON.parse(options.body);
       assert.equal(body.model, DEEPSEEK);
-      assert.equal(body.max_tokens, 10092);
+      assert.equal(body.max_tokens, 18192);
       assert.equal(body.thinking, undefined);
       return primaryStatus !== 200 && options.headers.Authorization === "Bearer TEST_ONLY_MAIN"
         ? new Response("PRIVATE_REJECTION", { status: primaryStatus }) : answer();
     };
-    await handler({ method: "POST", headers: { "content-type": "application/json", "x-cap-context-client": "cap-context-extension/1", "x-forwarded-for": "198.51.100.172" }, body: { conversation } },
+    await handler({ method: "POST", headers: { "content-type": "application/json", "x-cap-context-client": "cap-context-extension/1", "x-forwarded-for": "198.51.100.172" }, body: { conversation: largeConversation } },
       { setHeader() {}, status(code) { assert.equal(code, 200); return this; }, json(data) { payload = data; } });
     assert.deepEqual(credentials, primaryStatus === 200 ? ["Bearer TEST_ONLY_MAIN"] : primaryStatus === null
       ? ["Bearer TEST_ONLY_BACKUP"] : ["Bearer TEST_ONLY_MAIN", "Bearer TEST_ONLY_BACKUP"]);
@@ -168,7 +169,7 @@ test("both keys use DeepSeek and main-key rejection preserves backup recovery an
   }
 });
 
-clockTest("after OpenRouter rejection both TokenHarbor keys and retries share one 45s slice", async t => {
+clockTest("after OpenRouter rejection small-chat primary retries share one 45s slice without spending the reserved key", async t => {
   configure(t);
   const budgets = watchBudgets(t);
   const credentials = [];
@@ -180,27 +181,28 @@ clockTest("after OpenRouter rejection both TokenHarbor keys and retries share on
     return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ text: "Windows passed; Linux remains pending." }] }, finishReason: "STOP" }] }));
   };
   const result = await run({ tokenharborBackupApiKey: "TEST_ONLY_BACKUP" });
-  assert.deepEqual(credentials, [`Bearer ${keys.openrouterApiKey}`, `Bearer ${keys.tokenharborApiKey}`, `Bearer ${keys.tokenharborApiKey}`, "Bearer TEST_ONLY_BACKUP", undefined]);
-  assert.deepEqual(budgets, [45000, 90000, 45000, 34550, 24550, 60000]);
-  assert.equal(result.tokenharborMs, 45000);
+  assert.deepEqual(credentials, [`Bearer ${keys.openrouterApiKey}`, `Bearer ${keys.tokenharborApiKey}`, `Bearer ${keys.tokenharborApiKey}`, undefined]);
+  assert.deepEqual(budgets, [45000, 90000, 45000, 34550, 60000]);
+  assert.equal(result.tokenharborMs, 20450);
   assert.equal(result.provider, "gemini");
-  assert.deepEqual(result.modelsTried, [NVIDIA, MODEL, DEEPSEEK, "gemini-3.6-flash"]);
+  assert.deepEqual(result.modelsTried, [NVIDIA, MODEL, "gemini-3.6-flash"]);
   assert.doesNotMatch(result.summary, /EXPIRED_BACKUP/);
 });
 
-clockTest("backup success includes primary time and cancellation never sends the backup", async t => {
+clockTest("large-chat backup success includes primary time and cancellation never sends the backup", async t => {
   configure(t);
   const budgets = watchBudgets(t);
   let calls = 0;
   const controller = new AbortController();
   global.fetch = async url => {
     if (url.includes("openrouter")) { calls++; return new Response("", { status: 401 }); }
-    if (++calls === 2) { t.mock.timers.tick(10000); return new Response("", { status: 403 }); }
+    if (++calls === 2) { t.mock.timers.tick(10000); return new Response("", { status: 401 }); }
     t.mock.timers.tick(1000);
     return answer();
   };
-  const result = await run({ tokenharborBackupApiKey: "TEST_ONLY_BACKUP" });
-  assert.deepEqual(budgets, [45000, 90000, 45000, 35000]);
+  const options = { conversation: largeConversation, profile: getSummaryProfile(largeConversation), tokenharborBackupApiKey: "TEST_ONLY_BACKUP" };
+  const result = await run(options);
+  assert.deepEqual(budgets, [90000, 90000, 80000]);
   assert.equal(result.tokenharborMs, 11000);
   assert.equal(result.providerMs, 1000);
   assert.equal(result.initialMs, 1000);
@@ -209,7 +211,7 @@ clockTest("backup success includes primary time and cancellation never sends the
   calls = 0;
   global.fetch = async url => { calls++; if (url.includes("openrouter")) return new Response("", { status: 401 });
     controller.abort(); throw new DOMException("Cancelled", "AbortError"); };
-  await assert.rejects(run({ tokenharborBackupApiKey: "TEST_ONLY_BACKUP", requestContext: { signal: controller.signal } }), { name: "AbortError" });
+  await assert.rejects(run({ ...options, requestContext: { signal: controller.signal } }), { name: "AbortError" });
   assert.equal(calls, 2, "After OpenRouter rejection cancellation sends no TokenHarbor backup");
 });
 
@@ -235,23 +237,23 @@ test("a successful DeepSeek backup gets its own model-bound signed receipt", asy
   configure(t, { TOKENHARBOR_API_KEY: "TEST_ONLY_MAIN", TOKENHARBOR_BACKUP_API_KEY: "TEST_ONLY_BACKUP",
     TELEMETRY_SIGNING_KEY: "TEST_ONLY_SIGNING_SECRET_0123456789abcdef" });
   const telemetry = { attempt_id: "11111111-1111-4111-8111-111111111112", install_id: "22222222-2222-4222-8222-222222222222",
-    attempted_at: new Date().toISOString(), source_platform: "chatgpt", destination_platform: "claude", character_count: conversation.length,
+    attempted_at: new Date().toISOString(), source_platform: "chatgpt", destination_platform: "claude", character_count: largeConversation.length,
     status: "started", last_stage: "summary_request_started", failure_reason: null, extension_version: "1.4.18" };
   let payload;
   global.fetch = async (_url, options) => options.headers.Authorization === "Bearer TEST_ONLY_MAIN"
-    ? new Response("PRIVATE_REJECTION", { status: 403 }) : answer();
-  await handler({ method: "POST", headers: { "content-type": "application/json", "x-cap-context-client": "cap-context-extension/1", "x-forwarded-for": "198.51.100.173" }, body: { conversation, telemetry } },
+    ? new Response("PRIVATE_REJECTION", { status: 401 }) : answer();
+  await handler({ method: "POST", headers: { "content-type": "application/json", "x-cap-context-client": "cap-context-extension/1", "x-forwarded-for": "198.51.100.173" }, body: { conversation: largeConversation, telemetry } },
     { setHeader() {}, status(code) { assert.equal(code, 200); return this; }, json(data) { payload = data; } });
   assert.equal(payload.timing.model, DEEPSEEK);
   assert.equal(payload.timing.fallback.model, DEEPSEEK);
-  assert.equal(payload.timing.failureDiagnostics.summary_provider_status, 403);
+  assert.equal(payload.timing.failureDiagnostics.summary_provider_status, 401);
   const { verifySummaryProof } = await import("../supabase/functions/_shared/summary-proof.mjs");
   const receipt = { ...telemetry, model: DEEPSEEK, summary_confirmed_at: payload.summaryConfirmedAt, summary_proof: payload.summaryProofV3 };
   assert.equal(await verifySummaryProof(receipt, process.env.TELEMETRY_SIGNING_KEY), true);
   assert.equal(await verifySummaryProof({ ...receipt, model: NVIDIA }, process.env.TELEMETRY_SIGNING_KEY), false);
 });
 
-clockTest("without OpenRouter both DeepSeek keys share 90s before funded fallbacks", async t => {
+clockTest("without OpenRouter a small-chat primary keeps its original window before funded fallbacks", async t => {
   configure(t);
   const budgets = watchBudgets(t);
   const models = [];
@@ -263,9 +265,9 @@ clockTest("without OpenRouter both DeepSeek keys share 90s before funded fallbac
     return answer("EXPIRED_ANSWER");
   };
   const result = await run({ openrouterApiKey: undefined, tokenharborBackupApiKey: "TEST_ONLY_BACKUP" });
-  assert.deepEqual(models, [MODEL, DEEPSEEK, "google", "google", "ministral-14b-2512"]);
-  assert.deepEqual(budgets, [90000, 80000, 60000, 60000, 60000]);
-  assert.equal(result.tokenharborMs, 90000);
+  assert.deepEqual(models, [MODEL, "google", "google", "ministral-14b-2512"]);
+  assert.deepEqual(budgets, [90000, 60000, 60000, 60000]);
+  assert.equal(result.tokenharborMs, 10000);
   assert.equal(result.model, "local-direct");
   assert.doesNotMatch(result.summary, /EXPIRED_ANSWER/);
 });

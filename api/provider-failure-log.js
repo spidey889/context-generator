@@ -78,11 +78,13 @@ function createProviderFailureLog({ attemptId, telemetry, fetchImpl = (...args) 
 // distinction explicit, and multiple models/keys cannot duplicate the provider.
 function createProviderSkipReporter({ onProviderFailure, inputChars = 0 } = {}) {
   const reported = new Set();
-  return (provider, model, reason, routeIndex = 1) => {
-    if (!onProviderFailure || reported.has(provider)) return;
-    reported.add(provider);
+  return (provider, model, reason, routeIndex = 1, keySlot) => {
+    const identity = keySlot ? `${provider}:${keySlot}` : provider;
+    if (!onProviderFailure || reported.has(identity)) return;
+    reported.add(identity);
     try {
       onProviderFailure({ provider, model, failure_reason: "provider_skipped", phase: "route_selection", skip_reason: reason,
+        ...(keySlot ? { key_slot: keySlot } : {}),
         route_index: routeIndex, request_attempt: 0, input_chars: inputChars, request_bytes: 0,
         max_output_tokens: 0, elapsed_ms: 0, budget_ms: 0 });
     } catch { console.warn("cap_context_provider_failure_log", { reason: "callback_failed" }); }

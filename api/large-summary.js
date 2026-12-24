@@ -6,7 +6,8 @@ const { schema: providerFailureSchema } = require("../supabase/functions/_shared
 const { SINGLE_PROVIDER_MAX_BYTES } = require("../extension/summary-request-limits");
 const { createHash } = require("node:crypto");
 const { createSummaryWithProvider, getInitialSummaryMessages, getProviderRequestBody,
-  getSummaryProfile, createLongSummaryResponse } = require("./summarize").__test;
+  getSummaryProfile, createLongSummaryResponse, canRotateTokenHarborKey, tokenHarborNetworkRetry,
+  logTokenHarborKey } = require("./summarize").__test;
 
 const { largeSummary } = require("../config/summary-models.json");
 const MODEL = largeSummary.openrouter;
@@ -24,11 +25,14 @@ function tokenHarborCredentials() {
   const cooldowns = globalThis[KEY_COOLDOWN] ||= new Map();
   for (const [id, until] of cooldowns) if (Date.now() >= until) cooldowns.delete(id);
   const keys = [process.env.TOKENHARBOR_API_KEY?.trim(), process.env.TOKENHARBOR_BACKUP_API_KEY?.trim()];
-  const credentials = keys.flatMap((apiKey, index) => apiKey && (index === 0 || apiKey !== keys[0]) && !cooldowns.has(keyId(apiKey))
+  // A configured primary with a known provider wait is not a missing key.
+  // Do not rotate to a second account merely to get around that wait.
+  const activeKey = keys[0] || keys[1];
+  const activeWait = activeKey && cooldowns.get(keyId(activeKey));
+  const credentials = activeWait ? [] : keys.flatMap((apiKey, index) => apiKey && (index === 0 || apiKey !== keys[0]) && !cooldowns.has(keyId(apiKey))
     ? [{ apiKey, keySlot: index === 0 ? "primary" : "backup" }] : []);
-  const waits = keys.filter(Boolean).map(key => cooldowns.get(keyId(key))).filter(Boolean);
-  const retryAfterMs = !credentials.length && waits.length && process.env.TOKENHARBOR_ENABLED !== "false"
-    ? Math.max(0, Math.min(...waits) - Date.now()) : null;
+  const retryAfterMs = activeWait && process.env.TOKENHARBOR_ENABLED !== "false"
+    ? Math.max(0, activeWait - Date.now()) : null;
   return { credentials, retryAfterMs };
 }
 
@@ -78,9 +82,10 @@ function createLargeProviderLog(validation) {
       part_index: part ? validation.large.index : validation.large.total, part_total: validation.large.total };
     failures.record(observation);
     // Response-side diagnosis also works without optional transfer telemetry.
-    if (providerFailures.length >= 3) return;
+    // NVIDIA and two TokenHarbor slots, including the single network retry.
+    if (providerFailures.length >= 4) return;
     const record = {};
-    for (const key of ["provider", "key_slot", "failure_reason", "failure_detail", "skip_reason", "phase", "elapsed_ms", "http_status",
+    for (const key of ["provider", "key_slot", "request_attempt", "budget_ms", "failure_reason", "failure_detail", "skip_reason", "phase", "elapsed_ms", "http_status",
       "summary_phase", "part_index", "part_total"]) {
       const value = observation[key], rule = providerFailureSchema[key];
       if (rule.values ? rule.values.includes(value) : Number.isInteger(value) && value >= rule.min && value <= rule.max) record[key] = value;
@@ -112,12 +117,16 @@ async function handler(req, res) {
   if (process.env.LARGE_SUMMARY_ENABLED === "false" || !protocol.validSecret(secret))
     return res.status(503).json({ code: "summary_unavailable", error: "Large summary service is unavailable" });
   const { failures, providerFailures, recordFailure, recordSkip } = createLargeProviderLog(validation);
+  const tracking = { summary_phase: validation.large.phase,
+    part_index: validation.large.index ?? validation.large.total, part_total: validation.large.total };
   const recordUnavailable = () => {
     if (!routes.some(route => route.provider.id === "openrouter"))
       recordSkip("openrouter", MODEL, process.env.OPENROUTER_ENABLED === "false" ? "disabled" : "missing_key", 1);
     if (!routes.some(route => route.provider.id === "tokenharbor"))
       recordSkip("tokenharbor", BACKUP_MODEL, process.env.TOKENHARBOR_ENABLED === "false" ? "disabled"
         : process.env.TOKENHARBOR_API_KEY?.trim() || process.env.TOKENHARBOR_BACKUP_API_KEY?.trim() ? "credential_cooldown" : "missing_key", 2);
+    if (cooldownMs !== null && process.env.TOKENHARBOR_API_KEY?.trim() && process.env.TOKENHARBOR_BACKUP_API_KEY?.trim())
+      logTokenHarborKey(tracking, "backup", "skipped", { reason: "provider_throttled", budget_ms: 0 });
   };
   const rateLimited = (target, retryAfterMs) => {
     // Streaming clients already received HTTP 200. Carry the wait in the result too.
@@ -159,6 +168,7 @@ async function handler(req, res) {
   try {
     recordUnavailable();
     const modelsTried = [], providerTimes = { openrouterMs: 0, tokenharborMs: 0 };
+    let tokenHarborWaitUntil = cooldownMs === null ? null : Date.now() + cooldownMs;
     // Both approved free routes share one wall-clock deadline. Waiting 45s for
     // a stalled primary left only 30s for DeepSeek's thinking/completion. Race
     // complete validated results instead; no partial output can win or be signed.
@@ -178,34 +188,67 @@ async function handler(req, res) {
         });
         const run = async () => {
           const keys = route.credentials || [route];
+          const trackKeys = route.provider.id === "tokenharbor" && keys.length === 2;
+          let lastKeyFailure;
+          const skipBackup = (reason, receiptReason) => {
+            logTokenHarborKey(tracking, "backup", "skipped", { reason, budget_ms: 0 });
+            if (receiptReason) recordSkip(route.provider.id, route.model, receiptReason, index + 1, "backup");
+          };
           for (let keyIndex = 0; keyIndex < keys.length; keyIndex++) {
             signal.throwIfAborted();
             const budgetMs = REQUEST_TIMEOUT_MS - (Date.now() - startedAt), credential = keys[keyIndex];
             if (budgetMs <= 0) {
-              recordSkip(route.provider.id, route.model, "route_budget_exhausted", index + 1);
+              if (keyIndex > 0) skipBackup("route_budget_exhausted", "route_budget_exhausted");
+              else recordSkip(route.provider.id, route.model, "route_budget_exhausted", index + 1);
               controller.abort(); controller.signal.throwIfAborted();
+            }
+            // A concurrent part can learn that this credential/account has a
+            // provider wait after this invocation selected its initial routes.
+            // Recheck before issuing new work, not while healthy work runs.
+            if (keyIndex > 0) {
+              const live = tokenHarborCredentials();
+              if (live.retryAfterMs !== null || !live.credentials.some(key => key.apiKey === credential.apiKey)) {
+                if (live.retryAfterMs !== null) tokenHarborWaitUntil = Math.max(tokenHarborWaitUntil || 0, Date.now() + live.retryAfterMs);
+                skipBackup("credential_cooldown", "credential_cooldown");
+                throw lastKeyFailure;
+              }
             }
             modelsTried.push(route.model);
             try {
               const result = await createSummaryWithProvider({ ...route, ...credential, profile,
                 initialMessages: getInitialSummaryMessages(conversation, profile), requestBudgetMs: budgetMs,
-                requestContext: { signal, maxAttempts: 1, firstAnswerTimeoutMs: budgetMs,
+                requestContext: { signal, maxAttempts: 1, firstAnswerTimeoutMs: budgetMs, requestDeadline: startedAt + REQUEST_TIMEOUT_MS,
+                  ...(trackKeys && keyIndex === 0 ? tokenHarborNetworkRetry(startedAt + REQUEST_TIMEOUT_MS, false,
+                    () => tokenHarborCredentials().credentials.some(key => key.apiKey === credential.apiKey)) : {}),
                   inputChars: conversation.length, routeIndex: index + 1, ...(credential.keySlot ? { keySlot: credential.keySlot } : {}),
+                  ...(trackKeys ? { trackKeyAttempt: tracking } : {}),
                   // Control-only acknowledgement must precede any model wait.
                   onDelta() {}, onStart: channel.reset, onProviderFailure: recordFailure,
                   rejectResult: candidate => strictResultFailure(candidate, route) } });
+              signal.throwIfAborted();
+              // The first accepted result owns the race now, not a later
+              // Promise.any continuation that could let a failed peer rotate.
+              for (const peer of routeControllers) if (peer !== routeControllers[index]) peer.abort();
               return { ...result, ...(credential.keySlot ? { keySlot: credential.keySlot } : {}) };
             } catch (error) {
-              if (route.provider.id !== "tokenharbor" || error.providerStatus !== 429) throw error;
-              // Quota failure alone may advance to the owner's existing backup.
-              // Warm instances skip that key for at least a minute, without storing keys
-              // or adding a distributed database dependency. Cold peers may
-              // already have submitted their first concurrent request.
-              const cooldowns = globalThis[KEY_COOLDOWN], id = keyId(credential.apiKey);
-              const until = Date.now() + Math.max(60000, error.retry_after_ms || 0);
-              cooldowns.set(id, Math.max(cooldowns.get(id) || 0, until));
+              if (route.provider.id !== "tokenharbor") throw error;
+              lastKeyFailure = error;
+              const rateLimited = error.providerStatus === 429 || error.upstream_message === "Rate limit exceeded.";
+              if (rateLimited || (error.retry_after_ms || 0) > 0) {
+                const cooldowns = globalThis[KEY_COOLDOWN], id = keyId(credential.apiKey);
+                const until = Date.now() + Math.max(rateLimited ? 60000 : 0, error.retry_after_ms || 0);
+                cooldowns.set(id, Math.max(cooldowns.get(id) || 0, until));
+                tokenHarborWaitUntil = Math.max(tokenHarborWaitUntil || 0, until);
+              }
+              if (trackKeys && keyIndex === 0 && Date.now() - startedAt >= REQUEST_TIMEOUT_MS) {
+                skipBackup("route_budget_exhausted", "route_budget_exhausted");
+              }
               signal.throwIfAborted();
               if (keyIndex === keys.length - 1) throw error;
+              if (!canRotateTokenHarborKey(error)) {
+                skipBackup(rateLimited || (error.retry_after_ms || 0) > 0 ? "provider_throttled" : "non_retryable_failure");
+                throw error;
+              }
             }
           }
         };
@@ -221,8 +264,8 @@ async function handler(req, res) {
     try { result = await Promise.any(work); }
     catch (error) {
       controller.signal.throwIfAborted();
-      // A forbidden peer cannot rescue a quota failure on a two-second retry.
-      // Keep fast recovery when any peer had a transient failure instead.
+      // Do not invite an immediate whole-request retry against a throttled
+      // TokenHarbor credential (cold instances may not have the warm cooldown).
       const errors = error.errors || [];
       // Byte-safe text can still exceed both models' token windows. Only
       // suggest repartitioning when every attempted route explicitly agrees.
@@ -239,6 +282,8 @@ async function handler(req, res) {
         if (keyWait !== null) waits.push(keyWait);
         if (waits.length) retryAfterMs = Math.max(...waits);
       }
+      if (tokenHarborWaitUntil !== null && tokenHarborWaitUntil > Date.now())
+        retryAfterMs = Math.max(retryAfterMs || 0, tokenHarborWaitUntil - Date.now());
     }
     finally {
       for (const peer of routeControllers) peer.abort();
