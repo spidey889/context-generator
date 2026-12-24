@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-24-layout-cleanup-v347";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-24-reservation-cleanup-v348";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -22,10 +22,6 @@
   let chatGptInlineMount = null;
   let claudeInlineMount = null;
   let inlineBubble = null;
-  let reservedClaudeInlineControls = [];
-  let reservedClaudeInlineShift = 0;
-  let reservedClaudeControlOffsets = new Map();
-  let reservedClaudeOverflowElements = [];
   let chatGptPlacementSurface = null;
   let chatGptPlacementResizeObserver = null;
   let chatGptPlacementResizeTargets = [];
@@ -6533,18 +6529,6 @@
     };
   }
 
-  // Restore any reservations left by an older injected instance.
-  function releaseClaudeInlineControlSlots() {
-    if (!reservedClaudeInlineControls.length) return;
-
-    reservedClaudeInlineControls.forEach(restoreReservedTranslate);
-    reservedClaudeOverflowElements.forEach(restoreReservedOverflow);
-    reservedClaudeInlineControls = [];
-    reservedClaudeInlineShift = 0;
-    reservedClaudeControlOffsets = new Map();
-    reservedClaudeOverflowElements = [];
-  }
-
   function getChatGptFixedBubblePlacement(input) {
     const composerRect = getChatGptPlacementRect(input);
     const inputRect = input.getBoundingClientRect();
@@ -6878,21 +6862,6 @@
     return hasClaudeSideControl && Boolean(
       findClaudeVoiceModeControl(controls) || findClaudeInlineFallbackControl(controls)
     );
-  }
-
-  function restoreReservedTranslate(element) {
-    if (!element) return;
-
-    element.style.translate = element.getAttribute("data-context-generator-original-translate") || "";
-    element.removeAttribute("data-context-generator-original-translate");
-  }
-
-  function restoreReservedOverflow(element) {
-    if (!element) return;
-
-    const originalOverflow = element.getAttribute("data-context-generator-original-overflow") || "";
-    element.style.overflow = originalOverflow;
-    element.removeAttribute("data-context-generator-original-overflow");
   }
 
   function clearLegacyInlineBackup({ keepControlObserver = false } = {}) {
@@ -12691,7 +12660,6 @@
 
   function releaseBubbleSlot() {
     releaseActionClusterSlot();
-    releaseClaudeInlineControlSlots();
   }
 
   function releaseActionClusterSlot() {
