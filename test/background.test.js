@@ -765,7 +765,7 @@ for (const scenario of ["prepared", "replacement", "uncertain lookup"]) {
     const response = await worker.sendTransfer("chatgpt", preparedTab.id, false, null, sourceTab);
     assert.equal(response.ok, false);
     assert.equal(response.code, "paste_unconfirmed");
-    assert.equal(response.diagnostics.error_code, scenario === "uncertain lookup" ? "message_transport_failed" : "destination_tab_closed");
+    assert.equal(response.diagnostics.error_code, scenario === "uncertain lookup" ? "message_reply_missing" : "destination_tab_closed");
     assert.equal(response.diagnostics.message_reply, "transport_failed");
     assert.deepEqual(writeTabs, [failedTab], "a possible draft must not be written to another tab");
     assert.equal(worker.operations.created.length, scenario === "replacement" ? 1 : 0);
@@ -1454,9 +1454,15 @@ clockTest("a timed-out paste and its late acknowledgement cannot create a duplic
 
 clockTest("unconfirmed paste replies never re-send or fall back to another tab", async () => {
   const sourceTab = { id: 9, windowId: 1, index: 0 };
-  for (const reply of [undefined, null, {}, new Error("The message port closed before a response was received"),
-    new Error("A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received"),
-    new Error("Extension context invalidated")]) {
+  for (const [reply, errorCode, messageReply] of [
+    [undefined, "message_reply_missing", "missing"],
+    [null, "message_reply_invalid", "invalid"],
+    [{}, "message_reply_invalid", "invalid"],
+    [new Error("The message port closed before a response was received"), "message_reply_missing", "transport_failed"],
+    [new Error("A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received"), "message_reply_missing", "transport_failed"],
+    [new Error("Extension context invalidated"), "message_transport_failed", "transport_failed"],
+    [new Error("The message port closed before a response was received. PRIVATE"), "message_transport_failed", "transport_failed"]
+  ]) {
     const harness = loadBackgroundForTransferTest({
       sourceTab,
       preparedTab: { id: 41, url: "https://chat.deepseek.com/" },
@@ -1464,8 +1470,9 @@ clockTest("unconfirmed paste replies never re-send or fall back to another tab",
     });
     const response = await harness.sendTransfer("deepseek", 41, true, null, sourceTab);
     assert.equal(response.code, "paste_unconfirmed");
-    assert.equal(response.diagnostics.error_code, reply instanceof Error ? "message_transport_failed" : reply === undefined ? "message_reply_missing" : "message_reply_invalid");
-    assert.equal(response.diagnostics.message_reply, reply instanceof Error ? "transport_failed" : reply === undefined ? "missing" : "invalid");
+    assert.equal(response.diagnostics.error_code, errorCode);
+    assert.equal(response.diagnostics.message_reply, messageReply);
+    assert.doesNotMatch(JSON.stringify(response.diagnostics), /PRIVATE|message port closed|message channel closed|Extension context invalidated/);
     assert.equal(harness.operations.created.length, 0);
     assert.equal(harness.operations.injected.length, 0);
     assert.equal(harness.operations.sent.length, 1);
