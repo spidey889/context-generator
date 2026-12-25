@@ -133,7 +133,7 @@ async function createTelemetrySmokeFixture(repoRoot, databaseEnabled, summaryMod
       if (!databaseEnabled) return;
       await rpcChain;
       const row = (await database.query(`select status, last_stage, failure_reason, summary_verified,
-        received_at::text, summary_confirmed_at::text, model, model_verified, user_no::text, username, diagnostics
+        received_at::text, summary_confirmed_at::text, model, model_verified, user_no::text, username, diagnostics, follow_up_count
         from public.transfers where attempt_id=$1`, [context.attempt_id])).rows[0];
       assert.ok(row, "The installed worker event must reach the database.");
       assert.equal(row.status, "succeeded");
@@ -146,7 +146,8 @@ async function createTelemetrySmokeFixture(repoRoot, databaseEnabled, summaryMod
       assert.ok(terminal.completed_at, "Older worker completion metadata must remain accepted without storing it.");
       const columns = (await database.query(`select column_name from information_schema.columns
         where table_schema='public' and table_name='transfers'`)).rows.map(column => column.column_name);
-      assert.equal(columns.length, 18);
+      assert.equal(columns.length, 19);
+      assert.equal(row.follow_up_count, null, "A pasted but unsent draft must have no follow-up count.");
       assert.ok(!columns.includes("file_size_failure_reason"));
       assert.ok(row.diagnostics, "Installed extension diagnostics must survive the actual relay, Edge and SQL path.");
       assert.deepEqual(row.diagnostics, { ...terminal.diagnostics, location: { country: "unknown", region: "unknown", city: "unknown" } });
