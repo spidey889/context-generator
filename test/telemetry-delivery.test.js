@@ -296,10 +296,16 @@ test("Firefox: consent revocation aborts delivery and drops retries without brea
   await background.ack(event());
   for (let index = 0; index < 20 && !requestSignal; index++) await new Promise(setImmediate);
   assert.ok(requestSignal);
+  background.evaluate(`
+    globalThis.stops = [];
+    chrome.tabs.query = async () => [{id: 1, url: "https://chatgpt.com/c/test"}, {id: 2, url: "https://example.org"}];
+    chrome.tabs.sendMessage = async (id, message) => stops.push([id, message.type]);
+  `);
   consent.granted = false;
   background.listeners.permissionRemoved({ data_collection: ["technicalAndInteraction"] });
   await background.settled();
   assert.equal(requestSignal.aborted, true);
+  assert.deepEqual(structuredClone(background.evaluate("stops")), [[1, "STOP_FOLLOW_UP_OBSERVATION"]]);
   assert.deepEqual(background.shared.local[OUTBOX], []);
   assert.equal((await background.ack(event(2))).ok, false);
 });
@@ -2168,4 +2174,39 @@ test("follow-up totals survive restart separately from a queued transfer and hon
   const declined = worker(send, profile(), NOW, "1.4.6", { granted: false });
   assert.equal((await count(declined, 5)).ok, false);
   assert.equal(sent.length, 2);
+});
+
+test("a missing transfer keeps its count across restart without delaying the terminal report", async () => {
+  const count = { attempt_id: id(1), install_id: id(999), destination_platform: "chatgpt", follow_up_count: 5 };
+  const shared = profile({ [INSTALL]: id(999), [OUTBOX]: [{ deliveryId: id(31), payload: count, queuedAt: NOW }] });
+  const sent = [];
+  const send = async (_, options) => {
+    sent.push(JSON.parse(options.body));
+    return sent.length === 1 ? rejection(503, "telemetry_upstream_unavailable") : success();
+  };
+  const first = worker(send, shared);
+  await first.retry();
+  const retryAt = shared.local[OUTBOX][0].countRetryAt;
+  assert.ok(retryAt > NOW);
+  assert.equal(shared.local[DIAGNOSTICS]?.retry, undefined);
+  const second = worker(send, shared);
+  await second.ack(event(1, { status: "succeeded", lastStage: "completed" }));
+  await second.settled();
+  assert.equal(sent[1].status, "succeeded");
+  assert.equal(shared.local[OUTBOX].length, 1);
+  second.clock.now = retryAt;
+  second.listeners.alarm({ name: "retry-transfer-counts" });
+  await second.settled();
+  assert.deepEqual(sent[2], count);
+  assert.equal(shared.local[OUTBOX].length, 0);
+});
+
+test("expired and displaced counts have their own diagnostics", async () => {
+  const bg = worker(success);
+  await bg.settled();
+  await bg.evaluate(`compactTelemetryOutbox(Array.from({ length: TELEMETRY_OUTBOX_MAX_ENTRIES + 2 }, (_, index) => ({
+    deliveryId: crypto.randomUUID(), queuedAt: Date.now() - (index ? 0 : TELEMETRY_OUTBOX_MAX_AGE_MS),
+    payload: { attempt_id: crypto.randomUUID(), install_id: "${id(999)}", destination_platform: "claude", follow_up_count: 1 }
+  })))`);
+  assert.deepEqual(bg.shared.local[DIAGNOSTICS].counts, { expired_count: 1, overflow_count: 1 });
 });

@@ -56,6 +56,7 @@ const TELEMETRY_OUTBOX_MAX_ENTRIES = 500;
 const TELEMETRY_OUTBOX_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const TELEMETRY_ACTIVE_MAX_AGE_MS = 6 * 60 * 1000;
 const TELEMETRY_DIAGNOSTICS_MAX_ENTRIES = 100;
+const FOLLOW_UP_RETRY_ALARM = "retry-transfer-counts";
 const FOLLOW_UP_ALARM = "flush-transfer-counts";
 const TELEMETRY_RETRY_ALARM = "retry-transfer-telemetry";
 const TELEMETRY_REQUEST_TIMEOUT_MS = 8000;
@@ -442,7 +443,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm?.name === globalThis.CapRemoteControls?.ALARM) remoteControls?.refresh({ proactive: true }).catch(() => {});
   if (alarm?.name === RAW_TRANSCRIPT_EXPIRY_ALARM) expireStoredRawTranscript();
-  if (alarm?.name === TELEMETRY_RETRY_ALARM || alarm?.name === FOLLOW_UP_ALARM) initializeTelemetryDelivery();
+  if (alarm?.name === TELEMETRY_RETRY_ALARM || alarm?.name === FOLLOW_UP_ALARM || alarm?.name === FOLLOW_UP_RETRY_ALARM) initializeTelemetryDelivery();
 });
 
 initializeBackground({ workerWake: true });
@@ -585,6 +586,7 @@ async function clearUnconsentedTelemetry() {
   await chrome.storage.local.set({ [TELEMETRY_OUTBOX_STORAGE_KEY]: [], [TELEMETRY_ACTIVE_STORAGE_KEY]: {} });
   if (chrome.storage.session) await chrome.storage.session.set({ [TELEMETRY_ACTIVE_STORAGE_KEY]: {} });
   await chrome.alarms.clear(FOLLOW_UP_ALARM);
+  await chrome.alarms.clear(FOLLOW_UP_RETRY_ALARM);
   await chrome.alarms.clear(TELEMETRY_RETRY_ALARM);
 }
 
@@ -592,6 +594,11 @@ const activeTelemetryRequests = new Set();
 chrome.permissions?.onRemoved?.addListener(permissions => {
   if (!permissions.data_collection?.includes("technicalAndInteraction")) return;
   for (const controller of activeTelemetryRequests) controller.abort();
+  // Include watchers still awaiting their initial consent response.
+  void chrome.tabs.query({}).then(tabs => Promise.allSettled(tabs
+    .filter(tab => tab.id && getPlatformFromUrl(tab.url))
+    .map(tab => chrome.tabs.sendMessage(tab.id, { type: "STOP_FOLLOW_UP_OBSERVATION" }, { frameId: 0 }))))
+    .catch(() => {});
   initializeTelemetryDelivery();
 });
 
@@ -1312,11 +1319,13 @@ async function compactTelemetryOutbox(entries) {
     }
     const queuedAt = Number.isFinite(entry.queuedAt) ? entry.queuedAt : Date.now();
     if (queuedAt <= Date.now() - TELEMETRY_OUTBOX_MAX_AGE_MS) {
-      await recordTelemetryDiagnostic(payload.status === "started" ? "expired_progress" : "expired_terminal", payload);
+      await recordTelemetryDiagnostic(payload.follow_up_count !== undefined ? "expired_count" : payload.status === "started" ? "expired_progress" : "expired_terminal", payload);
       continue;
     }
     const scope = storedTelemetryScope(entry, payload);
     const revision = { deliveryId: entry.deliveryId, payload, queuedAt,
+      ...(payload.follow_up_count !== undefined && Number.isFinite(entry.countRetryAt)
+        ? { countRetryAt: Math.min(entry.countRetryAt, Date.now() + TELEMETRY_RETRY_MAX_MS) } : {}),
       ...(entry.deliveryScope !== undefined ? { deliveryScope: scope } : {}) };
     const previousIndex = retained.findIndex(item => sameReport(item.payload, payload)
       && storedTelemetryScope(item) === scope);
@@ -1336,7 +1345,7 @@ async function compactTelemetryOutbox(entries) {
     const progressIndex = retained.findIndex(entry => telemetryDeliveryPriority(entry.payload) === 0);
     const confirmationIndex = retained.findIndex(entry => telemetryDeliveryPriority(entry.payload) === 1);
     const removed = retained.splice(countIndex !== -1 ? countIndex : progressIndex !== -1 ? progressIndex : confirmationIndex !== -1 ? confirmationIndex : 0, 1)[0];
-    await recordTelemetryDiagnostic(removed.payload.status !== "started" ? "overflow_terminal"
+    await recordTelemetryDiagnostic(removed.payload.follow_up_count !== undefined ? "overflow_count" : removed.payload.status !== "started" ? "overflow_terminal"
       : removed.payload.summary_proof ? "overflow_confirmation" : "overflow_progress", removed.payload);
   }
   return retained;
@@ -1358,6 +1367,7 @@ async function appendTelemetryOutbox(payload) {
     deliveryId: crypto.randomUUID(),
     payload: mergedPayload,
     queuedAt: previous?.queuedAt ?? Date.now(),
+    ...(previous?.countRetryAt ? { countRetryAt: previous.countRetryAt } : {}),
     ...(TELEMETRY_DELIVERY_SCOPE ? { deliveryScope: TELEMETRY_DELIVERY_SCOPE } : {})
   };
   if (previousIndex === -1) outbox.push(entry);
@@ -1373,7 +1383,12 @@ async function flushTelemetryOutbox() {
   while (true) {
     const next = await enqueueTelemetryWork(async () => {
       // Another transfer may finish while this one is still pasting.
-      const outbox = (await readTelemetryOutbox()).filter(entry => telemetryEntryIsCurrent(entry)
+      const scoped = (await readTelemetryOutbox()).filter(telemetryEntryIsCurrent);
+      // Back off a failed count on its own revision. A missing transfer or
+      // unavailable count RPC must not hold receipts or other attempts.
+      const wake = Math.min(...scoped.map(entry => entry.countRetryAt).filter(at => at > Date.now()));
+      if (Number.isFinite(wake)) await chrome.alarms.create(FOLLOW_UP_RETRY_ALARM, { when: wake });
+      const outbox = scoped.filter(entry => !(entry.countRetryAt > Date.now())
         && ((entry.payload.status !== "started" && entry.payload.follow_up_count === undefined) || !deferredReports.has(entry.payload.attempt_id)
           || (entry.payload.last_stage === "paste_started" && pendingPasteObserved(entry.payload.diagnostics))));
       const diagnostics = await readTelemetryDiagnostics();
@@ -1397,6 +1412,17 @@ async function flushTelemetryOutbox() {
       return;
     }
     if (result.kind === "retry" || result.kind === "configuration") {
+      if (next.payload.follow_up_count !== undefined) {
+        await enqueueTelemetryWork(async () => {
+          const entries = await readTelemetryOutbox();
+          const entry = entries.find(item => item.deliveryId === next.deliveryId && telemetryEntryIsCurrent(item));
+          if (!entry) return; // A newer total already superseded the failed one.
+          entry.countRetryAt = Date.now() + Math.max(TELEMETRY_CONFIG_RETRY_BASE_MS, result.retryAfterMs || 0);
+          await chrome.storage.local.set({ [TELEMETRY_OUTBOX_STORAGE_KEY]: entries });
+          await chrome.alarms.create(FOLLOW_UP_RETRY_ALARM, { when: entry.countRetryAt });
+        });
+        continue;
+      }
       await enqueueTelemetryWork(() => scheduleTelemetryRetry(result));
       return;
     }

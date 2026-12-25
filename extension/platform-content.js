@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-25-follow-ups-v349";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-25-follow-up-guards-v350";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -918,6 +918,11 @@
   }
 
   function handleRuntimeMessage(message, _sender, sendResponse) {
+    if (message?.type === "STOP_FOLLOW_UP_OBSERVATION" && _sender?.id === extensionRuntime.id) {
+      stopFollowUps?.();
+      sendResponse({ ok: true });
+      return false;
+    }
     if (message?.type === "SHOW_USER_NOTICE") {
       let shown = false;
       try { if (_sender?.id === extensionRuntime.id) shown = showUserNotice(message.notice); } catch {}
@@ -1909,13 +1914,14 @@
     const destination = currentPlatform.id;
     const report = async (type, count) => extensionRuntime.sendMessage({ type, transferId, destination, count });
     const day = 24 * 60 * 60 * 1000;
-    let expiry, probe, pending, count = null, expiresAt = Date.now() + day;
+    let expiry, probe, pending, routeTimer, consented = false, count = null, expiresAt = Date.now() + day;
     let path = window.location.pathname;
     const landing = () => DESTINATION_LANDING_PATHS[destination].includes(path.replace(/\/+$/, "") || "/");
     const events = ["keydown", "click", "submit"];
     if (!landing() && !hasSavedSourceConversation()) return;
     function stop() {
       clearTimeout(expiry);
+      clearInterval(routeTimer);
       clearTimeout(probe);
       pending = null;
       carry = "";
@@ -1942,8 +1948,17 @@
       return false;
     }
     stopFollowUps = stop;
+    for (const type of events) addOwnedEventListener(document, type, onAction, true);
+    addOwnedEventListener(window, "pagehide", stop);
+    addOwnedEventListener(window, "popstate", stop);
+    addOwnedEventListener(window.navigation, "navigate", onNavigate);
+    expiry = setTimeout(stop, day);
+    // History API changes may not emit navigate/popstate. Check only the path,
+    // even when the orb is disabled. Never resume after an observed departure.
+    routeTimer = setInterval(() => { if (!current()) stop(); }, 500);
     const consent = await report("CHECK_FOLLOW_UP_CONSENT").catch(() => null);
     if (!consent?.ok || !current()) return stop();
+    consented = true;
 
     // Match only authored user boundaries, never prompt labels or the editor.
     const selector = [...currentPlatform.userRoleSelectors, "[data-role='human']", "[data-role='user']",
@@ -1966,6 +1981,17 @@
           || event.isComposing || event.keyCode === 229 || event.repeat)) return;
       if (!current()) return stop();
       const button = event.type === "click" && event.target?.closest?.("button,[role=button],input[type=submit]");
+      // A failed first send followed by a sidebar selection must not adopt
+      // an older thread even if its first message has exactly the same text.
+      if (count === null && event.type === "click" && event.target?.closest?.("a[href],nav,aside,[role=navigation],[role=link]")) return stop();
+      if (!consented) {
+        // Before permission resolves remember only the gesture, never read
+        // the editor or chat. After approval require the actual matching turn.
+        if (event.type === "submit" || event.type === "keydown" || button) {
+          pending = { before: 0, until: Date.now() + 15000 };
+        }
+        return;
+      }
       if (event.type === "click" && (!button || button.id === BUBBLE_ID
           || button.closest("#" + DESTINATION_SHEET_ID))) return;
       const input = findPlatformInput();
@@ -2008,14 +2034,9 @@
       }
       probe = setTimeout(check, 300);
     }
-    for (const type of events) addOwnedEventListener(document, type, onAction, true);
-    addOwnedEventListener(window, "pagehide", stop);
-    addOwnedEventListener(window, "popstate", stop);
-    addOwnedEventListener(window.navigation, "navigate", onNavigate);
-    expiry = setTimeout(stop, day);
     // The user can send while the worker is still acknowledging the paste.
-    if (hasSavedSourceConversation()) {
-      pending = { draft: carry, before: 0, until: Date.now() + 15000 };
+    if (pending || hasSavedSourceConversation()) {
+      pending = { draft: carry, before: 0, until: pending?.until ?? Date.now() + 15000 };
       check();
     }
   }
