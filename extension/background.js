@@ -56,6 +56,7 @@ const TELEMETRY_OUTBOX_MAX_ENTRIES = 500;
 const TELEMETRY_OUTBOX_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const TELEMETRY_ACTIVE_MAX_AGE_MS = 6 * 60 * 1000;
 const TELEMETRY_DIAGNOSTICS_MAX_ENTRIES = 100;
+const FOLLOW_UP_ALARM = "flush-transfer-counts";
 const TELEMETRY_RETRY_ALARM = "retry-transfer-telemetry";
 const TELEMETRY_REQUEST_TIMEOUT_MS = 8000;
 const TELEMETRY_RETRY_BASE_MS = 30000;
@@ -441,7 +442,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm?.name === globalThis.CapRemoteControls?.ALARM) remoteControls?.refresh({ proactive: true }).catch(() => {});
   if (alarm?.name === RAW_TRANSCRIPT_EXPIRY_ALARM) expireStoredRawTranscript();
-  if (alarm?.name === TELEMETRY_RETRY_ALARM) initializeTelemetryDelivery();
+  if (alarm?.name === TELEMETRY_RETRY_ALARM || alarm?.name === FOLLOW_UP_ALARM) initializeTelemetryDelivery();
 });
 
 initializeBackground({ workerWake: true });
@@ -583,6 +584,7 @@ async function clearUnconsentedTelemetry() {
   summaryProofs.clear();
   await chrome.storage.local.set({ [TELEMETRY_OUTBOX_STORAGE_KEY]: [], [TELEMETRY_ACTIVE_STORAGE_KEY]: {} });
   if (chrome.storage.session) await chrome.storage.session.set({ [TELEMETRY_ACTIVE_STORAGE_KEY]: {} });
+  await chrome.alarms.clear(FOLLOW_UP_ALARM);
   await chrome.alarms.clear(TELEMETRY_RETRY_ALARM);
 }
 
@@ -1316,7 +1318,7 @@ async function compactTelemetryOutbox(entries) {
     const scope = storedTelemetryScope(entry, payload);
     const revision = { deliveryId: entry.deliveryId, payload, queuedAt,
       ...(entry.deliveryScope !== undefined ? { deliveryScope: scope } : {}) };
-    const previousIndex = retained.findIndex(item => item.payload.attempt_id === payload.attempt_id
+    const previousIndex = retained.findIndex(item => sameReport(item.payload, payload)
       && storedTelemetryScope(item) === scope);
     if (previousIndex !== -1 && samePayloadIdentity(retained[previousIndex].payload, payload)) {
       const previous = retained[previousIndex];
@@ -1330,9 +1332,10 @@ async function compactTelemetryOutbox(entries) {
     } else retained.push(revision);
   }
   while (retained.length > TELEMETRY_OUTBOX_MAX_ENTRIES) {
+    const countIndex = retained.findIndex(entry => entry.payload.follow_up_count !== undefined);
     const progressIndex = retained.findIndex(entry => telemetryDeliveryPriority(entry.payload) === 0);
     const confirmationIndex = retained.findIndex(entry => telemetryDeliveryPriority(entry.payload) === 1);
-    const removed = retained.splice(progressIndex !== -1 ? progressIndex : confirmationIndex !== -1 ? confirmationIndex : 0, 1)[0];
+    const removed = retained.splice(countIndex !== -1 ? countIndex : progressIndex !== -1 ? progressIndex : confirmationIndex !== -1 ? confirmationIndex : 0, 1)[0];
     await recordTelemetryDiagnostic(removed.payload.status !== "started" ? "overflow_terminal"
       : removed.payload.summary_proof ? "overflow_confirmation" : "overflow_progress", removed.payload);
   }
@@ -1341,7 +1344,7 @@ async function compactTelemetryOutbox(entries) {
 
 async function appendTelemetryOutbox(payload) {
   const outbox = await readTelemetryOutbox();
-  const previousIndex = outbox.findIndex(entry => telemetryEntryIsCurrent(entry) && entry.payload.attempt_id === payload.attempt_id);
+  const previousIndex = outbox.findIndex(entry => telemetryEntryIsCurrent(entry) && sameReport(entry.payload, payload));
   if (previousIndex !== -1 && !samePayloadIdentity(outbox[previousIndex].payload, payload)) {
     await recordTelemetryDiagnostic("identity_conflict", payload);
     return false;
@@ -1371,7 +1374,7 @@ async function flushTelemetryOutbox() {
     const next = await enqueueTelemetryWork(async () => {
       // Another transfer may finish while this one is still pasting.
       const outbox = (await readTelemetryOutbox()).filter(entry => telemetryEntryIsCurrent(entry)
-        && (entry.payload.status !== "started" || !deferredReports.has(entry.payload.attempt_id)
+        && ((entry.payload.status !== "started" && entry.payload.follow_up_count === undefined) || !deferredReports.has(entry.payload.attempt_id)
           || (entry.payload.last_stage === "paste_started" && pendingPasteObserved(entry.payload.diagnostics))));
       const diagnostics = await readTelemetryDiagnostics();
       if (!outbox.length) return null;
@@ -1411,7 +1414,14 @@ async function flushTelemetryOutbox() {
   }
 }
 
+// A count has its own revision. It must never replace a terminal report or
+// receipt, and the transfer must reach the recorder before its count.
+function sameReport(a, b) {
+  return a.attempt_id === b.attempt_id && (a.follow_up_count === undefined) === (b.follow_up_count === undefined);
+}
+
 function telemetryDeliveryPriority(payload) {
+  if (payload.follow_up_count !== undefined) return -1;
   return payload.status !== "started" ? 2 : payload.summary_proof ? 1 : 0;
 }
 
@@ -1422,6 +1432,7 @@ function samePayloadIdentity(first, second) {
 }
 
 function mergeTelemetryPayloads(previous, next) {
+  if (next.follow_up_count !== undefined) return previous.follow_up_count > next.follow_up_count ? previous : next;
   const terminal = previous.status !== "started";
   const stages = [...TELEMETRY_STAGES];
   const previousProof = sanitizeSummaryConfirmation(previous);
@@ -1484,6 +1495,13 @@ function sanitizeSummaryConfirmation(input) {
 }
 
 function sanitizeStoredTelemetryPayload(payload) {
+  if (payload?.follow_up_count !== undefined) {
+    const { attempt_id, install_id, destination_platform, follow_up_count } = payload;
+    return Object.keys(payload).length === 4 && isUuid(attempt_id) && isUuid(install_id)
+      && TELEMETRY_PLATFORMS.has(destination_platform)
+      && Number.isInteger(follow_up_count) && follow_up_count >= 0 && follow_up_count <= 2147483647
+      ? { attempt_id, install_id, destination_platform, follow_up_count } : null;
+  }
   const keys = new Set(["attempt_id", "install_id", "attempted_at", "source_platform", "destination_platform",
     "character_count", "status", "last_stage", "failure_reason", "extension_version", "summary_proof", "completed_at", "summary_confirmed_at", "model", "reported_model", "diagnostics"]);
   if (!payload || typeof payload !== "object" || Array.isArray(payload) || Object.keys(payload).some(key => !keys.has(key))) return null;
@@ -1650,7 +1668,31 @@ async function setToolbarMessage(tabId, title = "Carry context to another AI") {
 
 chrome.action.onClicked.addListener(handleToolbarClick);
 
+async function reportFollowUps(message, sender) {
+  const destination = getPlatformFromUrl(sender?.tab?.url);
+  if (sender?.id !== chrome.runtime.id || sender.frameId !== 0 || !destination
+      || destination !== message.destination || !isUuid(message.transferId)
+      || TELEMETRY_DELIVERY_SCOPE === null || !await hasTelemetryConsent()) return false;
+  if (message.type === "CHECK_FOLLOW_UP_CONSENT") return true;
+  return enqueueTelemetryWork(async () => {
+    if (!await hasTelemetryConsent()) return false;
+    const payload = sanitizeStoredTelemetryPayload({ attempt_id: message.transferId,
+      install_id: await getOrCreateTelemetryInstallId(), destination_platform: destination,
+      follow_up_count: message.count });
+    if (!payload || !await appendTelemetryOutbox(payload)) return false;
+    // Persist now even if the tab closes. Batch rapid sends into a single total.
+    if (!await chrome.alarms.get(FOLLOW_UP_ALARM)) {
+      await chrome.alarms.create(FOLLOW_UP_ALARM, { delayInMinutes: 1 });
+    }
+    return true;
+  });
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "CHECK_FOLLOW_UP_CONSENT" || message?.type === "REPORT_FOLLOW_UP_COUNT") {
+    reportFollowUps(message, sender).then(ok => sendResponse({ ok }), () => sendResponse({ ok: false }));
+    return true;
+  }
   if (message?.type === "CLAIM_INCOMING_PICKER_WARMUP") {
     const tab = sender?.tab, landing = DESTINATIONS.chatgpt.url, now = Date.now();
     if (sender?.id === chrome.runtime.id && sender.frameId === 0 && typeof sender.documentId === "string" && sender.documentId.length > 0 && sender.url === landing

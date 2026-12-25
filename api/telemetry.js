@@ -65,7 +65,7 @@ async function handler(req, res) {
         apikey: upstreamKey,
         "X-Cap-Context-Relay": relaySecret
       },
-      body: JSON.stringify({ ...validation.payload, diagnostics: { version: 1, ...validation.payload.diagnostics,
+      body: JSON.stringify(validation.payload.follow_up_count !== undefined ? validation.payload : { ...validation.payload, diagnostics: { version: 1, ...validation.payload.diagnostics,
         location: fromHeaders(name => getHeader(req, name)) } })
     }), new Promise((_, reject) => {
       timer = setTimeout(() => { controller.abort(); reject(new Error("telemetry_timeout")); }, RELAY_TIMEOUT_MS);

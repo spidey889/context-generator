@@ -76,7 +76,7 @@ function worker(fetchImpl, shared = profile(), now = NOW, version = "1.4.6", con
         onRemoved: addEvent("permissionRemoved")
       } } : {}),
       action: { onClicked: addEvent("click"), setBadgeBackgroundColor: async () => {}, setBadgeText: async () => {} },
-      alarms: { onAlarm: addEvent("alarm"), clear: async () => true, create: (name, options) => alarms.push({ name, ...options }) },
+      alarms: { onAlarm: addEvent("alarm"), get: async name => alarms.find(a => a.name === name), clear: async () => true, create: (name, options) => alarms.push({ name, ...options }) },
       runtime: {
         id: "fixture-extension",
         getManifest: () => ({ version, ...(consent ? { browser_specific_settings: { gecko: {
@@ -2144,4 +2144,28 @@ test("JSON attempts survive stale source snapshots, durable compaction and worke
   const restarted=worker(async(_url,options)=>{delivered.push(JSON.parse(options.body));return success();},background.shared);
   await restarted.settled(); await restarted.retry();
   assert.deepEqual(delivered.at(-1).diagnostics.json_attempts,[first,final]);
+});
+
+test("follow-up totals survive restart separately from a queued transfer and honor consent", async () => {
+  const shared = profile({ [INSTALL]: id(999) }), sent = [];
+  const send = async (_, options) => { sent.push(JSON.parse(options.body)); return success(); };
+  const bg = worker(send, shared);
+  await bg.settled();
+  const count = (bg, value, frameId = 0) => new Promise(resolve => bg.listeners.message({
+    type: "REPORT_FOLLOW_UP_COUNT", transferId: id(1), count: value, destination: "chatgpt"
+  }, { id: "fixture-extension", frameId, tab: { id: 5, url: "https://chatgpt.com/c/private" } }, resolve));
+  assert.equal((await count(bg, 9, 1)).ok, false);
+  assert.equal((await count(bg, -1)).ok, false);
+  for (const n of [0, 5, 12, 5]) assert.equal((await count(bg, n)).ok, true);
+  assert.equal(shared.local[OUTBOX].length, 1);
+  assert.equal(sent.length, 0);
+  await bg.evaluate('appendTelemetryOutbox(' + JSON.stringify(payload(1, {status:"succeeded",last_stage:"completed"})) + ')');
+  assert.equal(shared.local[OUTBOX].length, 2);
+  const restarted = worker(send, shared);
+  await restarted.retry();
+  assert.equal(sent[0].status, "succeeded");
+  assert.deepEqual(sent[1], { attempt_id: id(1), install_id: id(999), destination_platform: "chatgpt", follow_up_count: 12 });
+  const declined = worker(send, profile(), NOW, "1.4.6", { granted: false });
+  assert.equal((await count(declined, 5)).ok, false);
+  assert.equal(sent.length, 2);
 });

@@ -473,6 +473,21 @@ async function main() {
         checks += await require("./check-request-location-db.js").checkRequestLocation(db, sql);
       } else await db.exec(sql);
     }
+    const transfer = await one("select * from public.transfers where status='succeeded' limit 1");
+    equal(transfer.follow_up_count, null);
+    const recordCount = (count, installId = transfer.install_id, destination = transfer.destination_platform) =>
+      db.query("select public.record_follow_up_count($1,$2,$3,$4)", [transfer.attempt_id, installId, destination, count]);
+    for (const role of ["anon", "authenticated"]) {
+      await rejectsCode(() => asRole(role, () => recordCount(1)), "42501");
+    }
+    const readTransfer = () => one("select * from public.transfers where attempt_id=$1", [transfer.attempt_id]);
+    await asRole("service_role", () => recordCount(0));
+    equal(await readTransfer(), { ...transfer, follow_up_count: 0 });
+    for (const count of [5, 12, 12, 3]) await asRole("service_role", () => recordCount(count));
+    await recordCount(99, "unrelated");
+    await recordCount(99, transfer.install_id, "unrelated");
+    await rejectsCode(() => recordCount(-1), "23514");
+    equal(await readTransfer(), { ...transfer, follow_up_count: 12 });
     const providerDefinition = (await one("select pg_get_functiondef('public.is_valid_provider_failure(jsonb)'::regprocedure) value")).value;
     const providerRules = JSON.parse(providerDefinition.match(/rules constant jsonb := '([^']+)'::jsonb/)[1]);
     const expectedProviderRules = structuredClone(require("../supabase/functions/_shared/provider-failure").schema);
