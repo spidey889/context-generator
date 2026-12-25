@@ -3,7 +3,8 @@
   "private": true,
   "license": "UNLICENSED",
   "devDependencies": {
-    "@electric-sql/pglite": "0.5.8"
+    "@electric-sql/pglite": "0.5.8",
+    "quill": "2.0.3"
   },
   "scripts": {
     "models:sync": "node scripts/sync-summary-models.js",

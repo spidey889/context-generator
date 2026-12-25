@@ -8187,6 +8187,10 @@ test("Firefox: contenteditable paste preserves line breaks without treating text
     hooks.formatFirefoxContentEditableHtml("Heading\n\nUse <code> & continue"),
     "Heading<br><br>Use &lt;code&gt; &amp; continue"
   );
+  assert.equal(
+    hooks.formatFirefoxContentEditableHtml("Heading\r\n\r\nUse <code> & continue\n\tIndented", true),
+    "<p>Heading</p><p><br></p><p>Use &lt;code&gt; &amp; continue</p><p>\tIndented</p>"
+  );
 });
 
 test("startup clears stale Claude placement transform reservations", () => {
