@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-24-reservation-cleanup-v348";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-25-follow-ups-v349";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -683,6 +683,7 @@
   let sourceScrollTargetsCache = null;
   let chatGptConversationScrollRootCache = null;
   let instanceActive = true;
+  let stopFollowUps = null;
   const ownedTimeouts = new Set();
   const ownedIntervals = new Set();
   const ownedAnimationFrames = new Set();
@@ -808,6 +809,7 @@
     editorVerificationCache = null;
     releaseCancelledDestinationClose();
     instanceActive = false;
+    stopFollowUps?.();
     clearPickerJsonCapture();
     sourceReplySnapshot = null;
     if (activeTransferTrace) activeTransferTrace.expired = true;
@@ -1107,6 +1109,8 @@
           // private telemetry observations in the separate diagnostics field.
           sendResponse({ ok: true, timing: { pasteMs, ...timing }, diagnostics: diagnostics || null,
             ...(userSent ? { userSent: true } : {}) });
+          // Send the paste acknowledgement before doing any optional analytics.
+          void watchFollowUps(message.transferId, message.text).catch(() => {});
         })
         .catch((error) => {
           if (released) return;
@@ -1247,6 +1251,7 @@
       getConversationRole,
       showContextTransferFailure,
       pasteIntoPlatform,
+      watchFollowUps,
       editorContainsText,
       findReadyPlatformInput,
       waitForEditorText,
@@ -1894,6 +1899,125 @@
     // Release visible UI and block local writes synchronously; no worker,
     // telemetry or network acknowledgement belongs on this critical path.
     for (const id of ids) cancelLocalTransfer(id, { notifyWorker: true });
+  }
+
+  // Observe only the document that received the verified paste. Nothing ties a
+  // future document to this chat safely without retaining a conversation key.
+  async function watchFollowUps(transferId, carry) {
+    stopFollowUps?.();
+    if (!transferId || !carry || !instanceActive) return;
+    const destination = currentPlatform.id;
+    const report = async (type, count) => extensionRuntime.sendMessage({ type, transferId, destination, count });
+    const day = 24 * 60 * 60 * 1000;
+    let expiry, probe, pending, count = null, expiresAt = Date.now() + day;
+    let path = window.location.pathname;
+    const landing = () => DESTINATION_LANDING_PATHS[destination].includes(path.replace(/\/+$/, "") || "/");
+    const events = ["keydown", "click", "submit"];
+    if (!landing() && !hasSavedSourceConversation()) return;
+    function stop() {
+      clearTimeout(expiry);
+      clearTimeout(probe);
+      pending = null;
+      carry = "";
+      for (const type of events) removeOwnedEventListener(document, type, onAction, true);
+      removeOwnedEventListener(window, "pagehide", stop);
+      removeOwnedEventListener(window, "popstate", stop);
+      removeOwnedEventListener(window.navigation, "navigate", onNavigate);
+      if (stopFollowUps === stop) stopFollowUps = null;
+    }
+    function onNavigate(event) {
+      if (!event.destination?.url) return;
+      const next = new URL(event.destination.url, window.location.href);
+      if (next.pathname !== path && !(landing() && count === null && pending && Date.now() <= pending.until)) stop();
+    }
+    function current() {
+      if (!instanceActive || stopFollowUps !== stop || Date.now() >= expiresAt) return false;
+      if (window.location.pathname === path) return true;
+      // The initial send turns a blank landing page into a saved chat.
+      if (count === null && pending && Date.now() <= pending.until && landing() && hasSavedSourceConversation()) {
+        path = window.location.pathname;
+        return true;
+      }
+      stop();
+      return false;
+    }
+    stopFollowUps = stop;
+    const consent = await report("CHECK_FOLLOW_UP_CONSENT").catch(() => null);
+    if (!consent?.ok || !current()) return stop();
+
+    // Match only authored user boundaries, never prompt labels or the editor.
+    const selector = [...currentPlatform.userRoleSelectors, "[data-role='human']", "[data-role='user']",
+      "[data-message-author-role='user']", "[data-testid='user-message']"].join(",");
+    function turns() {
+      return Array.from(document.querySelectorAll(selector)).filter(el =>
+        el.matches(selector) && !el.parentElement?.closest(selector) && !el.closest("nav,aside,form,[contenteditable=true]")
+        && getConversationRole(el) === "User" && isVisible(el));
+    }
+    const normalize = text => text.replace(/\s+/gu, " ").trim();
+    carry = normalize(carry);
+    if (!carry) return stop();
+
+    // No permanent mutation observer or polling while the AI streams. A trusted
+    // action only arms a short check. The composer must have moved on from
+    // the draft (it can already contain new typing) and a matching turn must appear.
+    function onAction(event) {
+      if (!event.isTrusted) return;
+      if (event.type === "keydown" && (event.key !== "Enter" || event.shiftKey
+          || event.isComposing || event.keyCode === 229 || event.repeat)) return;
+      if (!current()) return stop();
+      const button = event.type === "click" && event.target?.closest?.("button,[role=button],input[type=submit]");
+      if (event.type === "click" && (!button || button.id === BUBBLE_ID
+          || button.closest("#" + DESTINATION_SHEET_ID))) return;
+      const input = findPlatformInput();
+      if (!input) return;
+      if (button) {
+        const surface = input.closest("form") || findComposerSurfaceElement(input);
+        if (!surface?.contains(button)) return;
+      } else if (event.type === "submit" ? event.target !== input.closest("form")
+        : event.target !== input && !input.contains(event.target)) return;
+      const draft = normalize(getElementText(input));
+      if (!draft || (count === null && !draft.includes(carry))) return;
+      const before = turns();
+      if (count === null && before.length) return;
+      if (pending?.draft === draft && pending.before === before.length && Date.now() < pending.until) return;
+      pending = { draft, before: before.length, last: before.at(-1), until: Date.now() + 15000 };
+      clearTimeout(probe);
+      probe = setTimeout(check, 80);
+    }
+    function check() {
+      if (!current()) return stop();
+      if (!pending || Date.now() > pending.until) { pending = null; return; }
+      const users = turns();
+      const last = users.at(-1);
+      const input = findPlatformInput();
+      if (hasSavedSourceConversation() && input && normalize(getElementText(input)) !== pending.draft
+          && users.length === pending.before + 1 && last !== pending.last
+          && normalize(getCleanVisibleText(last, SHORT_TURN_CONTROL_SELECTOR, true)) === pending.draft) {
+        pending = null;
+        if (count === null) {
+          carry = "";
+          expiresAt = Date.now() + day;
+          clearTimeout(expiry);
+          expiry = setTimeout(stop, day);
+          count = 0;
+        } else count++;
+        report("REPORT_FOLLOW_UP_COUNT", count).then(reply => {
+          if (!reply?.ok) stop();
+        }, stop);
+        return;
+      }
+      probe = setTimeout(check, 300);
+    }
+    for (const type of events) addOwnedEventListener(document, type, onAction, true);
+    addOwnedEventListener(window, "pagehide", stop);
+    addOwnedEventListener(window, "popstate", stop);
+    addOwnedEventListener(window.navigation, "navigate", onNavigate);
+    expiry = setTimeout(stop, day);
+    // The user can send while the worker is still acknowledging the paste.
+    if (hasSavedSourceConversation()) {
+      pending = { draft: carry, before: 0, until: Date.now() + 15000 };
+      check();
+    }
   }
 
   function getConversationIdentity(location) {

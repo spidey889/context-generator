@@ -9486,3 +9486,76 @@ clockTest("an in-flight picker paste belongs to its original source chat, not me
     assert.equal(send.clicks, 0, mode);
   }
 });
+
+test("follow-up totals start at confirmed send, exclude edits, and go past ten only in the original chat", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+  const elements = [editor], reports = [];
+  const hooks = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: message => {
+    if (message.type === "REPORT_FOLLOW_UP_COUNT") reports.push(message);
+    return { ok: true };
+  } });
+  const enter = () => hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
+  const send = text => {
+    editor.value = text;
+    enter(); enter();
+    editor.value = "";
+    elements.push(new FakeElement({ text, attrs: { "data-message-author-role": "user" } }));
+    t.mock.timers.tick(200);
+  };
+  editor.value = "private summary";
+  await hooks.watchFollowUps("transfer", editor.value);
+  enter();
+  t.mock.timers.tick(16000);
+  assert.equal(reports.length, 0);
+  enter();
+  hooks.navigate("/c/test");
+  editor.value = "";
+  elements.push(new FakeElement({ text: "private summary", attrs: { "data-message-author-role": "user" } }));
+  t.mock.timers.tick(200);
+  assert.deepEqual(reports.map(m => m.count), [0]);
+  elements.push(new FakeElement({ text: "answer", attrs: { "data-message-author-role": "assistant" } }));
+  editor.value = "edit";
+  enter();
+  elements[1].innerText = "edit";
+  editor.value = "";
+  t.mock.timers.tick(500);
+  assert.equal(reports.length, 1);
+  for (let n = 1; n <= 12; n++) send("same follow-up");
+  assert.deepEqual(reports.map(m => m.count), Array.from({length:13}, (_, i) => i));
+  assert.ok(!JSON.stringify(reports).includes("private"));
+  hooks.navigate("/c/other");
+  hooks.navigate("/c/test");
+  send("different chat");
+  assert.equal(reports.length, 13);
+});
+
+test("follow-up window starts with send, closes at 24 hours and requires consent", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
+  const day = 86400000;
+  for (const granted of [false, true]) {
+    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    const elements = [editor], counts = [];
+    const hooks = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: message => {
+      if (message.type === "REPORT_FOLLOW_UP_COUNT") counts.push(message.count);
+      return { ok: granted };
+    } });
+    await hooks.watchFollowUps("transfer", "summary");
+    const send = text => {
+      editor.value = text;
+      hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
+      if (text === "summary") hooks.navigate("/c/continuous");
+      elements.push(new FakeElement({ text, attrs: { "data-role": "user" } }));
+      editor.value = "already typing again";
+      t.mock.timers.tick(100);
+    };
+    t.mock.timers.tick(3600000);
+    send("summary");
+    t.mock.timers.tick(day - 1000);
+    send("still inside");
+    t.mock.timers.tick(1000);
+    send("expired");
+    assert.deepEqual(counts, granted ? [0, 1] : []);
+    hooks.dispatchReload();
+  }
+});

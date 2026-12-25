@@ -13,6 +13,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
   Safe dispatch/failure/completion/skip observations report key slot and clock, without recording transcript or credentials. A backend-only expansion of the existing deadlines would outlive older workers; no clocks or receipt schema changed.
   Controlled fixtures exercise exact boundaries through 3M, 8M parts and signed final consolidation, retries, cancellation, hard failures and exhausted budgets. Live provider timing and the deployed telemetry connection are not established by these checks.
 
+## 2026-12-25
+
+- **Count follow-ups after a transfer (#530).** Replace the proposed ten-message milestone with the highest observed total per transfer, including short continuations and counts above ten.
+  Start with the sent context and observe the same open chat for up to 24 hours. Leave unconfirmed sends blank and keep follow-up reports separate from success counts and signed receipts.
+  A reload ends observation to avoid retaining chat identifiers. A partial count cannot establish abandonment or summary quality.
+  Synthetic checks cover consent, matching turns, repeated text, edits, navigation, expiry and delivery retries. Live provider markup remains unverified.
+
 ## 2026-12-21
 
 - **Expose tab and paste delays in saved diagnostics.** Local timing marks previously required access to the tester's browser. Existing event lists now distinguish worker receipt, placement, browser creation, reply, handoff and prepared-tab checks without sending tab IDs or chat contents.

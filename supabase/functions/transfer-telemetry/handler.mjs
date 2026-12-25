@@ -51,7 +51,7 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
     if (!payload && !providerEvent) return failure(400, "invalid_payload");
     if (location !== undefined) {
       const safe = globalThis.CapRequestLocation.validate(location);
-      if (!payload || !safe) return failure(400, "invalid_payload");
+      if (!payload || payload.follow_up_count !== undefined || !safe) return failure(400, "invalid_payload");
       payload.diagnostics = { ...payload.diagnostics, location: safe };
     }
 
@@ -76,7 +76,11 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
         auth: { persistSession: false, autoRefreshToken: false },
         global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(rpcTimeoutMs) }) }
       });
-      const { error } = await deadline(supabase.rpc(providerEvent ? "record_provider_failure" : "record_transfer_event", providerEvent ? {
+      const count = payload?.follow_up_count;
+      const { error } = await deadline(count !== undefined ? supabase.rpc("record_follow_up_count", {
+        p_attempt_id: payload.attempt_id, p_install_id: payload.install_id,
+        p_destination_platform: payload.destination_platform, p_count: count
+      }) : supabase.rpc(providerEvent ? "record_provider_failure" : "record_transfer_event", providerEvent ? {
         p_event: providerEvent,
         ...(providerContext ? { p_context: providerContext } : {})
       } : {

@@ -217,3 +217,28 @@ clockTest("Redis failures/timeouts fall back to bounded local limits without los
   assert.equal(timeout.allowed, true); assert.equal(timeout.tracking, "local");
   resetTelemetryRateLimitForTests();
 });
+
+test("follow-up totals use a closed payload and only the count RPC", async t => {
+  relayEnv(t);
+  const edge = await edgeHarness();
+  global.fetch = async (_, options) => edge.send(options.body);
+  const headers = { "content-type": "application/json", "x-cap-context-client": "cap-context-extension/1" };
+  const { attempt_id, install_id, destination_platform } = payload();
+  const base = { attempt_id, install_id, destination_platform, follow_up_count: 0 };
+  for (const n of [0, 5, 12]) {
+    const res = response();
+    await relay({ method: "POST", headers, body: { ...base, follow_up_count: n } }, res);
+    assert.equal(res.code, 204);
+    assert.equal(edge.calls.at(-1).name, "record_follow_up_count");
+    assert.deepEqual(edge.calls.at(-1).args, { p_attempt_id: attempt_id, p_install_id: install_id,
+      p_destination_platform: destination_platform, p_count: n });
+  }
+  for (const extra of [{ text: "private" }, { diagnostics: {} }, { status: "succeeded" },
+    ...[-1, 2.5, "5", null, 2147483648].map(follow_up_count => ({ follow_up_count }))]) {
+    const res = response(), body = { ...base, ...extra };
+    await relay({ method: "POST", headers, body }, res);
+    assert.equal(res.code, 400);
+    assert.equal((await edge.send(body)).status, 400);
+  }
+  assert.equal(edge.calls.length, 3);
+});
