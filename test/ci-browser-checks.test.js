@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { getBrowserChecks, childEnvironment, runCheck, runChecks } = require("../scripts/run-ci-browser-checks");
+const { BROWSER_SLOTS, getBrowserChecks, childEnvironment, runCheck, runChecks } = require("../scripts/run-ci-browser-checks");
 const { startFixtureServer } = require("../scripts/run-extension-smoke");
 
 test("regular CI includes the installed emergency-control flow", () => {
@@ -211,11 +211,12 @@ test("native-input fixtures wait for both workers and run alone before the queue
   assert.equal((await running).every(result => result.passed), true);
 });
 
-test("three isolated worker slots drain before exclusive input and run every case after failure", async () => {
+test("configured browser slots drain before exclusive input and run every case after failure", async () => {
   const active = new Set();
   const checked = [];
   let max = 0;
-  const cases = ["one", "fails", "three", "native", "after"].map(id => ({ id, name: id, exclusive: id === "native" }));
+  const workers = Array.from({ length: BROWSER_SLOTS }, (_, i) => `worker-${i}`);
+  const cases = ["fails", ...workers, "native", "after"].map(id => ({ id, name: id, exclusive: id === "native" }));
   const results = await runChecks(cases, async item => {
     active.add(item.id);
     checked.push(item.id);
@@ -227,9 +228,9 @@ test("three isolated worker slots drain before exclusive input and run every cas
       if (item.id === "fails") throw new Error("fixture failed");
       return { ...item, passed: true };
     } finally { active.delete(item.id); }
-  }, { concurrency: 3 });
-  assert.equal(max, 3);
+  }, { concurrency: BROWSER_SLOTS });
+  assert.equal(max, BROWSER_SLOTS);
   assert.deepEqual(checked, cases.map(item => item.id));
-  assert.deepEqual(results.map(item => item.passed), [true, false, true, true, true]);
-  assert.equal(results[1].reason, "fixture failed");
+  assert.deepEqual(results.map(item => item.passed), cases.map(item => item.id !== "fails"));
+  assert.equal(results[0].reason, "fixture failed");
 });

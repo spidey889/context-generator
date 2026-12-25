@@ -3,6 +3,7 @@ const path = require("node:path");
 const os = require("node:os");
 const { spawn } = require("node:child_process");
 
+const BROWSER_SLOTS = 3;
 const ROOT = path.resolve(__dirname, "..");
 const ARTIFACT_ROOT = path.join(ROOT, ".test-artifacts/browser-smoke");
 const check = (id, name, seconds, env = {}) => ({ id, name, timeoutMs: seconds * 1000, env });
@@ -225,7 +226,7 @@ async function main() {
         try { return await runCheck(item, index, { signal: controller.signal }); }
         finally { active--; }
       },
-      { concurrency: 3, signal: controller.signal, onResult: report });
+      { concurrency: BROWSER_SLOTS, signal: controller.signal, onResult: report });
   } finally {
     resourceSummary = stopSampling();
     process.off("SIGINT", cancel);
@@ -234,7 +235,7 @@ async function main() {
   fs.mkdirSync(ARTIFACT_ROOT, { recursive: true });
   fs.writeFileSync(path.join(ARTIFACT_ROOT, "results.json"), JSON.stringify(results, null, 2) + "\n");
   const summary = [
-    "### Brave fixtures (three isolated displays)",
+    `### Brave fixtures (isolated displays: ${BROWSER_SLOTS})`,
     "",
     "| Check | Result | Seconds |",
     "| --- | --- | ---: |",
@@ -251,4 +252,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });
-module.exports = { getBrowserChecks, childEnvironment, runCheck, runChecks };
+module.exports = { BROWSER_SLOTS, getBrowserChecks, childEnvironment, runCheck, runChecks };
