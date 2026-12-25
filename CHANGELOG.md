@@ -6,6 +6,15 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-26
 
+### Hidden helper text in empty composers (#182)
+
+- The earlier verification fix (#211) still let hidden helper text block the first paste.
+- The installed Firefox extension showed “Your draft is safe” and made zero writes on a local ChatGPT-style editor with only a hidden span.
+- The first paste now checks that the rendered editor is empty and the hidden text stays unchanged through focus. Native insertion starts beside the helper.
+- A hidden copy of the incoming carry, changed text, visible drafts and inline images still receive draft protection. Recovery checks remain conservative.
+- Local Firefox verified one exact visible paste with the helper intact. Moving the carry into a hidden child during verification left Copy Summary available without a second insertion.
+- Offline tests exercise Firefox and Chromium command paths. The fixture does not establish how often hosted editors contain these helpers.
+
 ### Firefox Gemini line breaks (#184)
 
 - Firefox could report a successful paste while adding blank lines to code and other multiline drafts.
