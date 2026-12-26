@@ -2895,7 +2895,8 @@ clockTest("DeepSeek activation never replays an acknowledged carry into a hidden
       const clearOld = ["hidden-clear", "same-editor-clear"].includes(scenario) || duringOwnership;
       successor.setAttribute("data-display", "none");
       const elements = [old, successor, send], writes = [];
-      let activated = false, changedDuringCheck = false;
+      let activated = false, changedDuringCheck = false, beforeChange, afterChange;
+      const recoveryFocus = [];
       const revealSuccessor = () => {
         old.setAttribute("data-display", "none");
         successor.removeAttribute("data-display");
@@ -2905,7 +2906,7 @@ clockTest("DeepSeek activation never replays an acknowledged carry into a hidden
         runtimeSendMessage: async message => {
           if (activated && duringOwnership && !changedDuringCheck && message.type === "CHECK_TRANSFER_ACTIVE") {
             changedDuringCheck = true;
-            assert.equal(hooks.findReadyPlatformInput(), old);
+            beforeChange = hooks.findReadyPlatformInput();
             if (scenario === "hidden-during-ownership") {
               revealSuccessor();
             } else {
@@ -2915,8 +2916,8 @@ clockTest("DeepSeek activation never replays an acknowledged carry into a hidden
               }
               successor.removeAttribute("data-display");
               // A connected, visible but lower-ranked old composer is not the current writer.
-              assert.equal(hooks.findReadyPlatformInput(), successor);
             }
+            afterChange = hooks.findReadyPlatformInput();
           }
           return { ok: true };
         }
@@ -2946,6 +2947,8 @@ clockTest("DeepSeek activation never replays an acknowledged carry into a hidden
       if (scenario === "hidden-successor-draft") successor.value = "Keep this independently restored draft";
       old.onValueSet = () => writes.push("old");
       successor.onValueSet = () => writes.push("successor");
+      old.focus = () => recoveryFocus.push("old");
+      successor.focus = () => recoveryFocus.push("successor");
       activated = true;
       hooks.setVisibility("visible");
       await hooks.delay(1800);
@@ -2960,8 +2963,16 @@ clockTest("DeepSeek activation never replays an acknowledged carry into a hidden
       } else {
         assert.equal(fallback, null, "Do not show a failed-paste modal for verified delivery: " + scenario);
       }
-      if (duringOwnership) assert.equal(changedDuringCheck, true);
-      if (recoverInSuccessor && duringOwnership) assert.equal(old.clicks, 1, "Never focus the stale writer after ownership returns");
+      // Transport errors are caught by recovery, so assert outside the message stub.
+      if (duringOwnership) {
+        assert.equal(changedDuringCheck, true);
+        assert.equal(beforeChange, old, scenario);
+        assert.equal(afterChange, successor, scenario);
+        if (recoverInSuccessor) {
+          assert.equal(old.clicks, 1, "Never click the stale writer during recovery");
+          assert.deepEqual(recoveryFocus, ["successor"], scenario);
+        }
+      }
       assert.equal(send.clicks, 0);
       hooks.teardownContextGeneratorInstance();
     }
