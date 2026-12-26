@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-prewrite-helper-v352";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-whitespace-helper-v353";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -4588,8 +4588,13 @@
     return false;
   }
 
+  function hasBlankRenderedRichText(element) {
+    return element.isContentEditable && !(element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement)
+      && typeof element.innerText === "string" && !element.innerText.trim();
+  }
+
   function initialHiddenHelper(element, incoming) {
-    if (!element.isContentEditable || element.innerText !== "") return null;
+    if (!hasBlankRenderedRichText(element)) return null;
     const raw = element.textContent;
     if (!raw?.trim()) return null;
     // textContent omits block and <br> boundaries. Never replay a hidden carry.
@@ -4599,8 +4604,12 @@
   function editorHasExistingDraft(element, helper = null) {
     // Only ignore the same hidden text seen before focus, before the first
     // possible write. Restored drafts and recovery writes remain conservative.
-    const unchangedHelper = helper !== null && element.innerText === "" && element.textContent === helper;
-    if (!unchangedHelper && getElementText(element).trim()) return true;
+    const blankRendered = hasBlankRenderedRichText(element);
+    const unchangedHelper = helper !== null && blankRendered && element.textContent === helper;
+    // Layout whitespace can make innerText truthy without exposing hidden
+    // text. Keep the raw draft check when no original helper is eligible.
+    const draft = blankRendered ? element.textContent : getElementText(element);
+    if (!unchangedHelper && draft?.trim()) return true;
     // A rich editor can contain a user’s inline image without any text.
     // Ignore hidden placeholders and button icons; never inspect outside the editor.
     return Boolean(element.isContentEditable && Array.from(element.querySelectorAll("img")).some(image =>
@@ -4861,7 +4870,7 @@
     const range = document.createRange();
     range.selectNodeContents(element);
     // Insert beside a hidden helper instead of selecting and deleting it.
-    if (element.innerText === "" && element.textContent?.trim()) range.collapse(false);
+    if (hasBlankRenderedRichText(element) && element.textContent?.trim()) range.collapse(false);
     selection.removeAllRanges();
     selection.addRange(range);
     return range;

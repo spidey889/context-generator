@@ -4341,6 +4341,68 @@ clockTest("a hidden helper stays eligible only through confirmed pre-write compo
   }
 });
 
+clockTest("whitespace-only rendered helpers preserve native insertion and hidden draft protection", async () => {
+  const carry = "Keep the complete deployment plan and every decision.";
+  const helper = "Native hidden helper.";
+  const whitespace = "\n \t\u00a0\n";
+  for (const [userAgent, before, focused, raw, focusedRaw, success] of [
+    ["Chrome", whitespace, whitespace, helper, helper, true],
+    ["Firefox/146", whitespace, whitespace, helper, helper, true],
+    ["Chrome", "", whitespace, helper, helper, true],
+    ["Firefox/146", "", whitespace, helper, helper, true],
+    ["Chrome", whitespace, whitespace, carry.replaceAll(" ", ""), carry.replaceAll(" ", ""), false],
+    ["Firefox/146", "", whitespace, helper, "Changed hidden draft.", false],
+    ["Chrome", whitespace, whitespace, helper, "Changed hidden draft.", false],
+    ["Chrome", whitespace, "My visible draft.", helper, helper, false],
+    ["Chrome", whitespace, whitespace, "", "", true]
+  ]) {
+    const label = JSON.stringify([userAgent, before, focused, raw, focusedRaw]);
+    const editor = new FakeElement({ attrs: { id: "prompt-textarea", contenteditable: "true", role: "textbox" } });
+    editor.isContentEditable = true;
+    editor.innerText = before;
+    const hidden = new FakeElement({ text: raw, attrs: { "data-display": "none" } });
+    editor.appendChild(hidden);
+    // A real <br> contributes rendered whitespace, not raw textContent.
+    let inserted = "";
+    Object.defineProperty(editor, "textContent", { get: () => hidden.textContent + inserted,
+      set: () => { throw new Error("Unexpected direct DOM fallback"); } });
+    const hooks = loadPlatformContent([editor], "chatgpt.com", { userAgent });
+    installRecoveryDialogDom(hooks);
+    editor.focus = () => {
+      hooks.document.activeElement = editor;
+      if (!inserted) {
+        editor.innerText = focused;
+        hidden.textContent = focusedRaw;
+      }
+    };
+    const writes = [];
+    let collapsed = false;
+    hooks.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+    hooks.document.createRange = () => ({
+      selectNodeContents() { collapsed = false; },
+      collapse(start) { collapsed = !start; }
+    });
+    hooks.document.execCommand = (command, _ui, text) => {
+      writes.push(command);
+      // A selection of all contents would replace the existing hidden node.
+      if (!collapsed) hidden.textContent = "";
+      inserted = text;
+      editor.innerText = text;
+      hooks.dispatchDocumentEvent("input", { target: editor, isTrusted: true });
+      return true;
+    };
+    const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+      type: "PASTE_CONTEXT", destination: "chatgpt", text: carry, transferId: "whitespace-hidden-helper"
+    }, {}, resolve));
+    assert.equal(reply.ok, success, label);
+    assert.deepEqual(writes, success ? [userAgent.startsWith("Firefox") ? "insertHTML" : "insertText"] : [], label);
+    assert.equal(editor.innerText, success ? carry : focused, label);
+    assert.equal(hidden.textContent, focusedRaw, label);
+    if (!success) assert.equal(reply.diagnostics.error_code, "editor_has_draft", label);
+    hooks.teardownContextGeneratorInstance();
+  }
+});
+
 clockTest("paste cannot report success when final focus replaces the verified composer", async () => {
   const oldEditor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
   const newEditor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
