@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-runtime-update-v351";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-prewrite-helper-v352";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -3979,6 +3979,7 @@
     let editor = null;
     let verified = false;
     let writing = false;
+    let writeAttempted = false;
     let userHandled = false, userSent = false;
     let retentionReported = false, pageRemounted = false;
     let cancelled = false;
@@ -4037,6 +4038,9 @@
       get userHandled() { return userHandled; },
       get userSent() { return userSent; },
       get hasVerifiedDraft() { return verified; },
+      // Set immediately before a native or DOM edit, even when it throws.
+      get hasAttemptedWrite() { return writeAttempted; },
+      markWriteAttempted() { writeAttempted = true; },
       get pageRemounted() { return pageRemounted || Boolean(verified && editor && !editor.isConnected); },
       reportRetention(event, reason = null, cause = null) {
         if (retentionReported) return;
@@ -4116,6 +4120,8 @@
     const verifyTimeoutMs = destination.pasteVerifyTimeoutMs || PASTE_VERIFY_TIMEOUT_MS;
     const stabilityMs = destination.pasteStabilityMs || 0;
     let sawInput = false;
+    let allowInitialHelper = true;
+    const initialHelpers = new WeakMap();
     let composerWaitMs = null;
     let lastError = null;
     const diagnostics = guard?.diagnostics;
@@ -4164,7 +4170,6 @@
       if (input) {
         composerWaitMs ??= Date.now() - startedAt;
         guard?.pin();
-        const firstEditor = !sawInput;
         sawInput = true;
         observe({ composer_wait_ms: composerWaitMs, editor_connected: input.isConnected,
           editor_kind: input instanceof HTMLTextAreaElement ? "textarea" : input instanceof HTMLInputElement ? "input" : input.isContentEditable ? "contenteditable" : "other",
@@ -4174,7 +4179,14 @@
         guard?.observe(input);
         // A partial paste and a user draft can look alike. Let destination
         // recovery/manual copy handle either without replacing nonempty text.
-        const helper = firstEditor && !alreadyPasted ? initialHiddenHelper(input, text) : null;
+        let helper = null;
+        if (allowInitialHelper && !alreadyPasted && !guard.hasAttemptedWrite && !guard.hasVerifiedDraft) {
+          // A pre-write retirement may reveal another empty composer. Keep
+          // each candidate's original helper so refocus cannot bless new text.
+          if (!initialHelpers.has(input)) initialHelpers.set(input, initialHiddenHelper(input, text));
+          helper = initialHelpers.get(input);
+        }
+        allowInitialHelper = false;
         if (!alreadyPasted && editorHasExistingDraft(input, helper)) {
           observe({ draft_present: true });
           throw createDiagnosticError(`${destination.name} editor already contains an unsent draft. Use an empty chat or copy the context manually.`, "editor_has_draft");
@@ -4187,8 +4199,13 @@
             observe({ editor_insert_attempted: true });
             guard?.reportCheckpoint?.("insert_started");
             mayHaveDraft = guard.insert(input, false, helper) !== false;
-            // Focus can retire this candidate before any write. Rediscover the
-            // usable sibling rather than verifying an editor we never changed.
+            // A confirmed pre-write refusal is not a readback. In particular,
+            // hidden helper text is not evidence of an ambiguous insertion yet.
+            if (!mayHaveDraft && !guard.hasAttemptedWrite && !guard.hasVerifiedDraft) {
+              allowInitialHelper = true;
+              await delay(PASTE_RETRY_INTERVAL_MS);
+              continue;
+            }
             if (!mayHaveDraft && isInertEditor(input)) continue;
           }
 
@@ -4580,8 +4597,8 @@
   }
 
   function editorHasExistingDraft(element, helper = null) {
-    // Only ignore the same hidden text seen before focus on the first attempt.
-    // Restored drafts and all recovery writes retain the conservative check.
+    // Only ignore the same hidden text seen before focus, before the first
+    // possible write. Restored drafts and recovery writes remain conservative.
     const unchangedHelper = helper !== null && element.innerText === "" && element.textContent === helper;
     if (!unchangedHelper && getElementText(element).trim()) return true;
     // A rich editor can contain a user’s inline image without any text.
@@ -4625,6 +4642,7 @@
     if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
       const valueSetter = Object.getOwnPropertyDescriptor(element.constructor.prototype, "value")?.set;
       guard?.check();
+      guard?.markWriteAttempted();
       valueSetter?.call(element, text);
       observe({ insertion_method: "value_setter" });
       if (isInertEditor(element) || (destination.id === "chatgpt" && isRetiredMountedPasteEditor(element))) return true;
@@ -4638,8 +4656,9 @@
       selectEditorContents(element);
       const html = formatFirefoxContentEditableHtml(text, destination.id === "gemini" && element.matches(".ql-editor"));
       guard?.check();
+      if (!canWriteEditor(element, guard)) return false;
       writeAttempted = true;
-      const { applied, emittedInput } = runNativeEditorInsert(element, "insertHTML", html);
+      const { applied, emittedInput } = runNativeEditorInsert(element, "insertHTML", html, guard);
       // Synchronous native handlers can retire this node. Do not dispatch a
       // second edit request into a retired editor; verify its successor above.
       if (destination.id === "chatgpt" && isRetiredMountedPasteEditor(element)) return true;
@@ -4654,8 +4673,8 @@
 
     if (destination?.id === "chatgpt") {
       observe({ insertion_method: "chatgpt" });
-      setChatGptEditorText(element, text, guard, singleWrite);
-      return true;
+      // Firefox may already have tried its HTML edit before this fallback.
+      return setChatGptEditorText(element, text, guard, singleWrite) !== false || writeAttempted;
     }
 
     let selectedForDenseWrite = null;
@@ -4692,13 +4711,13 @@
     let emittedInput = false;
     if (!denseGemini) {
       writeAttempted = true;
-      emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
+      emittedInput = runNativeEditorInsert(element, "insertText", text, guard).emittedInput;
       observe({ insertion_method: "insert_text" });
       hasText = editorContainsText(element, text, true);
       if (singleWrite && !hasText) throw createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
       if (!hasText) {
         if (!prepareRetry()) return false;
-        emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
+        emittedInput = runNativeEditorInsert(element, "insertText", text, guard).emittedInput;
         hasText = editorContainsText(element, text, true);
       }
     }
@@ -4716,6 +4735,7 @@
       guard?.check();
       target = element.querySelector("p") || element;
       writeAttempted = true;
+      guard?.markWriteAttempted();
       target.textContent = text;
       hasText = editorContainsText(element, text, true);
     }
@@ -4723,6 +4743,7 @@
     if (!hasText) {
       if (!prepareRetry(denseGemini)) return false;
       guard?.check();
+      guard?.markWriteAttempted();
       element.textContent = text;
       hasText = editorContainsText(element, text, true);
     }
@@ -4793,10 +4814,10 @@
     };
     selectEditorContents(element);
     guard?.check();
-    if (!canWrite()) return;
+    if (!canWrite()) return false;
     // ChatGPT turns long clipboard pastes into attachments outside the editor.
     // Insert as text so a hidden card cannot trigger a second fallback copy.
-    let emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
+    let emittedInput = runNativeEditorInsert(element, "insertText", text, guard).emittedInput;
     if (isRetiredMountedPasteEditor(element)) return;
     let hasText = editorContainsText(element, text, true);
     // The one recovery edit cannot turn into more native/DOM fallback writes.
@@ -4804,7 +4825,7 @@
 
     if (!hasText) {
       if (!prepareRetry()) return;
-      emittedInput = runNativeEditorInsert(element, "insertText", text).emittedInput;
+      emittedInput = runNativeEditorInsert(element, "insertText", text, guard).emittedInput;
       if (isRetiredMountedPasteEditor(element)) return;
       hasText = editorContainsText(element, text, true);
     }
@@ -4812,6 +4833,7 @@
     if (!hasText) {
       if (!prepareRetry()) return;
       emittedInput = false;
+      guard?.markWriteAttempted();
       element.textContent = text;
       editorContainsText(element, text, true);
     }
@@ -4819,13 +4841,14 @@
     dispatchEditorEvents(element, text, { skipBeforeInput: emittedInput });
   }
 
-  function runNativeEditorInsert(element, command, value) {
+  function runNativeEditorInsert(element, command, value, guard = null) {
     let emittedInput = false;
     const observeInput = event => {
       if (event.isTrusted && element.contains(event.target)) emittedInput = true;
     };
     document.addEventListener("input", observeInput, true);
     try {
+      guard?.markWriteAttempted();
       const applied = document.execCommand(command, false, value);
       return { applied, emittedInput };
     } finally {

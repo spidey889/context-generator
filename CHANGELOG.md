@@ -14,6 +14,7 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - A hidden copy of the incoming carry, changed text, visible drafts and inline images still receive draft protection. Recovery checks remain conservative.
 - Local Firefox verified one exact visible paste with the helper intact. Moving the carry into a hidden child during verification left Copy Summary available without a second insertion.
 - Offline tests exercise Firefox and Chromium command paths. The fixture does not establish how often hosted editors contain these helpers.
+- Follow-up #550: discovery previously exhausted helper eligibility even when click/focus retired the editor before a write. Confirmed pre-write refusals now keep the first-write allowance for a replacement; once any native or DOM write may have occurred, hidden content still blocks replay. Synthetic remount cases cover Claude and ChatGPT, Chromium and Firefox, and a native exception after a possible write.
 
 ### Firefox Gemini line breaks (#184)
 
