@@ -327,7 +327,7 @@ A trusted star click closes immediately and queues only the rating and existing 
 
 The private check sets summary_rating_eligible on the approved transfer. This records approval, not display. The recorder requires that flag, matching ownership and a successful status even if more transfers succeeded before the click. Only identical retries are acknowledged. A conflicting choice returns HTTP 422 and leaves the original rating unchanged. For rollback, retain the rating-aware worker and outbox reader from #578 or later. An older worker can discard pending ratings during compaction. If an older relay or Edge rejects the rating format with HTTP 400 and invalid_schema or invalid_payload, the current worker retries hourly within the existing seven-day expiry and consent limits. Other permanent errors still stop delivery.
 
-Encrypted telemetry exports include summary_feedback. Recovery loads ratings after both parent tables and verifies their original values. Snapshots made before this change can still restore, but cannot recover ratings they omitted.
+Encrypted telemetry exports include summary_feedback. The Windows exporter sends one line of SQL through the CLI and encrypts the original database JSON to preserve exact diagnostic timestamps. Recovery loads ratings after both parent tables and verifies their original values. Snapshots made before this change can still restore, but cannot recover ratings they omitted.
 
 ### Follow-up count
 
