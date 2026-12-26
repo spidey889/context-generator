@@ -6,6 +6,15 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-26
 
+### Keep acknowledged delivery without taking over a different source chat (#271, #272)
+
+- The original #265 ownership fix stopped writes when the source chat changed, but a confirmed DeepSeek paste could still bring its background tab forward after a source switch.
+- A fast acknowledgement could also show the usual source backup before final presentation, and its cleanup only knew about the ten-second pending offer.
+- Reuse the source URL and departure latch in the existing activation checks; skip optional presentation and window focus when the source leaves, without changing the verified result or making an extra browser lookup.
+- Close only the old source backup belonging to that attempt on navigation, without restoring focus or disturbing a newer recovery box.
+- Synthetic worker and source-to-destination fixtures reproduce both defects; verify one exact unsent draft, completed receipt, no repeat or late activation, and unchanged fragment/steady controls.
+- Preserve the intentional #405 closed-destination behavior. These checks do not establish the frequency of source switches on hosted sites.
+
 ### Hidden helper text in empty composers (#182)
 
 - The earlier verification fix (#211) still let hidden helper text block the first paste.

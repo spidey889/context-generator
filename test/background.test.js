@@ -2000,6 +2000,52 @@ test("DeepSeek Send after verified paste cannot fail its deferred activation", a
   assert.equal(harness.operations.sent.filter(x => x.message.type === "PASTE_CONTEXT").length, 1);
 });
 
+test("a verified DeepSeek paste only presents the destination while the original source chat owns it", async () => {
+  const original = "https://chatgpt.com/c/source-a";
+  for (const mode of ["steady", "fragment", "event", "snapshot", "pending URL", "away and back",
+    "late lookup", "native update in flight", "direct after acknowledgement", "closed destination"]) {
+    const sourceTab = { id: 9, url: original, windowId: 1 };
+    const preparedTab = { id: 41, url: "https://chat.deepseek.com/", windowId: 1 };
+    let activating = false, activationReads = 0, windowFocuses = 0;
+    const depart = () => { sourceTab.url = "https://chatgpt.com/c/source-b"; worker.changeTabUrl(9, sourceTab.url); };
+    const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab,
+      tabGetImpl: id => {
+        if (activating && id === 9) {
+          activationReads++;
+          if (mode === "late lookup" && activationReads === 2) depart();
+        }
+      },
+      tabUpdateImpl: () => {
+        if (mode === "native update in flight") depart();
+        return preparedTab;
+      },
+      windowUpdateImpl: () => { windowFocuses++; },
+      sendMessageImpl: (_id, message) => {
+        if (message.type === "PASTE_CONTEXT" && mode === "direct after acknowledgement") depart();
+        return { ok: true };
+      } });
+    const direct = mode === "direct after acknowledgement";
+    const paste = await worker.sendTransfer("deepseek", 41, !direct, null, sourceTab);
+    assert.equal(paste.ok, true, mode);
+    if (!direct) {
+      if (mode === "event" || mode === "away and back") depart();
+      if (mode === "snapshot") sourceTab.url = "https://chatgpt.com/c/source-b";
+      if (mode === "pending URL") sourceTab.pendingUrl = "https://chatgpt.com/c/source-b";
+      if (mode === "away and back") { sourceTab.url = original; worker.changeTabUrl(9, original); }
+      if (mode === "fragment") { sourceTab.url += "#turn"; worker.changeTabUrl(9, sourceTab.url); }
+      if (mode === "closed destination") await worker.closeTab(41);
+      activating = true;
+      assert.equal((await worker.activateDestination("deepseek", 41, null, sourceTab)).ok, true, mode);
+    }
+    assert.equal(worker.operations.updated.length, ["steady", "fragment", "native update in flight"].includes(mode) ? 1 : 0, mode);
+    assert.equal(windowFocuses, ["steady", "fragment"].includes(mode) ? 1 : 0, mode);
+    if (mode === "steady" || mode === "fragment") assert.equal(activationReads, 3, "reuse the existing source lookups");
+    assert.equal(worker.operations.sent.filter(x => x.message.type === "PASTE_CONTEXT").length, 1, mode);
+    assert.equal(worker.operations.created.length, 0, mode);
+    assert.deepEqual(worker.operations.removed, [], mode);
+  }
+});
+
 test("deferred activation keeps ownership and expiry guards after verified delivery", async () => {
   for (const scenario of ["unverified", "other-tab", "other-platform", "cancelled", "expired"]) {
     const sourceTab = { id: 9, url: "https://grok.com/c/source", windowId: 1 };

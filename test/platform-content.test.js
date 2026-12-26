@@ -5826,6 +5826,75 @@ clockTest("DeepSeek source keeps exact copy if ChatGPT closes after writing but 
   }
 });
 
+clockTest("a verified DeepSeek paste retires only its own source backup on late source navigation", async () => {
+  const script = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,", "      runContextFlow, scrapeConversationText,"));
+  const transcript = "Synthetic source A. ".repeat(600), carry = "Synthetic exact summary from A.";
+  for (const mode of ["steady", "fragment", "late switch", "away and back", "newer box"]) {
+    const sourceTab = { id: 9, url: "https://chatgpt.com/c/a", windowId: 1 };
+    let receipt, paste, activation, newerBox, destination;
+    const writes = [];
+    const send = new FakeElement({ tag: "button", text: "Send", attrs: { "data-testid": "send-button" } });
+    const worker = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true, sendMessageImpl: (id, message) => {
+      if (message.type !== "PASTE_CONTEXT") return { ok: true };
+      const tab = worker.operations.created.find(entry => entry.tab.id === id).tab;
+      const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message DeepSeek" } });
+      editor.onValueSet = text => writes.push(text);
+      destination = loadPlatformContent([editor, send], "chat.deepseek.com", { visibilityState: "hidden",
+        runtimeSendMessage: msg => worker.request(msg, { id: "cap-context-test", frameId: 0, url: tab.url, tab }) });
+      registerPasteBackupNotice(destination);
+      return new Promise(resolve => destination.runtimeMessageListeners[0](message, {}, resolve));
+    } });
+    const navigate = path => { source.navigate(path); sourceTab.url = "https://chatgpt.com" + path; worker.changeTabUrl(9, sourceTab.url); };
+    const source = loadPlatformContent([], "chatgpt.com", { initialScript: script, pathname: "/c/a",
+      storageSet: async data => { receipt = data["context-generator-last-transfer-stats-v1"] || receipt; },
+      runtimeSendMessage: async message => {
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
+        if (message.type === "TRANSFER_TO_DESTINATION") return paste = await worker.request(message, { tab: sourceTab });
+        if (message.type === "ACTIVATE_DESTINATION_TAB") {
+          assert.equal(source.document.getElementById("context-generator-fallback-text").value, carry, mode);
+          if (mode === "newer box") {
+            source.showContextTransferFailure({ code: "paste_unconfirmed" }, { stage: "paste",
+              destinationId: "gemini", transferId: "new-owner", summary: "Newer carry" });
+            newerBox = source.document.getElementById("context-generator-fallback-modal");
+          }
+          if (["late switch", "away and back", "newer box"].includes(mode)) navigate("/c/b");
+          if (mode === "away and back") navigate("/c/a");
+          if (mode === "fragment") { sourceTab.url += "#turn"; worker.changeTabUrl(9, sourceTab.url); }
+          return activation = await worker.request(message, { tab: sourceTab });
+        }
+        return { ok: true };
+      } });
+    installRecoveryDialogDom(source);
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } }); overlay.classList = { remove() {} };
+    source.registerElementId("context-generator-overlay", overlay);
+    const trace = source.beginTransferAttempt("deepseek", "destination tile");
+    const prepared = await worker.prepare("deepseek", sourceTab, trace.deadlineAt, trace.id);
+    source.markCaptureDone(trace, transcript);
+    try {
+      await source.runContextFlow("deepseek", Promise.resolve(prepared), transcript, trace);
+      assert.equal(paste.ok, true, mode);
+      assert.deepEqual(writes, [carry], mode);
+      assert.equal(send.clicks, 0, mode);
+      assert.equal(activation.ok, true, mode);
+      assert.equal(trace.pendingSourceCopy.offered, false, mode);
+      assert.equal(receipt.status, "completed", mode);
+      assert.equal(worker.operations.updated.length, ["steady", "fragment"].includes(mode) ? 1 : 0, mode);
+      const box = source.document.getElementById("context-generator-fallback-modal");
+      if (["steady", "fragment"].includes(mode)) assert.equal(source.document.getElementById("context-generator-fallback-text").value, carry, mode);
+      else if (mode === "newer box") {
+        assert.equal(box, newerBox);
+        assert.equal(source.document.getElementById("context-generator-fallback-text").value, "Newer carry");
+      } else assert.equal(box, null, mode);
+      assert.equal(worker.operations.sent.filter(x => x.message.type === "PASTE_CONTEXT").length, 1, mode);
+      assert.equal(worker.operations.created.length, 1, mode);
+      assert.deepEqual(worker.operations.removed, [], mode);
+    } finally {
+      source.teardownContextGeneratorInstance();
+      destination?.teardownContextGeneratorInstance();
+    }
+  }
+});
+
 clockTest("accepted draft clipping is private, with identical paste and Copy Summary behavior", async () => {
   const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
     "      runContextFlow, scrapeConversationText,"));
