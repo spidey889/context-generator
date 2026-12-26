@@ -6,6 +6,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-26
 
+### Report closed verified destination before presentation (#176)
+
+- DeepSeek could receive an exact draft while inactive, then close before Cap Context switched to that tab.
+- The worker treated the missing tab like a harmless route change after a successful Send and falsely acknowledged presentation.
+- A confirmed removal or native missing-tab error now fails presentation while preserving the earlier insertion observation.
+- The source recovery states that the destination closed before Cap Context could bring it forward and keeps the exact summary copyable. No replacement or repeat paste is attempted.
+- Synthetic worker and source-to-destination fixtures reproduce both removal event and lookup/activation races, retain the original copy, and distinguish the existing successful-Send case. Live closure frequency is not known.
+
 ### Hidden helper text in empty composers (#182)
 
 - The earlier verification fix (#211) still let hidden helper text block the first paste.

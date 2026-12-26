@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-whitespace-helper-v353";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-deferred-close-v354";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1536,7 +1536,7 @@
       finishTransferTrace(transferTrace, getSafeTelemetryFailureReason(error, transferStage));
       resetRunningFlag();
       if (!manualCopyRecovery) showSourcePasteFallback(transferTrace, () => showContextTransferFailure(error, {
-        destinationId, stage: transferStage, summary, transferId: transferTrace.id
+        destinationId, stage: transferStage, summary, transferId: transferTrace.id, pasteConfirmed: Boolean(confirmedPaste)
       }));
       if (!transferTrace.copyBoxShown) await notifyBackground({ type: "CONTEXT_TRANSFER_ERROR", error: error.message }).catch(() => {});
     }
@@ -1582,6 +1582,7 @@
       return showFallbackModal(summary, destinationName, false, error?.code === "paste_unconfirmed", false,
         { destinationCopy: isSignInRecovery(error), signInRequired: isSignInRecovery(error),
           destinationClosed: stage === "paste" && error?.diagnostics?.error_code === "destination_tab_closed",
+          destinationClosedAfterPaste: details.pasteConfirmed === true,
           recovery: { transferId: details.transferId, destination: details.destinationId } });
     }
 
@@ -11682,7 +11683,7 @@
   }
 
   function showFallbackModal(text, destinationName, isBackup = false, pasteUnconfirmed = false, draftPresent = false,
-    { destinationCopy = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false, destinationClosed = false } = {}) {
+    { destinationCopy = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false, destinationClosed = false, destinationClosedAfterPaste = false } = {}) {
     // A new destination recovery owns the carry. A pending Copy again from an
     // older notice must not reopen its text over this dialog after rejection.
     const copyNotice = document.getElementById("context-generator-error-overlay");
@@ -12106,7 +12107,9 @@
         : handoffCopyMissed
         ? "Copy wasn’t confirmed. Check your destination first. If it’s empty, select Copy Context to try again."
         : destinationClosed
-        ? `The ${destinationName} tab closed before we could confirm the paste. Your summary is ready to copy.`
+        ? destinationClosedAfterPaste
+          ? `The ${destinationName} tab closed before CapContext could bring it forward. Your summary is ready to copy.`
+          : `The ${destinationName} tab closed before we could confirm the paste. Your summary is ready to copy.`
         : pasteUnconfirmed
         ? `The paste into ${destinationName} wasn't confirmed. Check that tab first. If the context is missing, copy it from here.`
         : pasteFailed

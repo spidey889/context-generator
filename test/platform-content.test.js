@@ -5826,6 +5826,63 @@ clockTest("DeepSeek source keeps exact copy if ChatGPT closes after writing but 
   }
 });
 
+clockTest("a verified DeepSeek paste followed by tab closure before presentation keeps the exact source copy", async () => {
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const sourceTab = { id: 9, url: "https://chatgpt.com/c/source", windowId: 1 };
+  const transcript = "Synthetic source conversation. ".repeat(400);
+  const carry = "Exact synthetic summary, including Unicode: λ and π.";
+  const writes = [], copied = [];
+  let destination, paste, activation;
+  const worker = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true, sendMessageImpl: (tabId, message) => {
+    if (message.type !== "PASTE_CONTEXT") return { ok: true };
+    const tab = worker.operations.created.find(entry => entry.tab.id === tabId).tab;
+    const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message DeepSeek" } });
+    editor.onValueSet = value => writes.push([tabId, value]);
+    destination = loadPlatformContent([editor], "chat.deepseek.com", { visibilityState: "hidden",
+      runtimeSendMessage: msg => worker.request(msg, { id: "cap-context-test", frameId: 0, url: tab.url, tab }) });
+    registerPasteBackupNotice(destination);
+    return new Promise(resolve => destination.runtimeMessageListeners[0](message, {}, resolve));
+  } });
+  const source = loadPlatformContent([], "chatgpt.com", { initialScript, pathname: "/c/source",
+    runtimeSendMessage: async message => {
+      if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
+      if (message.type === "TRANSFER_TO_DESTINATION") return paste = await worker.request(message, { tab: sourceTab });
+      if (message.type === "ACTIVATE_DESTINATION_TAB") {
+        await worker.closeTab(message.tabId);
+        return activation = await worker.request(message, { tab: sourceTab });
+      }
+      return { ok: true };
+    }, clipboardWrite: async value => copied.push(value) });
+  installRecoveryDialogDom(source);
+  const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } }); overlay.classList = { remove() {} };
+  source.registerElementId("context-generator-overlay", overlay);
+  const trace = source.beginTransferAttempt("deepseek", "destination tile");
+  const prepared = await worker.prepare("deepseek", sourceTab, trace.deadlineAt, trace.id);
+  assert.equal(prepared.ok, true);
+  source.markCaptureDone(trace, transcript);
+  try {
+    await source.runContextFlow("deepseek", Promise.resolve(prepared), transcript, trace);
+    assert.deepEqual(writes, [[prepared.tabId, carry]], "one native write, no replay");
+    assert.equal(paste.ok, true);
+    assert.equal(activation.ok, false);
+    assert.equal(trace.diagnostics.error_code, "destination_tab_closed");
+    assert.equal(trace.diagnostics.paste_populated, true, "keep the successful insertion observation");
+    assert.equal(worker.operations.created.length, 1);
+    assert.equal(worker.operations.updated.length, 0, "never bring a closed tab forward");
+    assert.deepEqual(worker.operations.removed, []);
+    assert.equal(source.document.getElementById("context-generator-fallback-title").textContent, "Destination tab closed");
+    assert.match(source.document.getElementById("context-generator-fallback-desc").textContent, /closed before CapContext could bring it forward/);
+    assert.equal(source.document.getElementById("context-generator-fallback-text").value, carry);
+    source.document.getElementById("context-generator-fallback-copy").click();
+    await new Promise(setImmediate);
+    assert.deepEqual(copied, [carry]);
+  } finally {
+    source.teardownContextGeneratorInstance();
+    destination?.teardownContextGeneratorInstance();
+  }
+});
+
 clockTest("accepted draft clipping is private, with identical paste and Copy Summary behavior", async () => {
   const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
     "      runContextFlow, scrapeConversationText,"));

@@ -2000,6 +2000,35 @@ test("DeepSeek Send after verified paste cannot fail its deferred activation", a
   assert.equal(harness.operations.sent.filter(x => x.message.type === "PASTE_CONTEXT").length, 1);
 });
 
+test("a verified but closed DeepSeek tab fails deferred presentation without replay", async () => {
+  for (const scenario of ["removal event", "missing lookup", "closed during lookup", "closed during activation"]) {
+    const sourceTab = { id: 9, url: "https://grok.com/c/source", windowId: 1 };
+    const preparedTab = { id: 41, url: "https://chat.deepseek.com/", windowId: 1 };
+    let activating = false;
+    const harness = loadBackgroundForTransferTest({ sourceTab, preparedTab,
+      tabGetImpl: id => {
+        if (activating && id === 41 && scenario === "closed during lookup") {
+          void harness.closeTab(id);
+          return { ...preparedTab };
+        }
+      },
+      updateError: scenario === "closed during activation" });
+    const paste = await harness.sendTransfer("deepseek", 41, true, null, sourceTab);
+    assert.equal(paste.ok, true, "insertion was independently acknowledged");
+    if (scenario === "removal event" || scenario === "missing lookup") {
+      await harness.closeTab(41, scenario === "removal event");
+    }
+    activating = true;
+    const activation = await harness.activateDestination("deepseek", 41, null, sourceTab);
+    assert.equal(activation.ok, false, "a missing tab cannot be presented");
+    assert.equal(activation.code, "destination_open_failed");
+    assert.equal(activation.diagnostics.error_code, "destination_tab_closed");
+    assert.equal(harness.operations.updated.length, scenario === "closed during activation" ? 1 : 0);
+    assert.equal(harness.operations.created.length, 0);
+    assert.equal(harness.operations.sent.filter(x => x.message.type === "PASTE_CONTEXT").length, 1);
+  }
+});
+
 test("deferred activation keeps ownership and expiry guards after verified delivery", async () => {
   for (const scenario of ["unverified", "other-tab", "other-platform", "cancelled", "expired"]) {
     const sourceTab = { id: 9, url: "https://grok.com/c/source", windowId: 1 };

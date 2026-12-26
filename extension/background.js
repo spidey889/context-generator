@@ -3032,7 +3032,7 @@ function destinationChatChangedError() {
   });
 }
 
-async function isPreparedDestinationTabUsable(tabId, destinationId, operation = null, diagnostics = null, forDelivery = false) {
+async function isPreparedDestinationTabUsable(tabId, destinationId, operation = null, diagnostics = null, forDelivery = false, forActivation = false) {
   try {
     const tab = await chrome.tabs.get(tabId);
     globalThis.CapTransferDiagnostics?.update(diagnostics, { destination_tab_status: tab?.status });
@@ -3057,8 +3057,10 @@ async function isPreparedDestinationTabUsable(tabId, destinationId, operation = 
     return platformMatches && routeAllowed;
   } catch (error) {
     if (error?.code === "destination_chat_changed") throw error;
-    // Missing destinations are recoverable even if the removal event was lost.
+    // Missing destinations are recoverable before a write. During deferred
+    // presentation, absence is not a harmless post-Send route change.
     checkTransferOperation(operation);
+    if (forActivation && isMissingDestinationTabError(error)) throw destinationTabClosedError();
     return false;
   }
 }
@@ -3370,29 +3372,41 @@ async function activateDestinationTab(tabId, deadlineAt = null, operation = null
     // Never report a successful switch or paste into a hidden tab after failure.
     const activationError = new Error("Could not switch to the destination tab. Return to your original tab and try again.");
     activationError.code = "destination_open_failed";
-    activationError.diagnosticCode = "destination_activation_failed";
+    activationError.diagnosticCode = completionOperation?.verifiedPaste?.tabId === tabId && isMissingDestinationTabError(error)
+      ? "destination_tab_closed" : "destination_activation_failed";
     recordDestinationObservation(completionOperation, "failure", { activation_ms: Math.round(nowMs() - activatedAt) },
       { tabId, error: activationError, site: "destination_activate" });
     throw activationError;
   }
 }
 
+function destinationTabClosedError() {
+  return Object.assign(new Error("The destination tab was closed."), {
+    code: "destination_open_failed", diagnosticCode: "destination_tab_closed"
+  });
+}
+
 async function activateVerifiedDestinationTab(tabId, destinationId, deadlineAt = null, transferId = null, sourceTab = null) {
   const operation = getTransferOperation(transferId, sourceTab, deadlineAt);
   await checkTransferSource(operation);
-  if (Number.isInteger(tabId)) operation?.tabIds.add(tabId);
   checkTransferDeadline(deadlineAt);
   if (!Number.isInteger(tabId) || !DESTINATIONS[destinationId]) {
     throw Object.assign(new Error("Destination tab was not available."), { diagnosticCode: "destination_tab_unavailable" });
   }
-  const usable = await isPreparedDestinationTabUsable(tabId, destinationId, operation);
+  const verified = operation?.verifiedPaste?.tabId === tabId && operation.verifiedPaste.destination === destinationId;
+  // onRemoved already removes this tab from the attempt. Preserve that
+  // evidence before the activation request could add the ID back.
+  if (verified && !operation.tabIds.has(tabId)) throw destinationTabClosedError();
+  operation?.tabIds.add(tabId);
+  const usable = await isPreparedDestinationTabUsable(tabId, destinationId, operation, null, false, verified);
   checkTransferOperation(operation);
   checkTransferDeadline(deadlineAt);
+  if (verified && !operation.tabIds.has(tabId)) throw destinationTabClosedError();
   if (!usable) {
     // DeepSeek can be sent before deferred focus runs. Delivery is already
     // acknowledged for this exact attempt/tab; skip presentation after a route
     // change, without refocusing, repasting or relaxing any pre-write guard.
-    if (operation?.verifiedPaste?.tabId === tabId && operation.verifiedPaste.destination === destinationId) return;
+    if (verified) return;
     throw Object.assign(new Error("Destination tab changed before activation."), { diagnosticCode: "destination_not_new_chat" });
   }
   if (operation?.pasteRevealedTabId !== tabId) await activateDestinationTab(tabId, deadlineAt, operation);
