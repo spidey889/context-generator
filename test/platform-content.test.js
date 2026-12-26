@@ -6623,6 +6623,23 @@ clockTest("source draft recovery keeps its original copy dialog and prepared car
   }
 });
 
+clockTest("the fading Copied notice releases clicks and a replacement stays interactive", t => {
+  const hooks = loadPlatformContent([], "claude.ai");
+  installRecoveryDialogDom(hooks);
+  hooks.showErrorOverlay("Ready to paste.", { copyConfirmed: true });
+  const card = hooks.document.getElementById("context-generator-error-overlay");
+  assert.equal(Boolean(card.inert), false);
+  t.mock.timers.tick(3000);
+  assert.equal(card.style.opacity, "0");
+  assert.equal(card.style.display, "flex", "the exit transition is still running");
+  assert.equal(card.inert, true);
+  t.mock.timers.tick(175);
+  hooks.showErrorOverlay("A new notice");
+  t.mock.timers.tick(280);
+  assert.equal(card.inert, false);
+  assert.equal(card.style.display, "flex");
+});
+
 clockTest("user notice keeps Dismiss, expires after ten seconds and cannot repeat", t => {
   const messages = [];
   const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message DeepSeek" } });

@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-ready-copy-v360";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-ready-copy-v361";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -10473,8 +10473,8 @@
             }
           }
           #context-generator-handoff-copy:not(:disabled)::before{
-            content:"";width:10px;height:12px;box-sizing:border-box;border:1.5px solid currentColor;
-            border-radius:2.5px;box-shadow:-3px -3px 0 -1px #f8f7ff,-3px -3px 0 .3px currentColor;
+            content:"";width:10px;height:12px;box-sizing:border-box;border:1.5px solid currentColor!important;
+            border-radius:2.5px;box-shadow:-3px -3px 0 -1px #f8f7ff,-3px -3px 0 .3px currentColor!important;
             transform:translate(1px,1px)
           }
           #context-generator-handoff-copy:hover{filter:brightness(.93)}
@@ -11666,6 +11666,7 @@
         hideErrorOverlay(errorDiv, { immediate: true });
         return;
       }
+      errorDiv.inert = false;
       errorDiv.style.display = "flex";
       errorDiv.setAttribute("aria-hidden", "false");
       // Browser-owned account choosers cover the upper-right on login pages;
@@ -11726,6 +11727,8 @@
     clearTimeout(errorDiv.contextGeneratorHideTimer);
     clearTimeout(errorDiv.contextGeneratorDisplayTimer);
     cancelAnimationFrame(errorDiv.contextGeneratorAnimationFrame);
+    // Opacity can reach zero before display is cleared. Release the entire card now.
+    errorDiv.inert = true;
     errorDiv.setAttribute("aria-hidden", "true");
     errorDiv.style.opacity = "0";
     errorDiv.style.transform = errorDiv.contextGeneratorPasteBackup ? "translate3d(0,-6px,0) scale(0.98)"
