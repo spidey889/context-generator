@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-chatgpt-first-route-v366";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-followup-route-lifecycle-v368";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1941,7 +1941,9 @@
     let expiry, probe, routeTimer, consented = false, count = null, expiresAt = Date.now() + day;
     let path = window.location.pathname, pendingUntil = 0, nextPath = null;
     const chatGpt = destination === "chatgpt";
-    let requireSingleFirstTurn = false;
+    const deepSeek = destination === "deepseek";
+    const routeFirstSend = chatGpt || deepSeek;
+    let requireLandingDepth = null;
     const landing = () => DESTINATION_LANDING_PATHS[destination].includes(path.replace(/\/+$/, "") || "/");
     const events = ["keydown", "click", "submit"];
     if (!landing() && !hasSavedSourceConversation()) return;
@@ -1951,15 +1953,17 @@
       clearTimeout(probe);
       for (const type of events) removeOwnedEventListener(document, type, onAction, true);
       removeOwnedEventListener(window, "pagehide", stop);
-      removeOwnedEventListener(window, "popstate", stop);
+      removeOwnedEventListener(window, "popstate", onPopState);
       removeOwnedEventListener(window.navigation, "navigate", onNavigate);
       if (stopFollowUps === stop) stopFollowUps = null;
     }
     function canPromote() {
-      // ChatGPT can replace the composer and update the URL before its first
-      // settled bubble or any recognized Send gesture. Allow one provisional
-      // promotion from our verified paste document, never from a saved chat.
-      return landing() && (chatGpt ? count === null || (count === 0 && Date.now() <= pendingUntil)
+      // ChatGPT and DeepSeek can update the URL before rendered turns or a
+      // recognized Send gesture. Permit one provisional promotion from our
+      // verified paste document, never from a saved chat.
+      // An optimistic summary can already be recorded as zero while the
+      // site is still on its landing URL, for longer than the gesture hint.
+      return landing() && (routeFirstSend ? count === null || count === 0
         : count === null && Date.now() <= pendingUntil);
     }
     function onNavigate(event) {
@@ -1970,12 +1974,22 @@
           || !canPromote() || (nextPath && nextPath !== next.pathname)) return stop();
       nextPath = next.pathname;
     }
+    function onPopState(event) {
+      // Router state can change without switching conversations. Some SPA
+      // routers also dispatch a synthetic popstate for the first saved URL.
+      if (window.location.pathname === path) return;
+      if (routeFirstSend && event.isTrusted === false && current()) return;
+      stop();
+    }
     function current() {
       if (!instanceActive || stopFollowUps !== stop || Date.now() >= expiresAt) return false;
       if (window.location.pathname === path) return true;
       // Only the new conversation created by the initial send may replace the landing route.
       if (canPromote() && hasSavedSourceConversation() && (!nextPath || nextPath === window.location.pathname)) {
-        requireSingleFirstTurn = chatGpt && count === null && Date.now() > pendingUntil;
+        // After the gesture hint expires, a first saved route must show the
+        // same rendered depth as this landing conversation (or its single
+        // first turn if nothing was painted yet). Do not credit old history.
+        requireLandingDepth = routeFirstSend && Date.now() > pendingUntil ? (count ?? 0) + 1 : null;
         path = window.location.pathname;
         return true;
       }
@@ -1985,7 +1999,7 @@
     stopFollowUps = stop;
     for (const type of events) addOwnedEventListener(document, type, onAction, true);
     addOwnedEventListener(window, "pagehide", stop);
-    addOwnedEventListener(window, "popstate", stop);
+    addOwnedEventListener(window, "popstate", onPopState);
     addOwnedEventListener(window.navigation, "navigate", onNavigate);
     expiry = setTimeout(stop, day);
     // A modest scan observes whole authored turns even if the site changes their
@@ -2000,15 +2014,18 @@
     // must not count twice.
     // ChatGPT's landing-page send paints only the bubble; the saved chat wraps
     // that same message later. Match whole class tokens, never substrings.
-    const chatGptUserTurn = chatGpt ? "[class~='group/user-message'],[class~='bg-user-message']" : null;
+    // DeepSeek's current user and assistant wrappers both have ds-message;
+    // only the user wrapper has the exact d29f3d7d class, with no role attribute.
+    const nativeUserTurn = chatGpt ? "[class~='group/user-message'],[class~='bg-user-message']"
+      : deepSeek ? ".ds-message.d29f3d7d" : null;
     const selector = [...currentPlatform.userRoleSelectors, "[data-role='human']", "[data-role='user']",
-      "[data-message-author-role='user']", "[data-testid='user-message']", ...(chatGptUserTurn ? [chatGptUserTurn] : [])].join(",");
+      "[data-message-author-role='user']", "[data-testid='user-message']", ...(nativeUserTurn ? [nativeUserTurn] : [])].join(",");
     function userTurnCount() {
       const ids = new Set();
       return Array.from(document.querySelectorAll(selector)).filter(el => {
         if (!el.matches(selector) || el.parentElement?.closest(selector)
             || el.closest("nav,aside,form,[contenteditable=true]")
-            || (!(chatGptUserTurn && el.matches(chatGptUserTurn)) && getConversationRole(el) !== "User") || !isVisible(el)) return false;
+            || (!(nativeUserTurn && el.matches(nativeUserTurn)) && getConversationRole(el) !== "User") || !isVisible(el)) return false;
         const id = el.closest("[data-message-id]")?.getAttribute("data-message-id");
         if (!id) return true;
         if (ids.has(id)) return false;
@@ -2051,10 +2068,10 @@
         if (total === 1 && count === null) pendingUntil = Date.now() + 15000;
         if (!chatGpt) return;
       } else if (!hasSavedSourceConversation()) return;
-      // With no observed send, adopt only a newly started conversation, not
-      // history already populated before the first sample in the saved route.
-      if (requireSingleFirstTurn && total !== 1) return stop();
-      requireSingleFirstTurn = false;
+      // The first render after a late/gestureless promotion must match the
+      // landing depth, not an already-populated unrelated conversation.
+      if (requireLandingDepth !== null && total !== requireLandingDepth) return stop();
+      requireLandingDepth = null;
       const next = total - 1;
       // History can shrink or remount during edits, retries or virtualization.
       // Count only increased depth, not a new DOM node for an old message.

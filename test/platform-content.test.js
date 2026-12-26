@@ -649,7 +649,8 @@ class FakeElement {
     if (/^[a-z][a-z0-9-]*$/i.test(selector)) return this.localName === selector.toLowerCase();
     if (selector.startsWith("#")) return this.id === selector.slice(1);
     if (selector.startsWith(".")) {
-      return String(this.className || "").split(/\s+/).includes(selector.slice(1));
+      const classes = String(this.className || "").split(/\s+/);
+      return selector.slice(1).split(".").every(name => classes.includes(name));
     }
     if (selector === "[data-message-author-role]") return this.hasAttribute("data-message-author-role");
     if (selector === "[role='button']") return this.getAttribute("role") === "button";
@@ -1018,8 +1019,8 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
       beforePageHide?.();
       windowListeners.get("pagehide")?.forEach(listener => listener({ isTrusted: true, persisted: false }));
     };
-    hooks.dispatchWindowEvent = (type) => {
-      windowListeners.get(type)?.forEach(listener => listener({ type }));
+    hooks.dispatchWindowEvent = (type, event = {}) => {
+      windowListeners.get(type)?.forEach(listener => listener({ type, ...event }));
     };
     hooks.registerElementId = (id, element) => elementsById.set(id, element);
     hooks.invalidateRuntime = () => { chrome.runtime.id = undefined; };
@@ -10382,6 +10383,116 @@ clockTest("follow-up counter survives ChatGPT's first route before its settled w
     elements.push(bubble());
     t.mock.timers.tick(600);
     assert.deepEqual(counts, expected, mode + ": don't bind a different saved conversation");
+    hooks.dispatchReload();
+  }
+});
+
+clockTest("follow-up counter recognizes DeepSeek's live user-only wrapper after the first route", async t => {
+  for (const mode of ["route-first", "recognized-send", "other-chat"]) {
+    const editor = new FakeElement({ tag: "textarea" });
+    const elements = [editor], counts = [], claims = [];
+    const hooks = loadPlatformContent(elements, "chat.deepseek.com", {
+      storageGet: async key => ({ [key]: { ready: true, attempt: "deepseek-current", since: Date.now() } }),
+      runtimeSendMessage: message => {
+        if (message.type === "REPORT_FOLLOW_UP_COUNT") counts.push(message.count);
+        if (message.type === "CLAIM_SUMMARY_FEEDBACK") { claims.push(message); return { ok: false }; }
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+      type: "PASTE_CONTEXT", destination: "deepseek", transferId: "deepseek-current", text: "Synthetic carry"
+    }, {}, resolve));
+    assert.equal(reply.ok, true, mode);
+    hooks.maybeShowFeedback(editor);
+    await new Promise(setImmediate);
+    const list = new FakeElement({ attrs: { class: "ds-virtual-list-visible-items" } });
+    elements.push(list);
+    function append(parent, css, attrs = {}) {
+      const element = new FakeElement({ attrs: { class: css, ...attrs } });
+      parent.appendChild(element); elements.push(element);
+      return element;
+    }
+    function send() {
+      const row = append(list, "_9663006 _2c189bc");
+      const user = append(row, "d29f3d7d ds-message _63c77b1");
+      append(user, "fbb737a4");
+      const response = append(append(list, "_4f9bf79 d7dc56a8 _43c05b5"), "ds-message _63c77b1");
+      append(response, "ds-markdown ds-assistant-message-main-content");
+      return user;
+    }
+    if (mode === "recognized-send") hooks.dispatchDocumentEvent("keydown", { isTrusted: true, target: editor, key: "Enter" });
+    if (mode === "other-chat") hooks.dispatchDocumentEvent("click", {
+      isTrusted: true, target: Object.assign(new FakeElement({ tag: "a", attrs: { href: "/a/chat/s/other" } }), { parentElement: new FakeElement({ tag: "nav" }) })
+    });
+    hooks.navigate("/a/chat/s/new");
+    editor.value = "";
+    const dismiss = hooks.document.getElementById("context-generator-error-dismiss");
+    dismiss?.click({ isTrusted: true });
+    const first = send();
+    t.mock.timers.tick(600);
+    assert.deepEqual(counts, mode === "other-chat" ? [] : [0], mode);
+    // A nested legacy marker, the assistant response, and similar class names
+    // must not be counted as independent follow-ups.
+    append(first, "extra", { "data-role": "user" });
+    append(list, "d29f3d7d-extra ds-message");
+    append(list, "d29f3d7d");
+    t.mock.timers.tick(600);
+    assert.deepEqual(counts, mode === "other-chat" ? [] : [0], mode);
+    for (let n = 1; n <= 10; n++) {
+      send(); t.mock.timers.tick(600);
+      if (mode !== "other-chat") {
+        assert.equal(counts.at(-1), n, mode);
+        assert.equal(claims.length, n === 10 ? 1 : 0, mode);
+      }
+    }
+    if (mode === "other-chat") assert.deepEqual(counts, []);
+    else assert.deepEqual(counts, Array.from({ length: 11 }, (_, i) => i));
+    hooks.navigate("/a/chat/s/unrelated");
+    send(); t.mock.timers.tick(600);
+    assert.equal(counts.at(-1), mode === "other-chat" ? undefined : 10);
+    hooks.dispatchReload();
+  }
+});
+
+clockTest("follow-up counter keeps counting after delayed first route and same-conversation history changes", async t => {
+  for (const scenario of ["delayed route", "same-path popstate", "synthetic first-route popstate", "late populated history", "other history"]) {
+    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    const elements = [editor], counts = [];
+    const hooks = loadPlatformContent(elements, "chatgpt.com", {
+      runtimeSendMessage: message => {
+        if (message.type === "REPORT_FOLLOW_UP_COUNT") counts.push(message.count);
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+      type: "PASTE_CONTEXT", destination: "chatgpt", transferId: "slow-route", text: "Synthetic carry"
+    }, {}, resolve));
+    assert.equal(reply.ok, true);
+    await new Promise(setImmediate);
+    const turn = () => new FakeElement({ attrs: { class: "bg-user-message text-user-message" } });
+    elements.push(turn());
+    editor.value = "";
+    t.mock.timers.tick(600);
+    assert.deepEqual(counts, [0], scenario + ": the initial summary is recognized");
+    if (["delayed route", "late populated history"].includes(scenario)) t.mock.timers.tick(70000);
+    if (scenario === "synthetic first-route popstate") {
+      hooks.window.location.pathname = "/c/created";
+      hooks.dispatchWindowEvent("popstate", { isTrusted: false });
+    } else hooks.navigate("/c/created");
+    if (scenario === "late populated history") elements.push(turn(), turn());
+    t.mock.timers.tick(600);
+    if (scenario === "same-path popstate") hooks.popstate("/c/created");
+    if (scenario === "other history") hooks.popstate("/c/unrelated");
+    elements.push(turn(), turn());
+    t.mock.timers.tick(600);
+    const expected = ["late populated history", "other history"].includes(scenario) ? [0] : [0, 2];
+    assert.deepEqual(counts, expected, scenario);
+    hooks.navigate("/c/different");
+    elements.push(turn());
+    t.mock.timers.tick(600);
+    assert.deepEqual(counts, expected, scenario + ": do not count a different saved chat");
     hooks.dispatchReload();
   }
 });
