@@ -4249,6 +4249,98 @@ clockTest("paste reacquires a composer replaced by click or focus before writing
   }
 });
 
+clockTest("a hidden helper stays eligible only through confirmed pre-write composer replacement", async () => {
+  const carry = "Keep the complete deployment plan and every decision.";
+  const helperText = "Native hidden helper.";
+  for (const [platform, userAgent, event, nextContents, success] of [
+    ["claude", "Chrome", "click", "helper", true],
+    ["claude", "Chrome", "focus", "helper", true],
+    ["chatgpt", "Chrome", "focus", "helper", true],
+    ["chatgpt", "Chrome", "selection", "helper", true],
+    ["chatgpt", "Firefox/146", "selection", "helper", true],
+    ["chatgpt", "Chrome", "same editor focus loss", "helper", false],
+    ["claude", "Chrome", "focus", "visible draft", false],
+    ["chatgpt", "Chrome", "focus", "hidden carry", false],
+    ["chatgpt", "Chrome", "native throw", "helper", false]
+  ]) {
+    const label = [platform, userAgent, event, nextContents].join(" ");
+    const rich = contents => {
+      const editor = new FakeElement({ attrs: { contenteditable: "true", role: "textbox",
+        ...(platform === "chatgpt" ? { id: "prompt-textarea" } : { class: "ProseMirror", "aria-label": "Message Claude" }) } });
+      editor.isContentEditable = true;
+      editor.innerText = contents === "visible draft" ? "Keep my own note." : "";
+      const hidden = new FakeElement({ text: contents === "hidden carry" ? carry.replaceAll(" ", "") : helperText,
+        attrs: { "data-display": "none" } });
+      editor.appendChild(hidden);
+      Object.defineProperty(editor, "textContent", { get: () => hidden.textContent + editor.innerText,
+        set: text => { throw new Error("Unexpected direct DOM write: " + text); } });
+      return { editor, hidden };
+    };
+    const old = rich("helper"), next = rich(nextContents);
+    const elements = [old.editor];
+    const hooks = loadPlatformContent(elements, platform === "chatgpt" ? "chatgpt.com" : "claude.ai", { userAgent });
+    installRecoveryDialogDom(hooks);
+    assert.equal(hooks.findReadyPlatformInput(), old.editor, label);
+    const writes = [];
+    let retired = false, collapsed = false;
+    const retire = () => {
+      if (retired) return;
+      retired = true;
+      if (platform === "claude") old.editor.isConnected = false;
+      else old.editor.setAttribute("data-display", "none");
+      elements[0] = next.editor;
+      hooks.document.activeElement = next.editor;
+    };
+    old.editor.onClick = () => { if (event === "click") retire(); };
+    old.editor.focus = () => {
+      hooks.document.activeElement = old.editor;
+      if (event === "focus") retire();
+    };
+    next.editor.focus = () => { hooks.document.activeElement = next.editor; };
+    hooks.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
+    hooks.document.createRange = () => ({
+      selectNodeContents() {
+        collapsed = false;
+        if (event === "selection") retire();
+        if (event === "same editor focus loss") {
+          old.hidden.textContent = "New hidden text restored after focus.";
+          hooks.document.activeElement = null;
+        }
+      },
+      collapse(start) { collapsed = !start; }
+    });
+    hooks.document.execCommand = (command, _ui, text) => {
+      const target = hooks.document.activeElement;
+      writes.push([target, command, collapsed]);
+      if (event === "native throw" && target === old.editor) {
+        old.editor.innerText = "Maybe written";
+        retire();
+        throw new Error("Native editor threw after a possible write.");
+      }
+      assert.equal(target, next.editor, label);
+      assert.equal(collapsed, true, "Native insertion must preserve the hidden helper.");
+      next.editor.innerText = text;
+      hooks.dispatchDocumentEvent("input", { target, isTrusted: true });
+      return true;
+    };
+    const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+      type: "PASTE_CONTEXT", destination: platform, text: carry, transferId: "hidden-helper-replacement"
+    }, {}, resolve));
+    assert.equal(reply.ok, success, label + ": " + (reply.diagnostics?.error_code || reply.code || ""));
+    if (success) {
+      assert.deepEqual(writes, [[next.editor, userAgent.startsWith("Firefox") ? "insertHTML" : "insertText", true]], label);
+      assert.equal(next.editor.innerText, carry, label);
+      assert.equal(old.editor.innerText, "", label);
+    } else {
+      assert.deepEqual(writes, event === "native throw" ? [[old.editor, "insertText", true]] : [], label);
+      assert.equal(next.editor.innerText, nextContents === "visible draft" ? "Keep my own note." : "", label);
+    }
+    assert.equal(next.hidden.textContent, nextContents === "hidden carry" ? carry.replaceAll(" ", "") : helperText, label);
+    assert.equal(old.hidden.textContent, event === "same editor focus loss" ? "New hidden text restored after focus." : helperText, label);
+    hooks.teardownContextGeneratorInstance();
+  }
+});
+
 clockTest("paste cannot report success when final focus replaces the verified composer", async () => {
   const oldEditor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
   const newEditor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
