@@ -2253,6 +2253,16 @@ test("summary feedback belongs to the first success across visits, concurrent ta
     assert.equal(await ask(again, 1, rate), false);
     await again.settled();
     assert.deepEqual(sent.filter(p => p.rating), [{ attempt_id: id(2), install_id: id(999), rating: 3 }]);
+    const reasons = { type: "SUMMARY_REASONS", rating: 3, reasons: ["missing_details", "progress"] };
+    const later = worker(send, shared, NOW + 3000);
+    await later.settled();
+    assert.equal(await ask(later, 2, reasons), false);
+    assert.equal(await ask(later, 1, { ...reasons, rating: 2 }), false);
+    assert.equal(await ask(later, 1, { ...reasons, reasons: ["free text"] }), false);
+    assert.equal(await ask(later, 1, reasons), true);
+    assert.equal(await ask(later, 1, reasons), false);
+    await later.settled();
+    assert.deepEqual(sent.at(-1), { attempt_id: id(2), install_id: id(999), rating: 3, reasons: reasons.reasons });
   }
 });
 

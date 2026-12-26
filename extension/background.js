@@ -1359,7 +1359,7 @@ async function compactTelemetryOutbox(entries) {
   return retained;
 }
 
-async function appendTelemetryOutbox(payload) {
+async function appendTelemetryOutbox(payload, feedbackState = "done") {
   const outbox = await readTelemetryOutbox();
   const previousIndex = outbox.findIndex(entry => telemetryEntryIsCurrent(entry) && sameReport(entry.payload, payload));
   if (previousIndex !== -1 && !samePayloadIdentity(outbox[previousIndex].payload, payload)) {
@@ -1388,7 +1388,7 @@ async function appendTelemetryOutbox(payload) {
   if (mergedPayload.status === "succeeded" && !(await chrome.storage.local.get(FEEDBACK_KEY))[FEEDBACK_KEY]) {
     updates[FEEDBACK_KEY] = { attempt: payload.attempt_id, since: Date.now(), scope: TELEMETRY_DELIVERY_SCOPE };
   }
-  if (payload.rating !== undefined) updates[FEEDBACK_KEY] = "done";
+  if (payload.rating !== undefined) updates[FEEDBACK_KEY] = feedbackState;
   await chrome.storage.local.set(updates);
   return true;
 }
@@ -1479,7 +1479,9 @@ function samePayloadIdentity(first, second) {
 }
 
 function mergeTelemetryPayloads(previous, next) {
-  if (next.rating !== undefined) return previous;
+  // Preserve an offline star click. Only a matching reasons submission may
+  // enrich it, with a new delivery ID so an earlier response cannot erase it.
+  if (next.rating !== undefined) return previous.rating === next.rating && !previous.reasons && next.reasons ? next : previous;
   if (next.follow_up_count !== undefined) return previous.follow_up_count > next.follow_up_count ? previous : next;
   const terminal = previous.status !== "started";
   const stages = [...TELEMETRY_STAGES];
@@ -1544,9 +1546,15 @@ function sanitizeSummaryConfirmation(input) {
 
 function sanitizeStoredTelemetryPayload(payload) {
   if (payload?.rating !== undefined) {
-    const { attempt_id, install_id, rating } = payload;
-    return Object.keys(payload).length === 3 && isUuid(attempt_id) && isUuid(install_id)
-      && Number.isInteger(rating) && rating >= 1 && rating <= 5 ? { attempt_id, install_id, rating } : null;
+    const { attempt_id, install_id, rating, reasons } = payload;
+    const hasReasons = Object.hasOwn(payload, "reasons");
+    if (Object.keys(payload).length !== (hasReasons ? 4 : 3) || !isUuid(attempt_id) || !isUuid(install_id)
+        || !Number.isInteger(rating) || rating < 1 || rating > 5) return null;
+    if (!hasReasons) return { attempt_id, install_id, rating };
+    const allowed = ["missing_details", "incorrect", "instructions", "progress", "other"];
+    if (rating > 3 || !Array.isArray(reasons) || !reasons.length || reasons.length > allowed.length
+        || new Set(reasons).size !== reasons.length || !Array.from(reasons).every(code => allowed.includes(code))) return null;
+    return { attempt_id, install_id, rating, reasons: allowed.filter(code => reasons.includes(code)) };
   }
   if (payload?.follow_up_count !== undefined) {
     const { attempt_id, install_id, destination_platform, follow_up_count } = payload;
@@ -1746,8 +1754,17 @@ async function handleSummaryFeedback(message, sender) {
       } });
       return true;
     }
-    const payload = sanitizeStoredTelemetryPayload({ attempt_id: state.attempt, install_id, rating: message.rating });
-    if (state.claimed !== sender.tab.id || !payload || !await appendTelemetryOutbox(payload)) return false;
+    const addingReasons = message.type === "SUMMARY_REASONS";
+    if (state.claimed !== sender.tab.id || (addingReasons
+        ? state.rated !== message.rating || !state.rated || state.install !== install_id
+        : state.rated !== undefined)) return false;
+    const payload = sanitizeStoredTelemetryPayload({ attempt_id: state.attempt, install_id, rating: message.rating,
+      ...(addingReasons ? { reasons: message.reasons } : {}) });
+    if (!payload) return false;
+    // Claim stays consumed across worker restarts. Never wait for reasons to save stars.
+    const nextState = !addingReasons && payload.rating <= 3
+      ? { ...state, rated: payload.rating, install: install_id } : "done";
+    if (!await appendTelemetryOutbox(payload, nextState)) return false;
     initializeTelemetryDelivery();
     return true;
   });
@@ -1774,7 +1791,7 @@ async function reportFollowUps(message, sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.type === "CLAIM_SUMMARY_FEEDBACK" || message?.type === "RATE_SUMMARY") {
+  if (message?.type === "CLAIM_SUMMARY_FEEDBACK" || message?.type === "RATE_SUMMARY" || message?.type === "SUMMARY_REASONS") {
     handleSummaryFeedback(message, sender).then(ok => sendResponse({ ok }), () => sendResponse({ ok: false }));
     return true;
   }

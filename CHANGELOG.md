@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-26
 
+### Optional reasons for low summary ratings
+
+- Keep the immediate star save independent of the right-side follow-up. Only a trusted Submit sends preset reasons for one to three stars. The browser UI language selects Russian or English locally.
+- An enriched retry reuses the approved transfer and rating. The first set of choices wins, and older ratings keep null reasons. No free text or conversation content is collected.
+- Local database replay covers ownership, retries, invalid choices and restore. The extension needs a separate store release.
+
 ### Bind each rating to the approved transfer (#586, #589)
 
 - A second successful transfer could take the rating slot even after its eligibility check failed. Local migration replay reproduced this before the fix.

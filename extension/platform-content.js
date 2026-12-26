@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-feedback-stars-v362";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-feedback-reasons-v363";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -812,6 +812,7 @@
     editorVerificationCache = null;
     releaseCancelledDestinationClose();
     instanceActive = false;
+    closeFeedbackReasons?.();
     stopFollowUps?.();
     clearPickerJsonCapture();
     sourceReplySnapshot = null;
@@ -925,6 +926,7 @@
     if (message?.type === "STOP_FOLLOW_UP_OBSERVATION" && _sender?.id === extensionRuntime.id) {
       stopFollowUps?.();
       feedbackState = null;
+      closeFeedbackReasons?.();
       const card = document.getElementById("context-generator-error-overlay");
       if (card?.contextGeneratorFeedback) hideErrorOverlay(card, { immediate: true });
       sendResponse({ ok: true });
@@ -11343,11 +11345,152 @@
     const chatRoute = hasSavedSourceConversation() || DESTINATION_LANDING_PATHS[currentPlatform.id]?.includes(pathname);
     const notice = document.getElementById("context-generator-error-overlay");
     const copyBox = document.getElementById("context-generator-fallback-modal");
-    return instanceActive && chatRoute && document.visibilityState === "visible" && isEditorReady(input)
+    return !closeFeedbackReasons && instanceActive && chatRoute && document.visibilityState === "visible" && isEditorReady(input)
       && !isRunning && !isDestinationSheetOpen() && !isHandoffOverlayVisible()
       && (!copyBox || copyBox.style.display === "none")
       && (!notice || notice.style.display === "none");
   }
+
+  const feedbackStar = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 2.8 2.8 5.7 6.3.9-4.55 4.45 1.07 6.28L12 17.17l-5.62 2.96 1.07-6.28L2.9 9.4l6.3-.9Z"/></svg>';
+  const feedbackRussian = /^ru(?:-|$)/i.test(globalThis.chrome?.i18n?.getUILanguage?.() || "");
+  const feedbackText = feedbackRussian ? {
+    question: "Насколько полезным было резюме?", dismiss: "Закрыть", rating: "Оценка резюме",
+    title: "Что пошло не так?", hint: "Можно выбрать несколько вариантов.", skip: "Пропустить", submit: "Отправить",
+    reasons: ["Пропущены важные детали", "Есть ошибки", "Мои инструкции не учтены", "Не учтено то, что мы уже сделали", "Другое"]
+  } : {
+    question: "How helpful was your summary?", dismiss: "Dismiss", rating: "Summary rating",
+    title: "What went wrong?", hint: "Choose all that apply.", skip: "Skip", submit: "Submit",
+    reasons: ["Missed important details", "Got things wrong", "Forgot my instructions", "Forgot what we already did", "Something else"]
+  };
+  const reasonCodes = ["missing_details", "incorrect", "instructions", "progress", "other"];
+  let closeFeedbackReasons;
+
+  function showFeedbackReasons(transferId, rating, saved, origins, keyboard) {
+    // Keep host styles and page scripts away from the optional, unsent choices.
+    const host = document.createElement("div");
+    host.id = "context-generator-feedback-reasons";
+    host.dataset.contextGeneratorOwned = "true";
+    const root = host.attachShadow({ mode: "closed" });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(`
+      :host{all:initial!important;position:fixed!important;top:min(80px,10vh)!important;right:min(20px,4vw)!important;
+        z-index:9999999!important;width:min(336px,92vw)!important;color-scheme:dark!important}
+      *{box-sizing:border-box}
+      section{background:#232229;color:#faf6ef;font:400 14px/1.45 CapFeedback,"Segoe UI",sans-serif;
+        border:1px solid #ffffff20;box-shadow:0 12px 36px #100c2038;border-radius:16px;padding:19px 20px 17px;
+        max-height:86vh;overflow:auto;overscroll-behavior:contain}
+      header,footer,label,.score{display:flex;align-items:center}
+      header,footer{justify-content:space-between}
+      header{gap:6px;font:550 13px CapFeedback,"Segoe UI",sans-serif;color:#d5d2dc}
+      header img{width:22px;height:22px;margin-left:-3px}
+      .score{margin-left:auto;gap:3px}
+      svg{display:block;width:15px;height:15px;fill:#57555e;stroke:#57555e;stroke-width:1.5;stroke-linejoin:round}
+      svg.lit{fill:#ffda97;stroke:#ffda97}
+      h2{margin:17px 0 4px;font-size:20px;font-weight:600;line-height:1.25;letter-spacing:-.03em}
+      p{margin:0;color:#b9b6c0;font-size:13px}
+      .choices{margin:11px -7px 13px}
+      label{padding:8px 7px;gap:11px;min-height:37px;cursor:pointer;color:#f2f0f5;border-radius:7px;letter-spacing:-.012em}
+      label:hover,button:first-child:hover{background:#ffffff09}
+      input{appearance:none;margin:0;width:16px;height:16px;flex:none;border:1px solid #98969f;border-radius:4px;cursor:pointer;display:grid;place-items:center}
+      input:checked{background:#f4d6a7;border-color:#f4d6a7}
+      input:checked:after{content:"";width:4px;height:8px;border:solid #302123;border-width:0 2px 2px 0;transform:translateY(-1px) rotate(45deg)}
+      footer{border-top:1px solid #ffffff15;padding-top:13px}
+      button{border:none;background:none;cursor:pointer;font:550 13px/18px CapFeedback,"Segoe UI",sans-serif;border-radius:8px;padding:9px 14px}
+      button:first-child{margin-left:-10px;color:#ccc9d1;padding-inline:10px}
+      button:last-child{background:#f5d8ad;color:#2b1d1c;min-width:95px}
+      button:last-child:hover:enabled{background:#ffe5ba}
+      button:disabled{background:#403f47;color:#c1bec7;cursor:default}
+      :focus-visible{outline:2px solid #ffdca5;outline-offset:3px}
+      @media(forced-colors:active){input{appearance:auto}input:checked:after{display:none}button{border:1px solid ButtonText}}
+    `);
+    root.adoptedStyleSheets = [sheet];
+    const faces = [];
+    for (const subset of feedbackRussian ? ["latin", "cyrillic"] : ["latin"]) {
+      const face = new FontFace("CapFeedback", 'url("' + getExtensionAssetUrl("fonts/inter-" + subset + "-wght-normal.woff2") + '")', { weight: "100 900" });
+      faces.push(face);
+      document.fonts.add(face);
+      face.load().catch(() => {});
+    }
+    const add = (parent, tag, text) => {
+      const element = document.createElement(tag);
+      if (text) element.textContent = text;
+      return parent.appendChild(element);
+    };
+    const card = add(root, "section");
+    card.lang = feedbackRussian ? "ru" : "en";
+    card.setAttribute("aria-labelledby", "question");
+    const header = add(card, "header");
+    const logo = add(header, "img");
+    logo.alt = "";
+    logo.src = getExtensionAssetUrl("icon128.png");
+    add(header, "span", "Cap Context");
+    const score = add(header, "div");
+    score.className = "score";
+    score.setAttribute("role", "img");
+    score.setAttribute("aria-label", feedbackText.rating + " " + rating + "/5");
+    score.innerHTML = feedbackStar.repeat(5);
+    const marks = Array.from(score.children);
+    marks.slice(0, rating).forEach(mark => mark.classList.add("lit"));
+    add(card, "h2", feedbackText.title).id = "question";
+    add(card, "p", feedbackText.hint);
+    const choices = add(card, "div");
+    choices.className = "choices";
+    const boxes = feedbackText.reasons.map(reason => {
+      const label = add(choices, "label");
+      const box = add(label, "input");
+      box.type = "checkbox";
+      add(label, "span", reason);
+      return box;
+    });
+    const footer = add(card, "footer");
+    const skip = add(footer, "button", feedbackText.skip);
+    const submit = add(footer, "button", feedbackText.submit);
+    submit.disabled = true;
+    choices.onchange = () => { submit.disabled = !boxes.some(box => box.checked); };
+    const escape = event => {
+      if (event.key === "Escape" && event.isTrusted) close();
+    };
+    function close() {
+      if (closeFeedbackReasons !== close) return;
+      closeFeedbackReasons = null;
+      document.removeEventListener("keydown", escape, true);
+      host.remove();
+      faces.forEach(face => document.fonts.delete(face));
+    }
+    skip.onclick = event => { if (event.isTrusted) close(); };
+    submit.onclick = event => {
+      if (!event.isTrusted || !host.isConnected || submit.disabled) return;
+      const reasons = reasonCodes.filter((_, i) => boxes[i].checked);
+      close();
+      // A fast Submit may beat the worker's durable commit of the stars.
+      saved.then(() => notifyBackground({ type: "SUMMARY_REASONS", transferId, rating, reasons })).catch(() => {});
+    };
+    closeFeedbackReasons = close;
+    document.addEventListener("keydown", escape, true);
+    document.body.appendChild(host);
+    if (keyboard) boxes[0].focus({ preventScroll: true });
+    // Start each star at its own previous screen position. The score and
+    // choices settle together without moving focus or blocking the chat.
+    if (origins && marks.length === origins.length && card.animate) {
+      const ease = "cubic-bezier(.22,.8,.23,1)";
+      const targets = marks.map(mark => mark.getBoundingClientRect());
+      marks.forEach((mark, i) => {
+        const from = origins[i], to = targets[i];
+        const dx = from.x + from.width / 2 - to.x - to.width / 2;
+        const dy = from.y + from.height / 2 - to.y - to.height / 2;
+        mark.animate([{ transform: `translate(${dx}px,${dy}px) scale(1.4)` }, { transform: "none" }],
+          { duration: 335, easing: ease });
+      });
+      card.animate([{ clipPath: "inset(0 0 48% 0 round 16px)" }, { clipPath: "inset(0 round 16px)" }],
+        { duration: 325, easing: ease });
+      for (const el of [logo, logo.nextElementSibling, ...Array.from(card.children).slice(1)]) {
+        el.animate([{ opacity: 0, transform: "translateY(-5px)" }, { opacity: 1, transform: "none" }],
+          { duration: 215, delay: 105, fill: "backwards", easing: ease });
+      }
+    }
+    saved.catch(close);
+  }
+
 
   function feedbackChanged(changes, area) {
     if (area !== "local" || !changes[feedbackKey]) return;
@@ -11385,7 +11528,7 @@
     notifyBackground({ type: "CLAIM_SUMMARY_FEEDBACK", transferId: state.attempt, tenth, visit: feedbackVisit })
       .then(reply => {
         if (reply?.ok && feedbackState?.attempt === state.attempt && canShowUserNotice())
-          showErrorOverlay("How helpful was your summary?", { userNotice: true, feedback: state.attempt });
+          showErrorOverlay(feedbackText.question, { userNotice: true, feedback: state.attempt });
       }).catch(() => {}).finally(() => { checkingFeedback = false; });
   }
 
@@ -11419,6 +11562,7 @@
   }
 
   function showErrorOverlay(error, copiedContext = null) {
+    closeFeedbackReasons?.();
     const userNotice = copiedContext?.userNotice === true;
     const copyConfirmed = copiedContext?.copyConfirmed === true;
     const message = userNotice ? String(error) : getUserFacingTransferErrorMessage(error);
@@ -11573,18 +11717,22 @@
       const stars = document.createElement("div");
       stars.id = "context-generator-feedback-stars";
       stars.setAttribute("role", "group");
-      stars.setAttribute("aria-label", "Summary rating");
+      stars.setAttribute("aria-label", feedbackText.rating);
       // Put the rating on its own line, even on pages with a wider text layout.
       textSpan.appendChild(document.createElement("br"));
       for (let rating = 1; rating <= 5; rating++) {
         const star = document.createElement("button");
         star.type = "button";
-        star.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m12 2.8 2.8 5.7 6.3.9-4.55 4.45 1.07 6.28L12 17.17l-5.62 2.96 1.07-6.28L2.9 9.4l6.3-.9Z"/></svg>';
-        star.setAttribute("aria-label", rating + (rating === 1 ? " star" : " stars"));
+        star.innerHTML = feedbackStar;
+        star.setAttribute("aria-label", feedbackRussian ? rating + " из 5" : rating + (rating === 1 ? " star" : " stars"));
         star.onclick = event => {
           if (!event.isTrusted || errorDiv.contextGeneratorFeedback !== copiedContext.feedback || !star.isConnected) return;
+          const origins = rating <= 3 && !reducedMotion
+            ? Array.from(stars.querySelectorAll("svg"), svg => svg.getBoundingClientRect()) : null;
           hideErrorOverlay(errorDiv, { immediate: true });
-          notifyBackground({ type: "RATE_SUMMARY", transferId: copiedContext.feedback, rating }).catch(() => {});
+          const saved = notifyBackground({ type: "RATE_SUMMARY", transferId: copiedContext.feedback, rating });
+          saved.catch(() => {});
+          if (rating <= 3) showFeedbackReasons(copiedContext.feedback, rating, saved, origins, event.detail === 0);
         };
         stars.appendChild(star);
       }
@@ -11738,6 +11886,7 @@
       }
       const dismiss = document.getElementById("context-generator-error-dismiss");
       if (dismiss) {
+        dismiss.textContent = copiedContext?.feedback ? feedbackText.dismiss : "Dismiss";
         dismiss.style.display = "block";
         dismiss.style.setProperty("background", glass ? "rgba(255,237,210,0.045)" : "rgba(255,255,255,0.07)", "important");
         dismiss.style.setProperty("border-color", glass ? "rgba(255,237,210,0.10)" : "rgba(255,255,255,0.12)", "important");

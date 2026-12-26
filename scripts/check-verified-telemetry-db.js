@@ -519,8 +519,28 @@ async function main() {
     await rate(4);
     await rejectsCode(() => rate(1), "23514");
     equal(await one("select * from public.summary_feedback"), {
-      user_no: beforeApproval.user_no, attempt_id: id(979991), rating: 4
+      user_no: beforeApproval.user_no, attempt_id: id(979991), rating: 4, reasons: null
     });
+    const reasonsInstall = id(979993);
+    await event(979994, { installId: reasonsInstall });
+    const choices = (reasons, rating = 2, role = "service_role") => asRole(role, () =>
+      db.query("select public.record_summary_reasons($1,$2,$3,$4)", [id(979994), reasonsInstall, rating, reasons]));
+    await rejectsCode(() => choices(["other"]), "22023");
+    await asRole("service_role", () => db.query("select public.can_rate_summary($1,$2)", [id(979994), reasonsInstall]));
+    for (const role of ["anon", "authenticated"]) await rejectsCode(() => choices(["other"], 2, role), "42501");
+    for (const invalid of [[], ["private"], ["other","other"], [null], null])
+      await rejectsCode(() => choices(invalid), "23514");
+    await rejectsCode(() => choices(["other"], 4), "23514");
+    const readChoice = () => one("select rating, reasons from public.summary_feedback where attempt_id=$1", [id(979994)]);
+    equal(await readChoice(), undefined);
+    await rate(2, 979994, reasonsInstall);
+    equal(await readChoice(), { rating: 2, reasons: null });
+    await choices(["progress", "incorrect"]);
+    await choices(["incorrect", "progress"]);
+    await rejectsCode(() => choices(["other"]), "23514");
+    await rejectsCode(() => choices(["progress"], 1), "23514");
+    await rate(2, 979994, reasonsInstall);
+    equal(await readChoice(), { rating: 2, reasons: ["incorrect", "progress"] });
     const providerDefinition = (await one("select pg_get_functiondef('public.is_valid_provider_failure(jsonb)'::regprocedure) value")).value;
     const providerRules = JSON.parse(providerDefinition.match(/rules constant jsonb := '([^']+)'::jsonb/)[1]);
     const expectedProviderRules = structuredClone(require("../supabase/functions/_shared/provider-failure").schema);
@@ -564,7 +584,7 @@ async function main() {
       users_sequence: await one("select last_value::text,is_called from public.users_user_no_seq")
     });
     equal(restored.originalValuesPreserved, true);
-    equal(restored.summaryFeedback, 1);
+    equal(restored.summaryFeedback, 2);
     console.log(`PASS: ${names.length} real migrations replayed; ${checks} database correctness, data preservation, attribution and privilege checks.`);
     console.log(`Per-install default plan: ${JSON.stringify(plan.rows[0]["QUERY PLAN"][0].Plan["Node Type"])}; retained composite index verified.`);
     console.log("Local pg_cron catalog shim: scheduled SQL tested; hosted scheduling and concurrent sessions require deployment verification.");
