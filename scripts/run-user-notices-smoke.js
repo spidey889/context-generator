@@ -142,6 +142,16 @@ async function run() {
       await waitFor(() => page.evaluate(`document.querySelectorAll("${stars}").length === 5`), "five feedback stars");
       assert.deepEqual(await page.evaluate(appearance), baseline);
       assert.equal(await page.evaluate('document.getElementById("context-generator-error-text").firstChild.textContent'), "How helpful was your summary?");
+      if (action === "rate") {
+        const group = "#context-generator-feedback-stars";
+        const filled = `[...document.querySelectorAll("${group} svg")].map(svg => getComputedStyle(svg).fill !== "none")`;
+        assert.deepEqual(await page.evaluate(filled), [false, false, false, false, false]);
+        const point = await page.evaluate(`(() => { const r = document.querySelector("${group} button:nth-child(4)").getBoundingClientRect();
+          return {x:r.x+r.width/2, y:r.y+r.height/2}; })()`);
+        await page.call("Input.dispatchMouseEvent", {type: "mouseMoved", ...point});
+        assert.deepEqual(await page.evaluate(filled), [true, true, true, true, false]);
+        assert.deepEqual(ratings, [], "previewing stars must not submit a rating");
+      }
       if (action === "expire") {
         await new Promise(resolve => setTimeout(resolve, 15000));
         assert.equal(await page.evaluate('document.getElementById("context-generator-error-overlay").inert'), false);

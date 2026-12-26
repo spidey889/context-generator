@@ -11,6 +11,15 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - Reuse confirmed follow-ups and the Zen notice for local and AI transfers. A durable claim prevents repeat prompts across tabs, restarts, dismissal and timeout.
 - The private feedback table stores only user number, attempt ID and stars. Existing analytics consent and delivery retries apply. Older installations with a prior recorded success are excluded.
 
+### Offer Copy instead while the first tab reply is pending (#481)
+
+- A short local transfer could leave ready text inaccessible while the handoff still said “Summarizing”.
+- The copy button and the passive recovery timer both used to start only after the tab reply.
+- A separate ten-second wait now exposes the ready text on the card without starting a second tab or shortening paste time.
+- The high-contrast white button copies immediately; verified clipboard success dismisses the handoff and shows only the existing right-side confirmation. Copy or Escape blocks late dispatch. Protect its icon border and shadow from theme overrides, just like the existing handoff palette.
+- A controlled Brave run reproduced the missing button before the change. Timed tests cover Escape and normal delivery after the delayed reply.
+- The browser fixture uses synthetic text and a mocked clipboard. It does not establish why the original tab request was slow.
+
 ### Release page clicks as the Copied notice fades (#420)
 
 - The card reached zero opacity after 105 ms but remained clickable until its 280 ms cleanup.
