@@ -1019,8 +1019,8 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
       beforePageHide?.();
       windowListeners.get("pagehide")?.forEach(listener => listener({ isTrusted: true, persisted: false }));
     };
-    hooks.dispatchWindowEvent = (type) => {
-      windowListeners.get(type)?.forEach(listener => listener({ type }));
+    hooks.dispatchWindowEvent = (type, event = {}) => {
+      windowListeners.get(type)?.forEach(listener => listener({ type, ...event }));
     };
     hooks.registerElementId = (id, element) => elementsById.set(id, element);
     hooks.invalidateRuntime = () => { chrome.runtime.id = undefined; };
@@ -10451,6 +10451,48 @@ clockTest("follow-up counter recognizes DeepSeek's live user-only wrapper after 
     hooks.navigate("/a/chat/s/unrelated");
     send(); t.mock.timers.tick(600);
     assert.equal(counts.at(-1), mode === "other-chat" ? undefined : 10);
+    hooks.dispatchReload();
+  }
+});
+
+clockTest("follow-up counter keeps counting after delayed first route and same-conversation history changes", async t => {
+  for (const scenario of ["delayed route", "same-path popstate", "synthetic first-route popstate", "late populated history", "other history"]) {
+    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    const elements = [editor], counts = [];
+    const hooks = loadPlatformContent(elements, "chatgpt.com", {
+      runtimeSendMessage: message => {
+        if (message.type === "REPORT_FOLLOW_UP_COUNT") counts.push(message.count);
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+      type: "PASTE_CONTEXT", destination: "chatgpt", transferId: "slow-route", text: "Synthetic carry"
+    }, {}, resolve));
+    assert.equal(reply.ok, true);
+    await new Promise(setImmediate);
+    const turn = () => new FakeElement({ attrs: { class: "bg-user-message text-user-message" } });
+    elements.push(turn());
+    editor.value = "";
+    t.mock.timers.tick(600);
+    assert.deepEqual(counts, [0], scenario + ": the initial summary is recognized");
+    if (["delayed route", "late populated history"].includes(scenario)) t.mock.timers.tick(70000);
+    if (scenario === "synthetic first-route popstate") {
+      hooks.window.location.pathname = "/c/created";
+      hooks.dispatchWindowEvent("popstate", { isTrusted: false });
+    } else hooks.navigate("/c/created");
+    if (scenario === "late populated history") elements.push(turn(), turn());
+    t.mock.timers.tick(600);
+    if (scenario === "same-path popstate") hooks.popstate("/c/created");
+    if (scenario === "other history") hooks.popstate("/c/unrelated");
+    elements.push(turn(), turn());
+    t.mock.timers.tick(600);
+    const expected = ["late populated history", "other history"].includes(scenario) ? [0] : [0, 2];
+    assert.deepEqual(counts, expected, scenario);
+    hooks.navigate("/c/different");
+    elements.push(turn());
+    t.mock.timers.tick(600);
+    assert.deepEqual(counts, expected, scenario + ": do not count a different saved chat");
     hooks.dispatchReload();
   }
 });

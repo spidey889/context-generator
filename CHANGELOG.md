@@ -27,6 +27,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - Match that combination on DeepSeek only and extend the bounded first-route adoption to DeepSeek. The regression fails before the change and verifies zero through ten, no count for assistant or look-alike wrappers, no duplicates from legacy nested markers, and no counting a different conversation.
 - The real content receiver and worker sent the numeric first follow-up to an isolated simulated relay. Installed-extension and long virtualized DeepSeek history remain unverified.
 
+- After the first zero reached production, later follow-ups still stayed at zero. There were no later follow-up count RPCs for that test. Two independent synthetic reproductions exposed premature observer retirement: an initial saved-chat URL delayed past the 15-second gesture hint, and a history-state event on the unchanged route. These are concrete failure modes, not proof of the exact live trigger.
+- Preserve the observer across that first delayed route, with a rendered-depth guard against populated history, and ignore same-path router events. Different saved-chat routes and genuine history departures still stop observation.
+- The counter regression covers both failures, a synthetic first-route router event, unrelated history and the previous DeepSeek/ChatGPT cases. The isolated real receiver/worker test posts 0 after one alarm, restarts the worker, then posts 2 after the next alarm when two follow-ups arrive. Live installed-extension confirmation remains necessary.
+
 ## 2026-12-26
 
 ### Optional reasons for low summary ratings
