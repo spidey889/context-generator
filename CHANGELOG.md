@@ -6,6 +6,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-26
 
+### Release page clicks as the Copied notice fades (#420)
+
+- The card reached zero opacity after 105 ms but remained clickable until its 280 ms cleanup.
+- In isolated Brave, a trusted click 175 ms into dismissal landed on the invisible notice text.
+- Mark the shared notice inert on dismissal and restore interaction on reveal, preserving the fade.
+- The same click reached the page button after the fix. A regression test covers reusing the card during its exit.
+- This check used the installed extension fixture with synthetic text and a mocked clipboard.
+
 ### Recognize the unlabeled DeepSeek Send action (#562)
 
 - The live DeepSeek Send control is a native circle action without text, label or a submit type; the existing trusted-click matcher cannot identify it by name.
