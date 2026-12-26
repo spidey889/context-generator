@@ -14,7 +14,11 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - The first choice wins. An identical replay succeeds, while a different choice now reaches the existing HTTP 422 path instead of reporting delivery.
 - Local tests cover delayed clicks, unapproved attempts, duplicate and conflicting retries, user preservation and relay rejection.
 
-### Preserve ratings across backup and backend rollback (#588, #587)
+### Preserve ratings across backup and backend rollback (#588, #587, #593)
+
+- Windows verification exposed two export problems. The npm command wrapper truncated multiline SQL, and PowerShell JSON conversion rewrote values so diagnostics failed the database constraint during restore.
+- The exporter now passes one read-only SQL line with the project specified first and encrypts PostgreSQL JSON text directly. A synthetic Windows check verifies exact recovery.
+- A fresh encrypted production export restored locally with the original row values. A successful decryption alone cannot establish that the database will accept the snapshot.
 
 - The encrypted export omitted summary_feedback, so a restore could forget which installations had rated.
 - Exports now include the rows and restore checks verify their values after users and transfers. Older snapshots remain readable.

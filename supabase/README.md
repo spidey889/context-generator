@@ -101,7 +101,7 @@ The standalone install index was removed after hosted EXPLAIN confirmed the reta
 
 ## Backup and verification
 
-scripts/backup-telemetry.ps1 exports the transfer, user and user-notice tables, the user-number sequence, recorded migration SQL, public function/view definitions and cron jobs in one consistent query. It encrypts the artifact with Windows DPAPI outside Git and verifies the saved bytes decrypt correctly. DPAPI recovery needs the same Windows credential/profile context; retain that context or re-encrypt under your off-device backup policy. This is an application recovery export, not a full managed-project/Auth/Storage/PITR backup. The hosted backup list currently exposes no available physical restore points or PITR.
+scripts/backup-telemetry.ps1 exports the transfer, user, user-notice and summary rating tables, the user-number sequence, recorded migration SQL, public function/view definitions and cron jobs in one consistent query. It encrypts the artifact with Windows DPAPI outside Git and verifies the saved bytes decrypt correctly. DPAPI recovery needs the same Windows credential/profile context; retain that context or re-encrypt under your off-device backup policy. This is an application recovery export, not a full managed-project/Auth/Storage/PITR backup. The hosted backup list currently exposes no available physical restore points or PITR.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/backup-telemetry.ps1
@@ -118,7 +118,7 @@ The formatting follow-up narrows the active pool to 40 famous characters and sho
 
 Local verification caches an empty PGlite engine image once per process, entirely in memory. Every suite or backup restore receives its own database with separate tables, roles and session state; all migrations and restore comparisons still run.
 
-Backup row hashes compare JSONB objects by their values, independent of key order, while preserving array order. Hosted and local PostgreSQL or intermediate JSON tools can serialize the same diagnostic object differently. On Windows, if the npm `.cmd` wrapper loses multiline SQL arguments, pass the native Supabase executable to `backup-telemetry.ps1 -Supabase`; keep backups outside the repository.
+Backup row hashes compare JSONB objects by their values, independent of key order, while preserving array order. Hosted and local PostgreSQL or intermediate JSON tools can serialize the same diagnostic object differently. The exporter passes a single-line query to the Windows CLI and encrypts PostgreSQL JSON text directly. Run `scripts/check-windows-telemetry-backup.ps1` for a synthetic round trip. Keep backups outside the repository.
 
 Backup verification restores only the snapshot's recorded migrations/data by default. It no longer automatically applies future migrations that might intentionally reset users. Captured function/view definitions are restored too, preserving the original reset timestamp rather than inventing a new reporting boundary when replaying the migration. Historical preservation tests explicitly opt into a bounded upgrade through migration thirteen. Reapplying the users reset to a restored pre-reset snapshot is an intentional destructive operation, not a backup integrity check.
 
