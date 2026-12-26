@@ -484,8 +484,10 @@ async function main() {
     await asRole("service_role", () => recordCount(0));
     equal(await readTransfer(), { ...transfer, follow_up_count: 0 });
     for (const count of [5, 12, 12, 3]) await asRole("service_role", () => recordCount(count));
-    await recordCount(99, "unrelated");
-    await recordCount(99, transfer.install_id, "unrelated");
+    await rejectsCode(() => recordCount(99, "unrelated"), "PT503");
+    await rejectsCode(() => recordCount(99, transfer.install_id, "unrelated"), "PT503");
+    await rejectsCode(() => asRole("service_role", () => db.query(
+      "select public.record_follow_up_count($1,$2,$3,5)", [id(975310), transfer.install_id, transfer.destination_platform])), "PT503");
     await rejectsCode(() => recordCount(-1), "23514");
     equal(await readTransfer(), { ...transfer, follow_up_count: 12 });
     const providerDefinition = (await one("select pg_get_functiondef('public.is_valid_provider_failure(jsonb)'::regprocedure) value")).value;

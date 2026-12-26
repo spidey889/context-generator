@@ -18,7 +18,9 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - **Count follow-ups after a transfer (#530).** Replace the proposed ten-message milestone with the highest observed total per transfer, including short continuations and counts above ten.
   Start with the sent context and observe the same open chat for up to 24 hours. Leave unconfirmed sends blank and keep follow-up reports separate from success counts and signed receipts.
   A reload ends observation to avoid retaining chat identifiers. A partial count cannot establish abandonment or summary quality.
-  Synthetic checks cover consent, matching turns, repeated text, edits, navigation, expiry and delivery retries. Live provider markup remains unverified.
+  Review of #532 found that an early send could be missed during consent, a sidebar switch could be mistaken for that send, and withdrawal could leave local observation running. Guard those transitions without reading messages before approval.
+  A count arriving before its transfer row could be acknowledged without a write. Require a stored total, isolate count retries from receipts and outcomes, and separate count drops from terminal failures.
+  Treat these client reports as unverified analytics. Synthetic checks cover consent, matching turns, repeated text, edits, navigation, expiry and delivery retries. Live provider markup remains unverified.
 
 ## 2026-12-21
 

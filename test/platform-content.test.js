@@ -9559,3 +9559,46 @@ test("follow-up window starts with send, closes at 24 hours and requires consent
     hooks.dispatchReload();
   }
 });
+
+test("follow-up guard handles delayed consent, sidebar departure, withdrawal and silent SPA switches", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+  for (const scenario of ["early", "sidebar", "withdraw", "silent"]) {
+    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    const elements = [editor], counts = [];
+    let grant;
+    const hooks = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: message => {
+      if (message.type === "CHECK_FOLLOW_UP_CONSENT") return new Promise(resolve => { grant = resolve; });
+      if (message.type === "REPORT_FOLLOW_UP_COUNT") counts.push(message.count);
+      return { ok: true };
+    } });
+    const ready = hooks.watchFollowUps("attempt", "summary");
+    if (scenario !== "early") { grant({ ok: true }); await ready; }
+    for (const text of ["summary", "next"]) {
+      editor.value = text;
+      hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
+      if (text === "summary") {
+        if (scenario === "sidebar") hooks.dispatchDocumentEvent("click", {
+          isTrusted: true, target: Object.assign(new FakeElement({ tag: "a", attrs: { href: "/c/test" } }), { parentElement: new FakeElement({ tag: "nav" }) })
+        });
+        hooks.navigate("/c/test");
+      }
+      editor.value = "";
+      elements.push(new FakeElement({ text, attrs: { "data-role": "user" } }));
+      if (scenario === "early" && text === "summary") {
+        assert.deepEqual(counts, []);
+        grant({ ok: true });
+        await ready;
+      }
+      t.mock.timers.tick(300);
+      if (scenario === "withdraw") hooks.runtimeMessageListeners[0](
+        { type: "STOP_FOLLOW_UP_OBSERVATION" }, { id: "cap-context-test" }, () => {});
+      if (scenario === "silent") {
+        hooks.window.location.pathname = "/c/other";
+        t.mock.timers.tick(600);
+        hooks.window.location.pathname = "/c/test";
+      }
+    }
+    assert.deepEqual(counts, scenario === "sidebar" ? [] : scenario === "early" ? [0, 1] : [0], scenario);
+    hooks.dispatchReload();
+  }
+});
