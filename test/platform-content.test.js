@@ -2880,11 +2880,19 @@ clockTest("delayed verification never replays a confirmed draft whose composer b
 
 clockTest("DeepSeek activation never replays an acknowledged carry into a hidden mounted replacement", async () => {
   const carry = "Synthetic complete carry.\nKeep these words exactly once.";
-  for (const userAgent of ["Chrome", "Firefox"]) {
+  // Simulated browser contexts: native textarea insertion is shared, not a browser-specific integration test.
+  for (const userAgent of ["Chrome/146", "Firefox/146"]) {
     for (const scenario of ["hidden-retained", "hidden-clear", "hidden-successor-retained", "hidden-successor-draft",
-      "detached", "same-editor-clear", "hidden-during-ownership"]) {
+      "detached", "same-editor-clear", "hidden-during-ownership", "detached-during-ownership", "ready-successor-during-ownership"]) {
       const editor = () => new FakeElement({ tag: "textarea", attrs: { name: "search", placeholder: "Message DeepSeek" } });
-      const old = editor(), successor = editor(), send = new FakeElement({ tag: "div", attrs: { role: "button", class: "ds-button--circle" } });
+      const old = editor(), send = new FakeElement({ tag: "div", attrs: { role: "button", class: "ds-button--circle" } });
+      const successor = scenario === "ready-successor-during-ownership"
+        ? new FakeElement({ tag: "textarea", attrs: { name: "search", placeholder: "Message DeepSeek" },
+          rect: { left: 230, right: 810, top: 620, bottom: 670, width: 580, height: 50 } })
+        : editor();
+      const duringOwnership = scenario.endsWith("-during-ownership");
+      const recoverInSuccessor = ["detached", "detached-during-ownership", "ready-successor-during-ownership"].includes(scenario);
+      const clearOld = ["hidden-clear", "same-editor-clear"].includes(scenario) || duringOwnership;
       successor.setAttribute("data-display", "none");
       const elements = [old, successor, send], writes = [];
       let activated = false, changedDuringCheck = false;
@@ -2895,9 +2903,20 @@ clockTest("DeepSeek activation never replays an acknowledged carry into a hidden
       const hooks = loadPlatformContent(elements, "chat.deepseek.com", {
         pathname: "/a/chat", visibilityState: "hidden", userAgent,
         runtimeSendMessage: async message => {
-          if (activated && scenario === "hidden-during-ownership" && message.type === "CHECK_TRANSFER_ACTIVE") {
+          if (activated && duringOwnership && !changedDuringCheck && message.type === "CHECK_TRANSFER_ACTIVE") {
             changedDuringCheck = true;
-            revealSuccessor();
+            assert.equal(hooks.findReadyPlatformInput(), old);
+            if (scenario === "hidden-during-ownership") {
+              revealSuccessor();
+            } else {
+              if (scenario === "detached-during-ownership") {
+                old.isConnected = false;
+                elements.splice(elements.indexOf(old), 1);
+              }
+              successor.removeAttribute("data-display");
+              // A connected, visible but lower-ranked old composer is not the current writer.
+              assert.equal(hooks.findReadyPlatformInput(), successor);
+            }
           }
           return { ok: true };
         }
@@ -2922,7 +2941,7 @@ clockTest("DeepSeek activation never replays an acknowledged carry into a hidden
       } else if (scenario.startsWith("hidden-") && scenario !== "hidden-during-ownership") {
         revealSuccessor();
       }
-      if (["same-editor-clear", "hidden-clear", "hidden-during-ownership"].includes(scenario)) old.value = "";
+      if (clearOld) old.value = "";
       if (scenario === "hidden-successor-retained") successor.value = carry;
       if (scenario === "hidden-successor-draft") successor.value = "Keep this independently restored draft";
       old.onValueSet = () => writes.push("old");
@@ -2930,10 +2949,10 @@ clockTest("DeepSeek activation never replays an acknowledged carry into a hidden
       activated = true;
       hooks.setVisibility("visible");
       await hooks.delay(1800);
-      const safeRecovery = scenario === "detached" ? ["successor"] : scenario === "same-editor-clear" ? ["old"] : [];
+      const safeRecovery = recoverInSuccessor ? ["successor"] : scenario === "same-editor-clear" ? ["old"] : [];
       assert.deepEqual(writes, safeRecovery, userAgent + " " + scenario);
-      assert.equal(old.value, ["hidden-clear", "hidden-during-ownership"].includes(scenario) ? "" : carry, scenario);
-      assert.equal(successor.value, ["detached", "hidden-successor-retained"].includes(scenario) ? carry
+      assert.equal(old.value, clearOld && scenario !== "same-editor-clear" ? "" : carry, scenario);
+      assert.equal(successor.value, recoverInSuccessor || scenario === "hidden-successor-retained" ? carry
         : scenario === "hidden-successor-draft" ? "Keep this independently restored draft" : "", scenario);
       const fallback = hooks.document.getElementById("context-generator-fallback-text");
       if (["hidden-retained", "hidden-clear", "hidden-successor-draft", "hidden-during-ownership"].includes(scenario)) {
@@ -2941,7 +2960,8 @@ clockTest("DeepSeek activation never replays an acknowledged carry into a hidden
       } else {
         assert.equal(fallback, null, "Do not show a failed-paste modal for verified delivery: " + scenario);
       }
-      if (scenario === "hidden-during-ownership") assert.equal(changedDuringCheck, true);
+      if (duringOwnership) assert.equal(changedDuringCheck, true);
+      if (recoverInSuccessor && duringOwnership) assert.equal(old.clicks, 1, "Never focus the stale writer after ownership returns");
       assert.equal(send.clicks, 0);
       hooks.teardownContextGeneratorInstance();
     }
@@ -8893,7 +8913,8 @@ function inlineProviderFixture(platform) {
 
 clockTest("DeepSeek tracks a trusted owned native Send click before history or route updates", async () => {
   const carry = "Synthetic complete carry.\nKeep this draft once.";
-  for (const userAgent of ["Chrome", "Firefox"]) {
+  // Simulated browser contexts: native textarea insertion is shared, not a browser-specific integration test.
+  for (const userAgent of ["Chrome/146", "Firefox/146"]) {
     for (const scenario of ["native-send", "native-send-before-ack", "native-send-with-neutral-circle", "trusted-enter",
       "untrusted-send", "disabled-send", "aria-disabled-send", "upload-icon", "foreign-circle", "neutral-circle",
       "ambiguous-primary-circles", "click-empty-editor", "page-only-clear"]) {
@@ -8965,7 +8986,8 @@ clockTest("DeepSeek tracks a trusted owned native Send click before history or r
 
 clockTest("DeepSeek native attachment-only drafts block insertion but ordinary controls do not", async () => {
   const carry = "Exact synthetic context.\nKeep existing drafts safe.";
-  for (const userAgent of ["Chrome", "Firefox"]) {
+  // Simulated browser contexts: native textarea insertion is shared, not a browser-specific integration test.
+  for (const userAgent of ["Chrome/146", "Firefox/146"]) {
     for (const scenario of ["settled-attachment", "pending-attachment", "attachment-on-focus", "attachment-on-activation",
       "empty", "icon-in-toolbar", "foreign-card", "hidden-card", "unrelated-animation", "text-draft"]) {
       const f = inlineProviderFixture("deepseek");
