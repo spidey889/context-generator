@@ -51,7 +51,7 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
     if (!payload && !providerEvent) return failure(400, "invalid_payload");
     if (location !== undefined) {
       const safe = globalThis.CapRequestLocation.validate(location);
-      if (!payload || payload.follow_up_count !== undefined || !safe) return failure(400, "invalid_payload");
+      if (!payload || payload.rating !== undefined || payload.follow_up_count !== undefined || !safe) return failure(400, "invalid_payload");
       payload.diagnostics = { ...payload.diagnostics, location: safe };
     }
 
@@ -77,7 +77,9 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
         global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(rpcTimeoutMs) }) }
       });
       const count = payload?.follow_up_count;
-      const { error } = await deadline(count !== undefined ? supabase.rpc("record_follow_up_count", {
+      const { error } = await deadline(payload?.rating !== undefined ? supabase.rpc("record_summary_feedback", {
+        p_attempt_id: payload.attempt_id, p_install_id: payload.install_id, p_rating: payload.rating
+      }) : count !== undefined ? supabase.rpc("record_follow_up_count", {
         p_attempt_id: payload.attempt_id, p_install_id: payload.install_id,
         p_destination_platform: payload.destination_platform, p_count: count
       }) : supabase.rpc(providerEvent ? "record_provider_failure" : "record_transfer_event", providerEvent ? {
@@ -111,6 +113,15 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
         const configuration = ["42501", "PGRST202", "PGRST301", "PGRST302"].includes(error.code);
         report(configuration ? "database_configuration" : "database_unavailable");
         return failure(503, configuration ? "telemetry_unavailable" : "telemetry_upstream_unavailable");
+      }
+      // Never fail a committed transfer because optional eligibility is unavailable.
+      if (payload?.status === "succeeded" && request.headers.get("x-check-feedback") === "1") {
+        try {
+          const result = await deadline(supabase.rpc("can_rate_summary", {
+            p_attempt_id: payload.attempt_id, p_install_id: payload.install_id
+          }), 500);
+          if (!result.error && result.data === true) headers["X-Summary-Feedback"] = "1";
+        } catch {}
       }
       return new Response(null, { status: 204, headers });
     } catch {

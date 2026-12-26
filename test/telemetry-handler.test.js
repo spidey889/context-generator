@@ -22,7 +22,7 @@ async function edgeHarness({ error = null, throwRpc = false, stallRpc = false, e
       calls.push({ name, args, options });
       if (stallRpc) return new Promise(() => {});
       if (throwRpc) throw new Error("PRIVATE_ERROR_BODY");
-      return { error };
+      return { error, data: name === "can_rate_summary" };
     } })
   });
   return { calls, logs, handler, send: (body = payload(), headers = {}) => handler(new Request("https://example.invalid/telemetry", {
@@ -241,4 +241,30 @@ test("follow-up totals use a closed payload and only the count RPC", async t => 
     assert.equal((await edge.send(body)).status, 400);
   }
   assert.equal(edge.calls.length, 3);
+});
+
+test("first success eligibility and closed feedback payload cross the private relay", async t => {
+  relayEnv(t);
+  const edge = await edgeHarness();
+  global.fetch = async (_, options) => edge.send(options.body, Object.fromEntries(new Headers(options.headers)));
+  const headers = { "content-type": "application/json", "x-cap-context-client": "cap-context-extension/1",
+    "x-check-feedback": "1" };
+  const { attempt_id, install_id } = payload();
+  const result = response();
+  await relay({ method: "POST", headers, body: payload() }, result);
+  assert.equal(result.headers["x-summary-feedback"], "1");
+  assert.equal(edge.calls.at(-1).name, "can_rate_summary");
+  const base = { attempt_id, install_id, rating: 5 };
+  const saved = response();
+  await relay({ method: "POST", headers, body: base }, saved);
+  assert.equal(saved.code, 204);
+  assert.equal(edge.calls.at(-1).name, "record_summary_feedback");
+  assert.deepEqual(edge.calls.at(-1).args, { p_attempt_id: attempt_id, p_install_id: install_id, p_rating: 5 });
+  for (const extra of [{ text: "private" }, { user_no: 1 }, { diagnostics: {} }, { model: "local-direct" },
+    ...[0, 6, 2.5, "5", null].map(rating => ({ rating }))]) {
+    const res = response(), body = { ...base, ...extra };
+    await relay({ method: "POST", headers, body }, res);
+    assert.equal(res.code, 400);
+    assert.equal((await edge.send(body)).status, 400);
+  }
 });

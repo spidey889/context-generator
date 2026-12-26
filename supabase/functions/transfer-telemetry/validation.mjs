@@ -78,6 +78,11 @@ function isExtensionVersion(value) {
 export function validateTelemetryPayload(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   // Counts are independent of the signed transfer report. No diagnostics or free text.
+  if (input?.rating !== undefined) {
+    const { attempt_id, install_id, rating } = input;
+    return Object.keys(input).length === 3 && isUuid(attempt_id) && isUuid(install_id)
+      && Number.isInteger(rating) && rating >= 1 && rating <= 5 ? { attempt_id, install_id, rating } : null;
+  }
   if (Object.hasOwn(input, "follow_up_count")) {
     const { attempt_id, install_id, destination_platform, follow_up_count } = input;
     return Object.keys(input).length === 4 && isUuid(attempt_id) && isUuid(install_id)

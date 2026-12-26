@@ -38,7 +38,7 @@ function applyCorsHeaders(req, res) {
 
   res.setHeader("Vary", "Origin");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", `Content-Type, ${CLIENT_HEADER_NAME}`);
+  res.setHeader("Access-Control-Allow-Headers", `Content-Type, ${CLIENT_HEADER_NAME}, X-Check-Feedback`);
   res.setHeader("Access-Control-Max-Age", "600");
   res.setHeader("Cache-Control", "no-store");
   if (allowedOrigin) res.setHeader("Access-Control-Allow-Origin", origin);
@@ -57,7 +57,7 @@ function isValidPreflightRequest(req) {
     .split(",")
     .map((header) => header.trim())
     .filter(Boolean);
-  const allowedHeaders = new Set(["content-type", CLIENT_HEADER_NAME]);
+  const allowedHeaders = new Set(["content-type", CLIENT_HEADER_NAME, "x-check-feedback"]);
   return requestedHeaders.every((header) => allowedHeaders.has(header));
 }
 
