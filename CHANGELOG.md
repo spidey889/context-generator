@@ -6,6 +6,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-26
 
+### DeepSeek activation recovery avoids replay into a mounted replacement (#558)
+
+- A verified background textarea could remain mounted with the full draft but become hidden when another composer appeared.
+- The activation recheck selected the new empty textarea, inserted a second copy and left the first draft intact.
+- DeepSeek now verifies the visible replacement without rewriting if the old writer merely became hidden; an unconfirmed result keeps manual recovery.
+- After the source ownership check, rediscover rather than write to a candidate that changed while waiting. A genuinely detached editor or a clear of the same visible editor keeps the existing one-write recovery.
+- Synthetic Chromium and Firefox receiver tests reproduce the duplicate and exercise retained successor, protected draft, detached, same-editor clear and ownership-check transitions. The authenticated empty DeepSeek UI used a textarea named search; its current chat search is a separate modal input. The hidden-mounted race was not observed on the live page, so production frequency remains unknown.
+
 ### Keep acknowledged delivery without taking over a different source chat (#271, #272)
 
 - The original #265 ownership fix stopped writes when the source chat changed, but a confirmed DeepSeek paste could still bring its background tab forward after a source switch.

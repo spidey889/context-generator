@@ -2878,6 +2878,76 @@ clockTest("delayed verification never replays a confirmed draft whose composer b
   hooks.teardownContextGeneratorInstance();
 });
 
+clockTest("DeepSeek activation never replays an acknowledged carry into a hidden mounted replacement", async () => {
+  const carry = "Synthetic complete carry.\nKeep these words exactly once.";
+  for (const userAgent of ["Chrome", "Firefox"]) {
+    for (const scenario of ["hidden-retained", "hidden-clear", "hidden-successor-retained", "hidden-successor-draft",
+      "detached", "same-editor-clear", "hidden-during-ownership"]) {
+      const editor = () => new FakeElement({ tag: "textarea", attrs: { name: "search", placeholder: "Message DeepSeek" } });
+      const old = editor(), successor = editor(), send = new FakeElement({ tag: "div", attrs: { role: "button", class: "ds-button--circle" } });
+      successor.setAttribute("data-display", "none");
+      const elements = [old, successor, send], writes = [];
+      let activated = false, changedDuringCheck = false;
+      const revealSuccessor = () => {
+        old.setAttribute("data-display", "none");
+        successor.removeAttribute("data-display");
+      };
+      const hooks = loadPlatformContent(elements, "chat.deepseek.com", {
+        pathname: "/a/chat", visibilityState: "hidden", userAgent,
+        runtimeSendMessage: async message => {
+          if (activated && scenario === "hidden-during-ownership" && message.type === "CHECK_TRANSFER_ACTIVE") {
+            changedDuringCheck = true;
+            revealSuccessor();
+          }
+          return { ok: true };
+        }
+      });
+      installRecoveryDialogDom(hooks);
+      const create = hooks.document.createElement;
+      hooks.document.createElement = tag => {
+        const node = create(tag);
+        node.prepend = child => node.insertBefore(child, node.children[0] || null);
+        return node;
+      };
+      const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+        type: "PASTE_CONTEXT", destination: "deepseek", text: carry,
+        transferId: "deepseek-retention-" + userAgent + scenario, sourceTabId: 9
+      }, {}, resolve));
+      assert.equal(reply.ok, true, scenario);
+      assert.equal(old.value, carry);
+      if (scenario === "detached") {
+        old.isConnected = false;
+        elements.splice(elements.indexOf(old), 1);
+        successor.removeAttribute("data-display");
+      } else if (scenario.startsWith("hidden-") && scenario !== "hidden-during-ownership") {
+        revealSuccessor();
+      }
+      if (["same-editor-clear", "hidden-clear", "hidden-during-ownership"].includes(scenario)) old.value = "";
+      if (scenario === "hidden-successor-retained") successor.value = carry;
+      if (scenario === "hidden-successor-draft") successor.value = "Keep this independently restored draft";
+      old.onValueSet = () => writes.push("old");
+      successor.onValueSet = () => writes.push("successor");
+      activated = true;
+      hooks.setVisibility("visible");
+      await hooks.delay(1800);
+      const safeRecovery = scenario === "detached" ? ["successor"] : scenario === "same-editor-clear" ? ["old"] : [];
+      assert.deepEqual(writes, safeRecovery, userAgent + " " + scenario);
+      assert.equal(old.value, ["hidden-clear", "hidden-during-ownership"].includes(scenario) ? "" : carry, scenario);
+      assert.equal(successor.value, ["detached", "hidden-successor-retained"].includes(scenario) ? carry
+        : scenario === "hidden-successor-draft" ? "Keep this independently restored draft" : "", scenario);
+      const fallback = hooks.document.getElementById("context-generator-fallback-text");
+      if (["hidden-retained", "hidden-clear", "hidden-successor-draft", "hidden-during-ownership"].includes(scenario)) {
+        assert.equal(fallback?.value, carry, "Retain the exact manual recovery copy: " + scenario);
+      } else {
+        assert.equal(fallback, null, "Do not show a failed-paste modal for verified delivery: " + scenario);
+      }
+      if (scenario === "hidden-during-ownership") assert.equal(changedDuringCheck, true);
+      assert.equal(send.clicks, 0);
+      hooks.teardownContextGeneratorInstance();
+    }
+  }
+});
+
 test("paste retains a verified composer through a temporary disabled state", () => {
   const form = new FakeElement({ tag: "form" });
   const input = new FakeElement({
