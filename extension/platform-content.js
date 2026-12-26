@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-ready-copy-v359";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-ready-copy-v360";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -2268,18 +2268,6 @@
       const report = () => recordRecoveryCheckpoint(recovery, checkpoint, "handoff_copy", "clipboard", stopConfirmed);
       if (stopConfirmed !== undefined) report();
       else stopping.then(report);
-      if (copied && !sourceChanged && button.isConnected && document.createElementNS) {
-        button.dataset.copied = "true";
-        button.textContent = "Copied";
-        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-        svg.setAttribute("viewBox", "0 0 20 20");
-        svg.setAttribute("aria-hidden", "true");
-        const tick = document.createElementNS(svg.namespaceURI, "path");
-        tick.setAttribute("d", "M3.5 10.5 8 15 16.7 5.6");
-        tick.setAttribute("pathLength", "1");
-        svg.appendChild(tick);
-        button.appendChild(svg);
-      }
       cancelSourceTransfer(trace.id, trace);
       if (sourceChanged) return;
       if (!copied) {
@@ -2304,7 +2292,6 @@
     const button = document.getElementById("context-generator-handoff-copy");
     if (!button) return;
     delete button.dataset.ready;
-    delete button.dataset.copied;
     button.style.display = "none";
     button.onclick = null;
   }
@@ -10491,19 +10478,6 @@
             transform:translate(1px,1px)
           }
           #context-generator-handoff-copy:hover{filter:brightness(.93)}
-          #${OVERLAY_ID} #context-generator-handoff-copy[data-copied="true"]{
-            background:#c9fae2!important;color:#10593e!important;opacity:1;cursor:default;filter:none
-          }
-          #context-generator-handoff-copy svg{
-            order:-1;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round
-          }
-          @media (prefers-reduced-motion:no-preference){
-            #context-generator-handoff-copy{transition:background-color .3s,color .2s}
-            #context-generator-handoff-copy[data-copied="true"]{animation:capCopyConfirm .48s ease-out}
-            #context-generator-handoff-copy svg path{stroke-dasharray:1;animation:capCopyTick .32s .12s ease-out backwards}
-          }
-          @keyframes capCopyConfirm{0%{transform:scale(.96)}46%{transform:scale(1.045)}100%{transform:scale(1)}}
-          @keyframes capCopyTick{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
           @media (max-width:390px){
             #context-generator-overlay-brand-icon ~ span:first-of-type:has(~ #context-generator-handoff-copy[data-ready]){display:none}
           }
@@ -10717,20 +10691,8 @@
 
   function hideOverlay({ immediate = false } = {}) {
     clearDomCaptureNotice();
-    const overlay = document.getElementById(OVERLAY_ID);
-    const button = document.getElementById("context-generator-handoff-copy");
-    // Release the transfer immediately. Only its inert confirmation stays on screen.
-    // showOverlay cancels this exit timer when a new transfer starts.
-    if (button?.dataset.copied && button.onclick && overlay?.style.display === "flex") {
-      button.onclick = null;
-      overlay.inert = true;
-      overlay.style.pointerEvents = "none";
-      stopHandoffLiveProgress();
-      clearTimeout(handoffOverlayHideTimer);
-      handoffOverlayHideTimer = setTimeout(() => hideOverlay(), 950);
-      return;
-    }
     clearHandoffCopyAction();
+    const overlay = document.getElementById(OVERLAY_ID);
     const scrim = document.getElementById(HANDOFF_SCRIM_ID);
     const bubble = document.getElementById(BUBBLE_ID);
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -11378,9 +11340,7 @@
       : copiedContext?.signInRequired ? (copiedContext.pendingCopy ? null : 2500) : copiedContext ? 16000 : 8000;
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
     const handoff = document.getElementById(OVERLAY_ID);
-    // A confirmed copy already owns its inert card's short exit animation.
-    const sourceSurface = isDestinationSheetOpen() ? sheet
-      : isHandoffOverlayVisible() && !(copyConfirmed && handoff.inert) ? handoff : null;
+    const sourceSurface = isDestinationSheetOpen() ? sheet : isHandoffOverlayVisible() ? handoff : null;
     const exitMs = sourceSurface === sheet ? DESTINATION_SHEET_EXIT_MS : HANDOFF_OVERLAY_EXIT_MS;
     // Finish the current surface's exit before revealing its replacement.
     // Reopening the picker cancels this reveal, so an old error cannot flash back.

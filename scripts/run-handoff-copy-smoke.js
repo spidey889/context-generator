@@ -192,8 +192,19 @@ async function run() {
           throw error;
         }
         if (!scenario.startsWith("clipboard-failure")) {
-          assert.equal(await source.evaluate("document.getElementById('context-generator-handoff-copy').dataset.copied"), "true");
-          await waitFor(() => source.evaluate("document.getElementById('context-generator-handoff-copy').style.display === 'none'"), "copy confirmation exit");
+          const cleanup = await source.evaluate(`(() => {
+            const overlay = document.getElementById('context-generator-overlay');
+            const scrim = document.getElementById('context-generator-handoff-scrim');
+            const button = document.getElementById('context-generator-handoff-copy');
+            const orb = document.getElementById('context-generator-bubble');
+            const notice = document.getElementById('context-generator-error-overlay');
+            return { overlay: overlay.style.display, scrim: scrim.style.display, button: button.style.display,
+              orbDisabled: orb?.disabled ?? false, confirmation: notice?.getAttribute('aria-hidden') === 'false'
+                && notice.dataset.contextGeneratorCopyGlass === 'true'
+                && document.getElementById('context-generator-error-title').textContent === 'Copied.' };
+          })()`);
+          assert.deepEqual(cleanup, { overlay: "none", scrim: "none", button: "none", orbDisabled: false, confirmation: true },
+            "Clipboard success immediately restores the source and shows only its existing right-side confirmation.");
         }
         if (scenario === "stalled-tab") {
           assert.deepEqual(await source.evaluate("window.__handoffCopied", context), [expected]);

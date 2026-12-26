@@ -11,7 +11,7 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - A short local transfer could leave ready text inaccessible while the handoff still said “Summarizing”.
 - The copy button and the passive recovery timer both used to start only after the tab reply.
 - A separate ten-second wait now exposes the ready text on the card without starting a second tab or shortening paste time.
-- The high-contrast button shows a mint check only on clipboard success. Copy or Escape blocks late dispatch.
+- The high-contrast white button copies immediately; verified clipboard success dismisses the handoff and shows only the existing right-side confirmation. Copy or Escape blocks late dispatch.
 - A controlled Brave run reproduced the missing button before the change. Timed tests cover Escape and normal delivery after the delayed reply.
 - The browser fixture uses synthetic text and a mocked clipboard. It does not establish why the original tab request was slow.
 
