@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-whitespace-helper-v353";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-source-ownership-v355";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1464,7 +1464,7 @@
       });
       confirmedPaste = pasteResponse;
       stopPendingSourceCopy(transferTrace);
-      if (pasteResponse.userSent === true) dismissPendingSourceCopy(transferTrace);
+      if (pasteResponse.userSent === true) dismissTransferSourceCopy(transferTrace);
       mergeTransferDiagnostics(transferTrace, pasteResponse?.diagnostics);
       checkTransferDeadline(transferTrace);
       clearHandoffCopyAction();
@@ -2134,9 +2134,11 @@
     } catch {}
   }
 
-  function dismissPendingSourceCopy(trace) {
+  function dismissTransferSourceCopy(trace) {
     const modal = document.getElementById("context-generator-fallback-modal");
-    if (trace.pendingSourceCopy?.offered && modal?.contextGeneratorRecovery?.transferId === trace.id)
+    // A fast acknowledged paste may have created the regular source backup
+    // before its deferred presentation. It belongs to this same source chat.
+    if (modal?.contextGeneratorRecovery?.transferId === trace.id && !modal.contextGeneratorDestinationCopy)
       modal.contextGeneratorClose?.({ restoreFocus: false });
   }
 
@@ -2180,7 +2182,7 @@
     const offer = trace.pendingSourceCopy = { pending: true, offered: false, stale: false, timer: null, revoke() {
       offer.stale = true;
       stopPendingSourceCopy(trace);
-      dismissPendingSourceCopy(trace);
+      dismissTransferSourceCopy(trace);
     } };
     addOwnedEventListener(window, "pagehide", offer.revoke);
     offer.timer = setTimeout(() => {

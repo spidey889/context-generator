@@ -374,13 +374,18 @@ function cancelTransferOperation(operation, { closeDestinations = false, waitFor
     : []) : undefined;
 }
 
-function checkSourceChatForWrite(operation, source) {
-  if (!operation?.sourceUrl) return;
+function sourceChatDeparted(operation, source) {
+  if (!operation?.sourceUrl) return false;
   if (operation.sourceChatChanged || !sameSourceChat(operation.sourceUrl, source?.url)
-      || (source.pendingUrl && !sameSourceChat(operation.sourceUrl, source.pendingUrl))) {
+      || (source?.pendingUrl && !sameSourceChat(operation.sourceUrl, source.pendingUrl))) {
     operation.sourceChatChanged = true;
-    throw createTransferCancelledError();
+    return true;
   }
+  return false;
+}
+
+function checkSourceChatForWrite(operation, source) {
+  if (sourceChatDeparted(operation, source)) throw createTransferCancelledError();
 }
 
 async function checkTransferSource(operation) {
@@ -3344,8 +3349,11 @@ async function createDestinationTab(destination, options = {}) {
 }
 
 async function activateDestinationTab(tabId, deadlineAt = null, operation = null, completionOperation = operation, diagnostics = null) {
-  await checkTransferSource(operation);
+  const source = await checkTransferSource(operation);
   checkTransferDeadline(deadlineAt);
+  // An acknowledged write is still a success after the source leaves, but
+  // the old attempt no longer owns optional destination presentation.
+  if (operation?.verifiedPaste?.tabId === tabId && sourceChatDeparted(operation, source)) return;
   const activatedAt = nowMs();
   recordDestinationObservation(completionOperation, "destination_activate", {}, { tabId });
   try {
@@ -3354,8 +3362,11 @@ async function activateDestinationTab(tabId, deadlineAt = null, operation = null
       claude_page: globalThis.CapTransferDiagnostics.claudePage(tab.url)
     });
     // Revalidate the original transfer before finishing the native window focus.
-    await checkTransferSource(completionOperation);
+    const currentSource = await checkTransferSource(completionOperation);
     checkTransferDeadline(deadlineAt);
+    // Native tab activation may already have begun. Avoid a second focus
+    // action if the source changes while that API call is still pending.
+    if (completionOperation?.verifiedPaste?.tabId === tabId && sourceChatDeparted(completionOperation, currentSource)) return tab;
     if (tab?.windowId) {
       await chrome.windows.update(tab.windowId, { focused: true });
     }
@@ -3379,12 +3390,14 @@ async function activateDestinationTab(tabId, deadlineAt = null, operation = null
 
 async function activateVerifiedDestinationTab(tabId, destinationId, deadlineAt = null, transferId = null, sourceTab = null) {
   const operation = getTransferOperation(transferId, sourceTab, deadlineAt);
-  await checkTransferSource(operation);
+  const source = await checkTransferSource(operation);
   if (Number.isInteger(tabId)) operation?.tabIds.add(tabId);
   checkTransferDeadline(deadlineAt);
   if (!Number.isInteger(tabId) || !DESTINATIONS[destinationId]) {
     throw Object.assign(new Error("Destination tab was not available."), { diagnosticCode: "destination_tab_unavailable" });
   }
+  if (operation?.verifiedPaste?.tabId === tabId && operation.verifiedPaste.destination === destinationId
+      && sourceChatDeparted(operation, source)) return;
   const usable = await isPreparedDestinationTabUsable(tabId, destinationId, operation);
   checkTransferOperation(operation);
   checkTransferDeadline(deadlineAt);
