@@ -260,6 +260,18 @@ test("first success eligibility and closed feedback payload cross the private re
   assert.equal(saved.code, 204);
   assert.equal(edge.calls.at(-1).name, "record_summary_feedback");
   assert.deepEqual(edge.calls.at(-1).args, { p_attempt_id: attempt_id, p_install_id: install_id, p_rating: 5 });
+  const detailed = { ...base, rating: 2, reasons: ["instructions", "other"] };
+  const submitted = response();
+  await relay({ method: "POST", headers, body: detailed }, submitted);
+  assert.equal(submitted.code, 204);
+  assert.equal(edge.calls.at(-1).name, "record_summary_reasons");
+  assert.deepEqual(edge.calls.at(-1).args.p_reasons, detailed.reasons);
+  for (const extra of [{ rating: 4 }, { text: "private" }, ...[[], ["other", "other"], ["free text"], null, "incorrect"].map(reasons => ({ reasons }))]) {
+    const res = response(), body = { ...detailed, ...extra };
+    await relay({ method: "POST", headers, body }, res);
+    assert.equal(res.code, 400);
+    assert.equal((await edge.send(body)).status, 400);
+  }
   const conflict = await edgeHarness({ error: { code: "23514" } });
   global.fetch = async (_, options) => conflict.send(options.body, Object.fromEntries(new Headers(options.headers)));
   const rejected = response();

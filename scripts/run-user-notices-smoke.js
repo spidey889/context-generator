@@ -44,6 +44,11 @@ async function run() {
   let child, page, worker;
   try {
     const extension = await createSmokeExtension(temp, origin);
+    // Inspect the closed root only in this disposable profile.
+    const file = path.join(extension, "platform-content.js");
+    await fs.writeFile(file, (await fs.readFile(file, "utf8"))
+      .replace('globalThis.chrome?.i18n?.getUILanguage?.()', '(location.hash === "#ru" ? "ru-RU" : "es")')
+      .replace('host.attachShadow({ mode: "closed" })', 'host.attachShadow({ mode: "open" })'));
     const profile = path.join(temp, "profile");
     const started = await startBrave(profile, [`--disable-extensions-except=${extension}`,
       `--load-extension=${extension}`, "--remote-debugging-port=0", "--remote-allow-origins=*", "--no-first-run",
@@ -164,6 +169,44 @@ async function run() {
     }
     assert.deepEqual(ratings, [{ attempt_id: attempt, install_id: installId, rating: 4 }]);
     console.log("PASS Zen feedback placement, dismissal, 16-second expiry and trusted fourth-star rating.");
+    const panel = 'document.querySelector("#context-generator-feedback-reasons")';
+    const clickPanel = async selector => {
+      const point = await page.evaluate(`(() => {
+        const rect = ${panel}.shadowRoot.querySelector("${selector}").getBoundingClientRect();
+        return {x:rect.x + rect.width/2, y:rect.y + rect.height/2};
+      })()`);
+      for (const type of ["mousePressed", "mouseReleased"])
+        await page.call("Input.dispatchMouseEvent", {type, ...point, button:"left", clickCount:1});
+    };
+    for (const action of ["skip", "submit"]) {
+      const before = ratings.length;
+      const transfer = action === "skip" ? "44444444-4444-4444-8444-444444444444" : "55555555-5555-4555-8555-555555555555";
+      await worker.evaluate(`chrome.storage.local.set({"context-generator-summary-feedback-v1":{
+        attempt:"${transfer}",since:Date.now(),ready:true,scope:TELEMETRY_DELIVERY_SCOPE}})`);
+      previousContext = context;
+      if (action === "submit") await page.evaluate('location.hash = "ru"');
+      await page.call("Page.reload");
+      context = await waitFor(() => { const id = page.getExtensionContextId(); return id !== previousContext && id; }, "new reasons context");
+      await waitFor(() => page.evaluate('document.querySelectorAll("#context-generator-feedback-stars button").length === 5'), "fresh prompt");
+      await dispatchTrustedFixtureInput(page, { selector: "#context-generator-feedback-stars button:nth-child(2)" });
+      await waitFor(() => ratings.length === before + 1, "stars saved before reasons");
+      assert.deepEqual(ratings[before], { attempt_id: transfer, install_id: installId, rating: 2 });
+      await waitFor(() => page.evaluate(`!!${panel}?.shadowRoot && !${panel}.shadowRoot.getAnimations().length`), "reasons settled");
+      assert.equal(await page.evaluate(`${panel}.shadowRoot.querySelector("footer button:last-child").disabled`), true);
+      assert.equal(await page.evaluate(`${panel}.shadowRoot.querySelector("h2").textContent`),
+        action === "skip" ? "What went wrong?" : "Что пошло не так?");
+      if (action === "skip") await clickPanel("footer button:first-child");
+      else {
+        await clickPanel("label:first-child");
+        await clickPanel("label:nth-child(3)");
+        await clickPanel("footer button:last-child");
+        await waitFor(() => ratings.length === before + 2, "reasons POST");
+        assert.deepEqual(ratings.at(-1), { ...ratings[before], reasons: ["missing_details", "instructions"] });
+      }
+      await waitFor(() => page.evaluate(`!${panel}`), "reasons closed");
+      assert.equal(ratings.length, before + (action === "skip" ? 1 : 2));
+    }
+    console.log("PASS immediate low rating, Skip and optional multiple reasons.");
     // A second synthetic installation maps to #50, so #49's text is displayed
     // only to its target, even though the same extension/backend are used.
     await worker.evaluate('chrome.storage.local.set({"context-generator-install-id-v1":"22222222-2222-4222-8222-222222222222","context-generator-user-notices-v1":{checkedAt:0,seen:[]}})');

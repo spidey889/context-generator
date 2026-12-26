@@ -77,8 +77,9 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
         global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(rpcTimeoutMs) }) }
       });
       const count = payload?.follow_up_count;
-      const { error } = await deadline(payload?.rating !== undefined ? supabase.rpc("record_summary_feedback", {
-        p_attempt_id: payload.attempt_id, p_install_id: payload.install_id, p_rating: payload.rating
+      const { error } = await deadline(payload?.rating !== undefined ? supabase.rpc(payload.reasons ? "record_summary_reasons" : "record_summary_feedback", {
+        p_attempt_id: payload.attempt_id, p_install_id: payload.install_id, p_rating: payload.rating,
+        ...(payload.reasons ? { p_reasons: payload.reasons } : {})
       }) : count !== undefined ? supabase.rpc("record_follow_up_count", {
         p_attempt_id: payload.attempt_id, p_install_id: payload.install_id,
         p_destination_platform: payload.destination_platform, p_count: count

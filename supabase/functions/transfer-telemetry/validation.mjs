@@ -79,9 +79,15 @@ export function validateTelemetryPayload(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
   // Counts are independent of the signed transfer report. No diagnostics or free text.
   if (input?.rating !== undefined) {
-    const { attempt_id, install_id, rating } = input;
-    return Object.keys(input).length === 3 && isUuid(attempt_id) && isUuid(install_id)
-      && Number.isInteger(rating) && rating >= 1 && rating <= 5 ? { attempt_id, install_id, rating } : null;
+    const { attempt_id, install_id, rating, reasons } = input;
+    const hasReasons = Object.hasOwn(input, "reasons");
+    if (Object.keys(input).length !== (hasReasons ? 4 : 3) || !isUuid(attempt_id) || !isUuid(install_id)
+        || !Number.isInteger(rating) || rating < 1 || rating > 5) return null;
+    if (!hasReasons) return { attempt_id, install_id, rating };
+    const allowed = ["missing_details", "incorrect", "instructions", "progress", "other"];
+    if (rating > 3 || !Array.isArray(reasons) || !reasons.length || reasons.length > allowed.length
+        || new Set(reasons).size !== reasons.length || !Array.from(reasons).every(code => allowed.includes(code))) return null;
+    return { attempt_id, install_id, rating, reasons: allowed.filter(code => reasons.includes(code)) };
   }
   if (Object.hasOwn(input, "follow_up_count")) {
     const { attempt_id, install_id, destination_platform, follow_up_count } = input;
