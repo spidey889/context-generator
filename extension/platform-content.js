@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-chatgpt-user-turns-v365";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-chatgpt-first-route-v366";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1940,6 +1940,8 @@
     const day = 24 * 60 * 60 * 1000;
     let expiry, probe, routeTimer, consented = false, count = null, expiresAt = Date.now() + day;
     let path = window.location.pathname, pendingUntil = 0, nextPath = null;
+    const chatGpt = destination === "chatgpt";
+    let requireSingleFirstTurn = false;
     const landing = () => DESTINATION_LANDING_PATHS[destination].includes(path.replace(/\/+$/, "") || "/");
     const events = ["keydown", "click", "submit"];
     if (!landing() && !hasSavedSourceConversation()) return;
@@ -1954,13 +1956,18 @@
       if (stopFollowUps === stop) stopFollowUps = null;
     }
     function canPromote() {
-      return landing() && count === null && Date.now() <= pendingUntil;
+      // ChatGPT can replace the composer and update the URL before its first
+      // settled bubble or any recognized Send gesture. Allow one provisional
+      // promotion from our verified paste document, never from a saved chat.
+      return landing() && (chatGpt ? count === null || (count === 0 && Date.now() <= pendingUntil)
+        : count === null && Date.now() <= pendingUntil);
     }
     function onNavigate(event) {
       if (!event.destination?.url) return;
       const next = new URL(event.destination.url, window.location.href);
       if (next.pathname === path) return;
-      if (!canPromote() || (nextPath && nextPath !== next.pathname)) return stop();
+      if (event.navigationType === "traverse" || event.sourceElement?.closest?.("a[href],[role=link]")
+          || !canPromote() || (nextPath && nextPath !== next.pathname)) return stop();
       nextPath = next.pathname;
     }
     function current() {
@@ -1968,6 +1975,7 @@
       if (window.location.pathname === path) return true;
       // Only the new conversation created by the initial send may replace the landing route.
       if (canPromote() && hasSavedSourceConversation() && (!nextPath || nextPath === window.location.pathname)) {
+        requireSingleFirstTurn = chatGpt && count === null && Date.now() > pendingUntil;
         path = window.location.pathname;
         return true;
       }
@@ -1990,9 +1998,9 @@
     // Keep only role/turn boundaries and a numeric high-water mark, never the
     // summary, draft or sent text. Nested wrappers or duplicate message IDs
     // must not count twice.
-    // Current ChatGPT nests two wrappers with this exact class per user turn.
-    // Other message-related classes belong to the conversation or controls.
-    const chatGptUserTurn = destination === "chatgpt" ? "[class~='group/user-message']" : null;
+    // ChatGPT's landing-page send paints only the bubble; the saved chat wraps
+    // that same message later. Match whole class tokens, never substrings.
+    const chatGptUserTurn = chatGpt ? "[class~='group/user-message'],[class~='bg-user-message']" : null;
     const selector = [...currentPlatform.userRoleSelectors, "[data-role='human']", "[data-role='user']",
       "[data-message-author-role='user']", "[data-testid='user-message']", ...(chatGptUserTurn ? [chatGptUserTurn] : [])].join(",");
     function userTurnCount() {
@@ -2009,15 +2017,14 @@
       }).length;
     }
 
-    // The first trusted composer gesture permits the landing-to-chat transition,
-    // but only a rendered user turn confirms that anything was actually sent.
-    // Later gestures merely accelerate the scan; counts do not depend on them.
+    // A composer gesture can give an early route hint. Only rendered turns
+    // confirm a send; later gestures merely accelerate the scan.
     function onAction(event) {
       if (!event.isTrusted) return;
       if (event.type === "keydown" && (event.key !== "Enter" || event.shiftKey
           || event.isComposing || event.keyCode === 229 || event.repeat)) return;
       if (!current()) return stop();
-      if (count === null && event.type === "click" && event.target?.closest?.("a[href],nav,aside,[role=navigation],[role=link]")) return stop();
+      if (landing() && event.type === "click" && event.target?.closest?.("a[href],nav,aside,[role=navigation],[role=link]")) return stop();
       const button = event.type === "click" && event.target?.closest?.("button,[role=button],input[type=submit]");
       if (event.type === "click" && (!button || button.id === BUBBLE_ID
           || button.closest("#" + DESTINATION_SHEET_ID))) return;
@@ -2039,12 +2046,15 @@
       // Wait for permission before reading even the message boundaries.
       if (!consented || document.visibilityState === "hidden") return;
       const total = userTurnCount();
+      if (total === 0) return;
       if (landing()) {
-        // Some sites render the initial user turn before changing their route.
-        if (total === 1) pendingUntil = Date.now() + 15000;
-        return;
-      }
-      if (!hasSavedSourceConversation() || total === 0) return;
+        if (total === 1 && count === null) pendingUntil = Date.now() + 15000;
+        if (!chatGpt) return;
+      } else if (!hasSavedSourceConversation()) return;
+      // With no observed send, adopt only a newly started conversation, not
+      // history already populated before the first sample in the saved route.
+      if (requireSingleFirstTurn && total !== 1) return stop();
+      requireSingleFirstTurn = false;
       const next = total - 1;
       // History can shrink or remount during edits, retries or virtualization.
       // Count only increased depth, not a new DOM node for an old message.
