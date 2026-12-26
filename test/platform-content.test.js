@@ -658,7 +658,7 @@ class FakeElement {
     const existsMatch = selector.match(/^\[([a-z0-9_-]+)\]$/i);
     if (existsMatch) return this.hasAttribute(existsMatch[1]);
 
-    const attrMatch = selector.match(/^\[([^\]*^=]+)([*^]?=)'([^']*)'(?: i)?\]$/);
+    const attrMatch = selector.match(/^\[([^\]*^~=]+)([*^~]?=)'([^']*)'(?: i)?\]$/);
     if (attrMatch) {
       const [, attrName, operator, expected] = attrMatch;
       if (!this.hasAttribute(attrName)) return false;
@@ -666,6 +666,7 @@ class FakeElement {
       if (!operator) return this.hasAttribute(attrName);
       if (operator === "*=") return actual.toLowerCase().includes(expected.toLowerCase());
       if (operator === "^=") return actual.toLowerCase().startsWith(expected.toLowerCase());
+      if (operator === "~=") return actual.split(/\s+/).includes(expected);
       return actual.toLowerCase() === expected.toLowerCase();
     }
 
@@ -10150,6 +10151,71 @@ clockTest("follow-up totals count rendered turns after successful paste without 
   t.mock.timers.tick(600);
   await new Promise(setImmediate);
   assert.deepEqual(counts, [0, 10], "a different conversation never increases the count");
+});
+
+test("follow-up totals recognize ChatGPT's live exact user-message wrappers once per turn", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+  const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+  const global = new FakeElement({ attrs: { class: "has-[.user-message-edit]:[container-type:size]" } });
+  const elements = [editor, global], counts = [], claims = [];
+  const hooks = loadPlatformContent(elements, "chatgpt.com", {
+    storageGet: async key => ({ [key]: { ready: true, attempt: "current-markup", since: Date.now() } }),
+    runtimeSendMessage: message => {
+      if (message.type === "REPORT_FOLLOW_UP_COUNT") counts.push(message.count);
+      if (message.type === "CLAIM_SUMMARY_FEEDBACK") { claims.push(message); return { ok: false }; }
+      return { ok: true };
+    }
+  });
+  const wrappers = [];
+  function add(parent, cls, attrs = {}) {
+    const element = new FakeElement({ attrs: { class: cls, ...attrs } });
+    parent.appendChild(element);
+    elements.push(element);
+    return element;
+  }
+  function renderUserTurn() {
+    const outer = add(global, "group/user-message");
+    const inner = add(outer, "group/user-message");
+    add(inner, "bg-user-message text-user-message");
+    add(inner, "group-[:is(:hover,:focus-within)]/user-message:opacity-100");
+    wrappers.push({ outer, inner });
+    // Replies never advance the user's turn count.
+    add(global, "group/assistant-message", { "data-message-author-role": "assistant" });
+  }
+  hooks.maybeShowFeedback(editor);
+  await Promise.resolve();
+  await hooks.watchFollowUps("current-markup");
+  function send() {
+    editor.value = "synthetic message";
+    hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
+    if (wrappers.length === 0) hooks.navigate("/c/real-markup");
+    editor.value = "";
+    renderUserTurn();
+    t.mock.timers.tick(200);
+  }
+  send(); send(); send();
+  // The exact 13 visible nodes found on the real page: one global class,
+  // three outer/inner pairs, three bubbles and three decorative controls.
+  assert.equal(elements.filter(e => e.matches("[class*='user-message' i]")).length, 13);
+  assert.equal(elements.filter(e => e.matches("[class~='group/user-message']")).length, 6);
+  assert.deepEqual(counts, [0, 1, 2]);
+  assert.equal(claims.length, 0);
+
+  // A legacy author marker nested inside a new wrapper and remounted inner
+  // markup during an edit must not add another turn.
+  wrappers[1].inner.setAttribute("data-message-author-role", "user");
+  add(wrappers[1].outer, "group/user-message");
+  t.mock.timers.tick(600);
+  assert.deepEqual(counts, [0, 1, 2]);
+  for (let n = 3; n <= 10; n++) send();
+  assert.deepEqual(counts, Array.from({ length: 11 }, (_, i) => i));
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].tenth, true);
+  hooks.navigate("/c/unrelated");
+  renderUserTurn();
+  t.mock.timers.tick(600);
+  assert.equal(counts.at(-1), 10);
+  hooks.dispatchReload();
 });
 
 test("a previously visible tab returning after success reserves the notice during its claim", async t => {

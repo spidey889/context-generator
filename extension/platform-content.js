@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-follow-up-turn-count-v364";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-chatgpt-user-turns-v365";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1990,14 +1990,17 @@
     // Keep only role/turn boundaries and a numeric high-water mark, never the
     // summary, draft or sent text. Nested wrappers or duplicate message IDs
     // must not count twice.
+    // Current ChatGPT nests two wrappers with this exact class per user turn.
+    // Other message-related classes belong to the conversation or controls.
+    const chatGptUserTurn = destination === "chatgpt" ? "[class~='group/user-message']" : null;
     const selector = [...currentPlatform.userRoleSelectors, "[data-role='human']", "[data-role='user']",
-      "[data-message-author-role='user']", "[data-testid='user-message']"].join(",");
+      "[data-message-author-role='user']", "[data-testid='user-message']", ...(chatGptUserTurn ? [chatGptUserTurn] : [])].join(",");
     function userTurnCount() {
       const ids = new Set();
       return Array.from(document.querySelectorAll(selector)).filter(el => {
         if (!el.matches(selector) || el.parentElement?.closest(selector)
             || el.closest("nav,aside,form,[contenteditable=true]")
-            || getConversationRole(el) !== "User" || !isVisible(el)) return false;
+            || (!(chatGptUserTurn && el.matches(chatGptUserTurn)) && getConversationRole(el) !== "User") || !isVisible(el)) return false;
         const id = el.closest("[data-message-id]")?.getAttribute("data-message-id");
         if (!id) return true;
         if (ids.has(id)) return false;

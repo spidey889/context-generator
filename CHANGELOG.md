@@ -14,6 +14,11 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - Existing consent, the single-conversation scope, 24-hour window, feedback claim and numeric delivery format remain unchanged. No message text is read for counting or collected.
 - A synthetic transfer through the real paste message handler reproduced the missing zero on master and exercises differently rendered text, duplicate user nodes, non-user turns and a later route switch. This is approximate engagement data, not proof of what was sent or of summary quality; virtualized or unrecognized history can still undercount.
 
+- A real signed-in ChatGPT test still reported no user turns after a successful paste: the older authored-role selectors found zero nodes.
+- The live page exposed 13 related visible nodes for three user messages: one global container and two nested wrappers, a bubble and a control for each message. Only the exact `group/user-message` class identifies the three outer wrappers.
+- Recognize that exact class on ChatGPT only. Do not count the nested wrapper, bubble or control; retain legacy markers and the existing route, consent, data and feedback rules.
+- The live-DOM-shaped regression fails on the previous counter, then confirms zero through ten follow-ups and one feedback claim after the selector fix, including a nested legacy marker and an edit remount.
+
 ## 2026-12-26
 
 ### Optional reasons for low summary ratings
