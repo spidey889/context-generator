@@ -4,6 +4,17 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-26
+
+### Firefox Gemini line breaks (#184)
+
+- Firefox could report a successful paste while adding blank lines to code and other multiline drafts.
+- The installed extension reproduced 15 line breaks from a nine-break summary in stock Quill 2.0.3.
+- Quill turned bare HTML breaks into extra blocks. The plain contenteditable fixture missed this normalization.
+- Firefox now inserts escaped paragraphs only for Gemini’s Quill editor, preserving intentional empty lines.
+- The Firefox smoke check reads Quill’s text model after paste and compares it with the original summary, including a case with code, tabs and Unicode.
+- The fixture runs locally and does not verify the hosted Gemini configuration.
+
 ## 2026-12-24
 
 - **Reserve the second TokenHarbor key for large transfers (#522).** Smaller chats previously spent both free credentials while ordinary large chats discarded the second.

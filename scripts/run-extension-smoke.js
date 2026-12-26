@@ -860,7 +860,7 @@ function serveEmptyUserNotice(request, response) {
   return true;
 }
 
-async function startFixtureServer() {
+async function startFixtureServer({ summary = SUMMARY_TEXT, quill = false } = {}) {
   const state = { summaryRequests: [], largeSummaryRequests: 0, destinationRequests: 0, jsonRequests: 0, sessionRequests: 0, pasteDescriptorRequests: 0, pasteContentRequests: 0, fileReadsActive: 0, fileReadsPeak: 0, fileRedirects: 0, chatgptRequestUrls: [], claudeRequestUrls: [] };
   const pickerLoadResponses = new Set();
   const pickerLoadImage = '<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>';
@@ -1039,13 +1039,13 @@ async function startFixtureServer() {
         "Content-Type": streaming ? "application/x-ndjson" : "application/json"
       });
       const payload = {
-        summary: SUMMARY_TEXT,
+        summary,
         ...receipt,
         timing: { inputChars: validated.conversation.trim().length, servedBy: "smoke-stub", model: receipt.summaryModel }
       };
       if (streaming) {
         response.write(`${JSON.stringify({ type: "reset" })}\n`);
-        response.write(`${JSON.stringify({ type: "delta", text: EARLY_HANDOFF_STREAM_SMOKE ? "📦 KEY CONTEXT\nVerified fixture context." : SUMMARY_TEXT.slice(0, 20) })}\n`);
+        response.write(`${JSON.stringify({ type: "delta", text: EARLY_HANDOFF_STREAM_SMOKE ? "📦 KEY CONTEXT\nVerified fixture context." : summary.slice(0, 20) })}\n`);
         if (EARLY_HANDOFF_STREAM_SMOKE) {
           state.summaryPending = true;
           await new Promise(resolve => setTimeout(resolve, 11000));
@@ -1205,6 +1205,25 @@ async function startFixtureServer() {
       await new Promise(resolve => setTimeout(resolve, 300));
       response.writeHead(200, { "Content-Type": "application/javascript" });
       response.end("/* synthetic parser-blocking resource */");
+      return;
+    }
+    if (quill && url.pathname === "/quill.js") {
+      response.writeHead(200, { "Content-Type": "application/javascript" });
+      response.end(fs.readFileSync(require.resolve("quill/dist/quill.js")));
+      return;
+    }
+    if (quill && url.pathname === "/destination") {
+      response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      response.end(`<!doctype html><style>.ql-editor{min-height:180px;white-space:pre-wrap}.ql-editor p{margin:0}</style>
+        <script src="/quill.js"></script>
+        <form><rich-textarea><div id="editor"></div></rich-textarea><button aria-label="Send message">Send</button></form>
+        <script>
+          window.__capContextSmokeSendClicks = 0;
+          document.querySelector("button").onclick = () => window.__capContextSmokeSendClicks++;
+          document.querySelector("form").onsubmit = event => { event.preventDefault(); window.__capContextSmokeSendClicks++; };
+          window.quill = new Quill("#editor");
+          window.quill.root.setAttribute("role", "textbox");
+        </script>`);
       return;
     }
     if (url.pathname === "/destination") {

@@ -4623,7 +4623,7 @@
     // Firefox flattens newlines passed to insertText in contenteditable editors.
     if (isFirefoxBrowser()) {
       selectEditorContents(element);
-      const html = formatFirefoxContentEditableHtml(text);
+      const html = formatFirefoxContentEditableHtml(text, destination.id === "gemini" && element.matches(".ql-editor"));
       guard?.check();
       writeAttempted = true;
       const { applied, emittedInput } = runNativeEditorInsert(element, "insertHTML", html);
@@ -4833,12 +4833,14 @@
     return /\bFirefox\//i.test(navigator.userAgent || "");
   }
 
-  function formatFirefoxContentEditableHtml(text) {
-    return text
+  function formatFirefoxContentEditableHtml(text, quill = false) {
+    const escaped = text
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;")
-      .replace(/\r\n?|\n/g, "<br>");
+      .replace(/>/g, "&gt;");
+    // Quill normalizes bare breaks between lines into extra empty blocks.
+    if (quill) return escaped.split(/\r\n?|\n/).map(line => `<p>${line || "<br>"}</p>`).join("");
+    return escaped.replace(/\r\n?|\n/g, "<br>");
   }
 
   function dispatchEditorEvents(element, text, { skipBeforeInput = false } = {}) {

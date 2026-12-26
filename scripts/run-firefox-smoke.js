@@ -54,9 +54,18 @@ async function browserChecks(config) {
     check(style.sheets > 0 && parseFloat(style.border) > 0, `Picker must adopt its stylesheet in Firefox: ${JSON.stringify(style)}`);
     await note("toolbar, picker and constructed stylesheets");
     await Promise.race([inTab(source.id, () => window.__capSmokePickerJsonReady()), sleep(50000).then(() => { throw new Error("JSON capture did not settle"); })]);
-    await inTab(source.id, () => document.querySelector('button[aria-label="Continue in Claude"]').click());
+    await inTab(source.id, name => document.querySelector(`button[aria-label="Continue in ${name}"]`).click(), [config.provider]);
     const destination = await until(async () => (await chrome.tabs.query({})).find(tab => tab.url === config.destinationUrl), "prepared destination");
-    await until(() => inTab(destination.id, expected => document.querySelector("textarea")?.value === expected, [config.summary]), "complete transfer paste");
+    if (config.provider === "Gemini") {
+      await until(() => inTab(destination.id, () => window.quill?.getLength() > 1, [], "MAIN"), "Quill paste");
+      // Check the normalized model, including Quill's mandatory final newline.
+      await sleep(500);
+      const draft = await inTab(destination.id, () => window.quill.getText(), [], "MAIN");
+      check(draft === config.summary + "\n", `Quill changed the draft: ${JSON.stringify(draft)}`);
+      await note("exact Gemini Quill draft");
+    } else {
+      await until(() => inTab(destination.id, expected => document.querySelector("textarea")?.value === expected, [config.summary]), "complete transfer paste");
+    }
     check(await inTab(destination.id, () => window.__capContextSmokeSendClicks, [], "MAIN") === 0, "Transfer must not click Send");
     const receipt = await until(async () => {
       const value = (await chrome.storage.local.get("context-generator-last-transfer-stats-v1"))["context-generator-last-transfer-stats-v1"];
@@ -72,11 +81,11 @@ async function browserChecks(config) {
   }
 }
 
-async function run() {
+async function run(provider, summary) {
   const webExt = process.env.WEB_EXT_BIN || (process.env.PATH || "").split(path.delimiter)
     .map(entry => path.resolve(entry, "../web-ext/bin/web-ext.js")).find(file => fs.existsSync(file));
   assert.ok(webExt && fs.existsSync(webExt), "Run through npm exec --package=web-ext -- node scripts/run-firefox-smoke.js, or set WEB_EXT_BIN.");
-  const fixture = await startFixtureServer();
+  const fixture = await startFixtureServer({ summary, quill: provider === "Gemini" });
   fixture.state.releasePickerLoad();
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "cap-context-firefox-smoke-"));
   let child, output = "", timer, resolveReport;
@@ -100,8 +109,8 @@ async function run() {
     manifest.incognito = production.incognito;
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
     const config = { origin: fixture.origin, sourceUrl: `${fixture.origin}/c/smoke?__cap_context_smoke_platform=chatgpt`,
-      destinationUrl: `${fixture.origin}/destination?__cap_context_smoke_platform=claude`,
-      reportUrl: `http://127.0.0.1:${reporter.address().port}/`, summary: SUMMARY_TEXT, conversation: expectedChatGptConversation() };
+      destinationUrl: `${fixture.origin}/destination?__cap_context_smoke_platform=${provider.toLowerCase()}`, provider,
+      reportUrl: `http://127.0.0.1:${reporter.address().port}/`, summary, conversation: expectedChatGptConversation() };
     fs.writeFileSync(path.join(folder, "firefox-smoke.js"), `(${browserChecks.toString()})(${JSON.stringify(config)});`);
     child = spawn(process.execPath, [webExt, "run", "--source-dir", folder, "--no-config-discovery", "--no-reload", "--no-input",
       "--firefox", process.env.FIREFOX_PATH || "C:/Program Files/Mozilla Firefox/firefox.exe", "--start-url", "about:blank",
@@ -133,4 +142,10 @@ async function run() {
   }
 }
 
-if (require.main === module) run().catch(error => { console.error(error); process.exitCode = 1; });
+async function main() {
+  await run("Gemini", SUMMARY_TEXT);
+  await run("Gemini", SUMMARY_TEXT + '\n\ndef example():\n    print("<α> & β")\n\nname\tvalue\nrow\t42');
+  await run("Claude", SUMMARY_TEXT);
+}
+
+if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });
