@@ -6,6 +6,11 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-26
 
+### One optional rating for the first successful transfer (pending rollout)
+
+- Reuse confirmed follow-ups and the Zen notice for local and AI transfers. A durable claim prevents repeat prompts across tabs, restarts, dismissal and timeout.
+- The private feedback table stores only user number, attempt ID and stars. Existing analytics consent and delivery retries apply. Older installations with a prior recorded success are excluded.
+
 ### Release page clicks as the Copied notice fades (#420)
 
 - The card reached zero opacity after 105 ms but remained clickable until its 280 ms cleanup.

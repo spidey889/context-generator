@@ -490,6 +490,28 @@ async function main() {
       "select public.record_follow_up_count($1,$2,$3,5)", [id(975310), transfer.install_id, transfer.destination_platform])), "PT503");
     await rejectsCode(() => recordCount(-1), "23514");
     equal(await readTransfer(), { ...transfer, follow_up_count: 12 });
+    const feedbackInstall = id(979999);
+    const eligible = n => asRole("service_role", async () =>
+      (await one("select public.can_rate_summary($1,$2) eligible", [id(n), feedbackInstall])).eligible);
+    await event(979990, { installId: feedbackInstall, status: "failed" });
+    equal(await eligible(979990), false);
+    await event(979991, { installId: feedbackInstall });
+    equal(await eligible(979991), true);
+    await event(979992, { installId: feedbackInstall });
+    equal(await eligible(979992), false);
+    const rate = (rating, install = transfer.install_id, role = "service_role") => asRole(role, () =>
+      db.query("select public.record_summary_feedback($1,$2,$3)", [transfer.attempt_id, install, rating]));
+    for (const role of ["anon", "authenticated"]) {
+      await rejectsCode(() => rate(5, transfer.install_id, role), "42501");
+      await rejectsCode(() => asRole(role, () => db.query("select * from public.summary_feedback")), "42501");
+    }
+    await rejectsCode(() => rate(5, "another-install"), "22023");
+    for (const bad of [0, 6]) await rejectsCode(() => rate(bad), "23514");
+    await rate(4);
+    await rate(1);
+    equal(await one("select * from public.summary_feedback"), {
+      user_no: transfer.user_no, attempt_id: transfer.attempt_id, rating: 4
+    });
     const providerDefinition = (await one("select pg_get_functiondef('public.is_valid_provider_failure(jsonb)'::regprocedure) value")).value;
     const providerRules = JSON.parse(providerDefinition.match(/rules constant jsonb := '([^']+)'::jsonb/)[1]);
     const expectedProviderRules = structuredClone(require("../supabase/functions/_shared/provider-failure").schema);

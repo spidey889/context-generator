@@ -9961,11 +9961,15 @@ clockTest("an in-flight picker paste belongs to its original source chat, not me
 test("follow-up totals start at confirmed send, exclude edits, and go past ten only in the original chat", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
   const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
-  const elements = [editor], reports = [];
-  const hooks = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: message => {
-    if (message.type === "REPORT_FOLLOW_UP_COUNT") reports.push(message);
-    return { ok: true };
-  } });
+  const elements = [editor], reports = [], claims = [];
+  const hooks = loadPlatformContent(elements, "chatgpt.com", {
+    storageGet: async key => ({ [key]: { ready: true, attempt: "transfer", since: Date.now() } }),
+    runtimeSendMessage: message => {
+      if (message.type === "CLAIM_SUMMARY_FEEDBACK") { claims.push(message); return { ok: false }; }
+      if (message.type === "REPORT_FOLLOW_UP_COUNT") reports.push(message);
+      return { ok: true };
+    }
+  });
   const enter = () => hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
   const send = text => {
     editor.value = text;
@@ -9974,6 +9978,8 @@ test("follow-up totals start at confirmed send, exclude edits, and go past ten o
     elements.push(new FakeElement({ text, attrs: { "data-message-author-role": "user" } }));
     t.mock.timers.tick(200);
   };
+  hooks.maybeShowFeedback(editor);
+  await Promise.resolve();
   editor.value = "private summary";
   await hooks.watchFollowUps("transfer", editor.value);
   enter();
@@ -9992,13 +9998,44 @@ test("follow-up totals start at confirmed send, exclude edits, and go past ten o
   editor.value = "";
   t.mock.timers.tick(500);
   assert.equal(reports.length, 1);
-  for (let n = 1; n <= 12; n++) send("same follow-up");
+  for (let n = 1; n <= 9; n++) send("same follow-up");
+  assert.equal(claims.length, 0);
+  send("same follow-up");
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].tenth, true);
+  for (let n = 11; n <= 12; n++) send("same follow-up");
   assert.deepEqual(reports.map(m => m.count), Array.from({length:13}, (_, i) => i));
   assert.ok(!JSON.stringify(reports).includes("private"));
   hooks.navigate("/c/other");
   hooks.navigate("/c/test");
   send("different chat");
   assert.equal(reports.length, 13);
+});
+
+test("feedback waits through the landing transition and asks on a later chat visit", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  for (const next of ["route", "return"]) {
+    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    const claims = [];
+    const hooks = loadPlatformContent([editor], "chatgpt.com", {
+      visibilityState: "hidden",
+      storageGet: async key => ({ [key]: { ready: true, attempt: "first", since: Date.now() } }),
+      runtimeSendMessage: message => { claims.push(message); return { ok: false }; }
+    });
+    hooks.maybeShowFeedback(editor);
+    await Promise.resolve();
+    t.mock.timers.tick(100);
+    hooks.setVisibility("visible");
+    hooks.navigate("/c/original");
+    hooks.maybeShowFeedback(editor);
+    assert.equal(claims.length, 0);
+    if (next === "route") hooks.navigate("/c/next");
+    else { hooks.setVisibility("hidden"); hooks.setVisibility("visible"); }
+    hooks.maybeShowFeedback(editor);
+    assert.equal(claims.length, 1);
+    assert.equal(claims[0].transferId, "first");
+    assert.equal(claims[0].tenth, false);
+  }
 });
 
 test("follow-up window starts with send, closes at 24 hours and requires consent", async t => {
