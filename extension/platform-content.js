@@ -4086,12 +4086,12 @@
         if (editorContainsText(input, text)
             && (destination.id !== "chatgpt" || isLiveChatGptPasteEditor(input))) verified = true;
       },
-      insert(input, singleWrite = false) {
+      insert(input, singleWrite = false, helper = null) {
         this.check();
         // execCommand can emit trusted input even for our own insertion.
         writing = true;
         let inserted;
-        try { inserted = setEditorText(input, text, destination, guard, singleWrite); }
+        try { inserted = setEditorText(input, text, destination, guard, singleWrite, helper); }
         finally { writing = false; }
         this.observe(input);
         return inserted;
@@ -4164,6 +4164,7 @@
       if (input) {
         composerWaitMs ??= Date.now() - startedAt;
         guard?.pin();
+        const firstEditor = !sawInput;
         sawInput = true;
         observe({ composer_wait_ms: composerWaitMs, editor_connected: input.isConnected,
           editor_kind: input instanceof HTMLTextAreaElement ? "textarea" : input instanceof HTMLInputElement ? "input" : input.isContentEditable ? "contenteditable" : "other",
@@ -4173,7 +4174,8 @@
         guard?.observe(input);
         // A partial paste and a user draft can look alike. Let destination
         // recovery/manual copy handle either without replacing nonempty text.
-        if (!alreadyPasted && editorHasExistingDraft(input)) {
+        const helper = firstEditor && !alreadyPasted ? initialHiddenHelper(input, text) : null;
+        if (!alreadyPasted && editorHasExistingDraft(input, helper)) {
           observe({ draft_present: true });
           throw createDiagnosticError(`${destination.name} editor already contains an unsent draft. Use an empty chat or copy the context manually.`, "editor_has_draft");
         }
@@ -4184,7 +4186,7 @@
           if (!alreadyPasted) {
             observe({ editor_insert_attempted: true });
             guard?.reportCheckpoint?.("insert_started");
-            mayHaveDraft = guard.insert(input) !== false;
+            mayHaveDraft = guard.insert(input, false, helper) !== false;
             // Focus can retire this candidate before any write. Rediscover the
             // usable sibling rather than verifying an editor we never changed.
             if (!mayHaveDraft && isInertEditor(input)) continue;
@@ -4569,8 +4571,19 @@
     return false;
   }
 
-  function editorHasExistingDraft(element) {
-    if (getElementText(element).trim()) return true;
+  function initialHiddenHelper(element, incoming) {
+    if (!element.isContentEditable || element.innerText !== "") return null;
+    const raw = element.textContent;
+    if (!raw?.trim()) return null;
+    // textContent omits block and <br> boundaries. Never replay a hidden carry.
+    return raw.replace(/\s/g, "").includes(incoming.replace(/\s/g, "")) ? null : raw;
+  }
+
+  function editorHasExistingDraft(element, helper = null) {
+    // Only ignore the same hidden text seen before focus on the first attempt.
+    // Restored drafts and all recovery writes retain the conservative check.
+    const unchangedHelper = helper !== null && element.innerText === "" && element.textContent === helper;
+    if (!unchangedHelper && getElementText(element).trim()) return true;
     // A rich editor can contain a user’s inline image without any text.
     // Ignore hidden placeholders and button icons; never inspect outside the editor.
     return Boolean(element.isContentEditable && Array.from(element.querySelectorAll("img")).some(image =>
@@ -4588,7 +4601,7 @@
     return insertionBlocked(guard, reason);
   }
 
-  function setEditorText(element, text, destination = currentPlatform, guard = null, singleWrite = false) {
+  function setEditorText(element, text, destination = currentPlatform, guard = null, singleWrite = false, helper = null) {
     const observe = changes => globalThis.CapTransferDiagnostics?.update(guard?.diagnostics, changes);
     const remount = () => { observe({ editor_connected: false, editor_remounts: (guard?.diagnostics?.editor_remounts || 0) + 1, editor_last_error_code: "editor_detached" }); insertionBlocked(guard, "detached"); };
     guard?.check();
@@ -4602,7 +4615,7 @@
     if (!element.isConnected) { remount(); return false; }
     if (!isEditorReady(element)) return insertionBlocked(guard, "not_ready");
     // Focusing a native composer can restore its saved draft synchronously.
-    if (editorHasExistingDraft(element)) {
+    if (editorHasExistingDraft(element, helper)) {
       if (editorContainsText(element, text)) return true;
       observe({ draft_present: true });
       insertionBlocked(guard, "draft_present");
@@ -4824,6 +4837,8 @@
     const selection = window.getSelection();
     const range = document.createRange();
     range.selectNodeContents(element);
+    // Insert beside a hidden helper instead of selecting and deleting it.
+    if (element.innerText === "" && element.textContent?.trim()) range.collapse(false);
     selection.removeAllRanges();
     selection.addRange(range);
     return range;
@@ -4908,7 +4923,7 @@
     const cache = editorVerificationCache;
     const rich = element.isContentEditable && !(element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement);
     // Empty innerText is a real rendered reading, not permission to confirm a
-    // draft from hidden descendants. Leave capture and draft admission alone.
+    // draft from hidden descendants.
     const actualText = rich ? (element.innerText ?? "") : getElementText(element);
     if (afterWrite && rich && !actualText.trim() && element.textContent?.trim()) {
       // The editor may still own an insertion. Never let an actionable input

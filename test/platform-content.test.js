@@ -5133,7 +5133,10 @@ clockTest("ChatGPT native paste bounds same-editor clear recovery and cannot con
     ["hidden during stability", "Chrome"], ["hidden on native insert", "Chrome"],
     ["hidden on native insert", "Firefox/146"], ["visible", "Chrome"],
     ["existing draft", "Chrome", "Keep my existing native draft."],
-    ["hidden helper", "Chrome", "Existing helper content."]
+    ["hidden helper", "Chrome", "Existing helper content."],
+    ["hidden helper", "Firefox/146", "Existing helper content."],
+    ["hidden existing carry", "Chrome", carry.replaceAll(" ", "")],
+    ["hidden changed on focus", "Chrome", "Initial helper"]
   ]) {
     const editor = new FakeElement({ attrs: { id: "prompt-textarea", contenteditable: "true", role: "textbox" } });
     editor.isContentEditable = true;
@@ -5143,8 +5146,9 @@ clockTest("ChatGPT native paste bounds same-editor clear recovery and cannot con
     const writes = [], notifications = [], verified = [], clipboard = [];
     const manualCopy = scenario.startsWith("copy ");
     let model = draft, nativeAt = null, ackAt = null, workerReply, destination;
-    editor.innerText = scenario === "hidden helper" ? "" : draft;
-    hidden.textContent = scenario === "hidden helper" ? draft : "";
+    const hiddenBeforePaste = scenario.startsWith("hidden ") && Boolean(draft);
+    editor.innerText = hiddenBeforePaste ? "" : draft;
+    hidden.textContent = hiddenBeforePaste ? draft : "";
     Object.defineProperty(editor, "textContent", { get: () => model, set: text => {
       writes.push("DOM"); model = text; editor.innerText = text; hidden.textContent = "";
     } });
@@ -5195,10 +5199,14 @@ clockTest("ChatGPT native paste bounds same-editor clear recovery and cannot con
         return worker.request(message, { id: "cap-context-test", frameId: 0, tab: destinationTab });
       }
     });
-    editor.focus = () => { destination.document.activeElement = editor; };
+    editor.focus = () => {
+      destination.document.activeElement = editor;
+      if (scenario === "hidden changed on focus") hide(model = "Restored text");
+    };
     editor.dispatchEvent = event => { notifications.push(event.type); return true; };
     destination.window.getSelection = () => ({ removeAllRanges() {}, addRange() {} });
-    destination.document.createRange = () => ({ selectNodeContents() {} });
+    let insertedBesideHelper = false;
+    destination.document.createRange = () => ({ selectNodeContents() {}, collapse(start) { insertedBesideHelper = !start; } });
     destination.document.execCommand = (command, _ui, text) => {
       writes.push(command); nativeAt = Date.now(); model = text;
       if (scenario === "hidden on native insert") hide(text);
@@ -5242,7 +5250,7 @@ clockTest("ChatGPT native paste bounds same-editor clear recovery and cannot con
     if (scenario === "user edits") assert.equal(model, "My own note");
     if (scenario === "route changes before recovery") assert.equal(workerReply.code, "paste_unconfirmed");
     if (scenario === "existing carry clears") assert.equal(workerReply.code, "paste_unconfirmed");
-    const success = ["visible", "one clear", "user edits"].includes(scenario);
+    const success = ["visible", "hidden helper", "one clear", "user edits"].includes(scenario);
     assert.equal(workerReply.ok, success, scenario);
     assert.equal(verified.length, success ? 1 : 0, scenario);
     if (scenario.startsWith("hidden ") && !draft) {
@@ -5254,17 +5262,18 @@ clockTest("ChatGPT native paste bounds same-editor clear recovery and cannot con
       assert.equal(destinationCopy["copy-again"].textContent, "Copy Summary", scenario);
       if (scenario === "hidden on native insert") assert.deepEqual(notifications, [], scenario);
     }
-    if (draft && scenario !== "existing carry clears") {
+    if (draft && !success && scenario !== "existing carry clears") {
       assert.equal(workerReply.diagnostics.error_code, "editor_has_draft", scenario);
-      assert.equal(model, draft, scenario);
+      assert.equal(model, scenario === "hidden changed on focus" ? "Restored text" : draft, scenario);
     }
-    if (scenario === "visible") {
+    if (scenario === "visible" || scenario === "hidden helper") {
+      assert.equal(insertedBesideHelper, scenario === "hidden helper");
       assert.equal(editor.innerText, carry);
       assert.deepEqual(notifications, ["input", "change"]);
       assert.equal(ackAt - nativeAt, 550, "A healthy paste still uses only the existing 550-ms retention wait.");
     }
     assert.ok(editor.isConnected && editor.isContentEditable && editor.getBoundingClientRect().width > 0, scenario);
-    assert.deepEqual(writes, Array(draft ? 0 : clearTest ? 2 : 1).fill(userAgent.startsWith("Firefox") ? "insertHTML" : "insertText"), scenario);
+    assert.deepEqual(writes, Array(draft && !success ? 0 : clearTest ? 2 : 1).fill(userAgent.startsWith("Firefox") ? "insertHTML" : "insertText"), scenario);
     if (!manualCopy) assert.equal(sourceCopy.value, carry, scenario);
     assert.equal(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 1, scenario);
     assert.equal(worker.operations.created.length, 1, scenario);
