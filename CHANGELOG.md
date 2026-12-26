@@ -23,6 +23,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - A test through the paste entry point reproduced a missing initial count when the saved URL or first bubble arrived without a recognized composer gesture. Count the optimistic bubble immediately and permit one guarded adoption of the newly created chat.
 - Coverage includes the first follow-up, a no-route-change chat, a remounted composer, nested replacements, sidebar/history departures and an unrelated chat already populated when the route changes. No message content or conversation key is sent.
 
+- DeepSeek also had NULL follow-up counts. A fresh synthetic send showed two `ds-message` nodes, one user and one assistant, but zero of the previous authored-role selectors. Only the user wrapper has the exact additional `d29f3d7d` class.
+- Match that combination on DeepSeek only and extend the bounded first-route adoption to DeepSeek. The regression fails before the change and verifies zero through ten, no count for assistant or look-alike wrappers, no duplicates from legacy nested markers, and no counting a different conversation.
+- The real content receiver and worker sent the numeric first follow-up to an isolated simulated relay. Installed-extension and long virtualized DeepSeek history remain unverified.
+
 ## 2026-12-26
 
 ### Optional reasons for low summary ratings

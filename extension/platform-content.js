@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-chatgpt-first-route-v366";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-deepseek-user-turns-v367";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1941,6 +1941,8 @@
     let expiry, probe, routeTimer, consented = false, count = null, expiresAt = Date.now() + day;
     let path = window.location.pathname, pendingUntil = 0, nextPath = null;
     const chatGpt = destination === "chatgpt";
+    const deepSeek = destination === "deepseek";
+    const routeFirstSend = chatGpt || deepSeek;
     let requireSingleFirstTurn = false;
     const landing = () => DESTINATION_LANDING_PATHS[destination].includes(path.replace(/\/+$/, "") || "/");
     const events = ["keydown", "click", "submit"];
@@ -1956,10 +1958,10 @@
       if (stopFollowUps === stop) stopFollowUps = null;
     }
     function canPromote() {
-      // ChatGPT can replace the composer and update the URL before its first
-      // settled bubble or any recognized Send gesture. Allow one provisional
-      // promotion from our verified paste document, never from a saved chat.
-      return landing() && (chatGpt ? count === null || (count === 0 && Date.now() <= pendingUntil)
+      // ChatGPT and DeepSeek can update the URL before rendered turns or a
+      // recognized Send gesture. Permit one provisional promotion from our
+      // verified paste document, never from a saved chat.
+      return landing() && (routeFirstSend ? count === null || (count === 0 && Date.now() <= pendingUntil)
         : count === null && Date.now() <= pendingUntil);
     }
     function onNavigate(event) {
@@ -1975,7 +1977,7 @@
       if (window.location.pathname === path) return true;
       // Only the new conversation created by the initial send may replace the landing route.
       if (canPromote() && hasSavedSourceConversation() && (!nextPath || nextPath === window.location.pathname)) {
-        requireSingleFirstTurn = chatGpt && count === null && Date.now() > pendingUntil;
+        requireSingleFirstTurn = routeFirstSend && count === null && Date.now() > pendingUntil;
         path = window.location.pathname;
         return true;
       }
@@ -2000,15 +2002,18 @@
     // must not count twice.
     // ChatGPT's landing-page send paints only the bubble; the saved chat wraps
     // that same message later. Match whole class tokens, never substrings.
-    const chatGptUserTurn = chatGpt ? "[class~='group/user-message'],[class~='bg-user-message']" : null;
+    // DeepSeek's current user and assistant wrappers both have ds-message;
+    // only the user wrapper has the exact d29f3d7d class, with no role attribute.
+    const nativeUserTurn = chatGpt ? "[class~='group/user-message'],[class~='bg-user-message']"
+      : deepSeek ? ".ds-message.d29f3d7d" : null;
     const selector = [...currentPlatform.userRoleSelectors, "[data-role='human']", "[data-role='user']",
-      "[data-message-author-role='user']", "[data-testid='user-message']", ...(chatGptUserTurn ? [chatGptUserTurn] : [])].join(",");
+      "[data-message-author-role='user']", "[data-testid='user-message']", ...(nativeUserTurn ? [nativeUserTurn] : [])].join(",");
     function userTurnCount() {
       const ids = new Set();
       return Array.from(document.querySelectorAll(selector)).filter(el => {
         if (!el.matches(selector) || el.parentElement?.closest(selector)
             || el.closest("nav,aside,form,[contenteditable=true]")
-            || (!(chatGptUserTurn && el.matches(chatGptUserTurn)) && getConversationRole(el) !== "User") || !isVisible(el)) return false;
+            || (!(nativeUserTurn && el.matches(nativeUserTurn)) && getConversationRole(el) !== "User") || !isVisible(el)) return false;
         const id = el.closest("[data-message-id]")?.getAttribute("data-message-id");
         if (!id) return true;
         if (ids.has(id)) return false;
