@@ -40,6 +40,7 @@ select jsonb_build_object(
   'transfers',(select coalesce(jsonb_agg(to_jsonb(t) order by attempt_id),'[]') from public.transfers t),
   'users',(select coalesce(jsonb_agg(to_jsonb(u) order by user_no),'[]') from public.users u),
   'user_notices',(select coalesce(jsonb_agg(to_jsonb(n) order by user_no),'[]') from public.user_notices n),
+  'summary_feedback',(select coalesce(jsonb_agg(to_jsonb(f) order by user_no),'[]') from public.summary_feedback f),
   'users_sequence',(select jsonb_build_object('last_value',last_value::text,'is_called',is_called) from public.users_user_no_seq),
   'migrations',(select jsonb_agg(to_jsonb(m) order by version) from supabase_migrations.schema_migrations m),
   'functions',(select jsonb_agg(pg_get_functiondef(p.oid)) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public'),
@@ -47,10 +48,10 @@ select jsonb_build_object(
   'cron_jobs',(select coalesce(jsonb_agg(to_jsonb(j)),'[]') from cron.job j)
 ) as backup;
 '@
-$raw = & $Supabase db query $query --linked --project-ref iqkzynzxbmemhtiupwwu --output json
+$raw = & $Supabase db query $query --read-only --remote=iqkzynzxbmemhtiupwwu --output json
 if ($LASTEXITCODE -ne 0) { throw 'Supabase export failed; no backup written.' }
 $snapshot = (($raw -join "`n") | ConvertFrom-Json).rows[0].backup
-if ($snapshot.project_ref -ne 'iqkzynzxbmemhtiupwwu' -or -not $snapshot.migrations) { throw 'Invalid application snapshot.' }
+if ($snapshot.project_ref -ne 'iqkzynzxbmemhtiupwwu' -or -not $snapshot.migrations -or $snapshot.summary_feedback -isnot [array]) { throw 'Invalid application snapshot.' }
 $plain = [Text.Encoding]::UTF8.GetBytes(($snapshot | ConvertTo-Json -Depth 100 -Compress))
 $protected = [Security.Cryptography.ProtectedData]::Protect($plain, $null,
     [Security.Cryptography.DataProtectionScope]::CurrentUser)

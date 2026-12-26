@@ -6,6 +6,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-26
 
+### Preserve ratings across backup and backend rollback (#588, #587)
+
+- The encrypted export omitted summary_feedback, so a restore could forget which installations had rated.
+- Exports now include the rows and restore checks verify their values after users and transfers. Older snapshots remain readable.
+- The previous relay and Edge reject unknown rating payloads with HTTP 400. The worker treated this as permanent and discarded the choice.
+- Retry only those two schema errors for locally validated ratings, hourly within the normal consent and expiry limits. Keep the rating-aware worker when rolling back.
+- Local tests cover an encrypted synthetic rating, a database restore and delivery after both simulated backend rollbacks. Old exports cannot recover omitted choices.
+
 ### One optional rating for the first successful transfer (pending rollout)
 
 - Reuse confirmed follow-ups and the Zen notice for local and AI transfers. A durable claim prevents repeat prompts across tabs, restarts, dismissal and timeout.

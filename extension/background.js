@@ -1657,6 +1657,11 @@ async function deliverTelemetryPayload(payload) {
       const body = await response.json();
       if (typeof body?.code === "string") code = body.code;
     } catch {}
+    // A rolled-back relay or Edge does not recognize the locally validated
+    // rating shape. Retry hourly within the normal consent and expiry limits.
+    if (payload.rating !== undefined && status === 400 && ["invalid_schema", "invalid_payload"].includes(code)) {
+      return { kind: "retry", status, retryAfterMs: TELEMETRY_RETRY_MAX_MS };
+    }
     if ([400, 413, 415, 422].includes(status) || (status === 409 && code === "attempt_identity_mismatch")) {
       return { kind: "quarantined", status };
     }
