@@ -89,7 +89,7 @@ jobs:
             echo "::error::Code/SQL exit: $checks_status; Brave installation exit: $install_status"
             exit 1
           fi
-      - name: Brave fixtures on two isolated displays
+      - name: Brave fixtures on isolated displays
         if: steps.scope.outputs.mode != 'light'
         env:
           CI_EXTENDED_BROWSER_CHECKS: ${{ inputs.extended_browser_checks }}
