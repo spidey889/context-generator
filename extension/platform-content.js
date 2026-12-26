@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-deepseek-retention-v356";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-deepseek-attachment-v357";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -4614,6 +4614,22 @@
     return raw.replace(/\s/g, "").includes(incoming.replace(/\s/g, "")) ? null : raw;
   }
 
+  function deepSeekHasAttachmentDraft(element) {
+    if (currentPlatform.id !== "deepseek" || !(element instanceof HTMLTextAreaElement)) return false;
+    // DeepSeek puts pending and settled file cards beside its editor/control
+    // surface, not inside the textarea. Use the same associated native row as
+    // inline toolbar discovery, without depending on hashed composer classes.
+    const surface = findProviderInlineToolbar(element)?.surface;
+    const outer = surface?.parentElement;
+    if (!outer || outer === document.body || outer === document.documentElement) return false;
+    return Array.from(outer.children).some(branch => branch !== surface && isVisible(branch)
+      && !branch.querySelector("textarea, [contenteditable='true'], input[type='file']")
+      && Array.from(branch.querySelectorAll(".ds-animated-size-item")).some(item =>
+        isVisible(item) && !item.closest("[aria-hidden='true']") && !isInertEditor(item)
+        && !isContextGeneratorNode(item) && !isComposerPopupControl(item, element)
+        && item.querySelector(".ds-focus-ring") && item.querySelector(".ds-icon")));
+  }
+
   function editorHasExistingDraft(element, helper = null) {
     // Only ignore the same hidden text seen before focus, before the first
     // possible write. Restored drafts and recovery writes remain conservative.
@@ -4623,6 +4639,7 @@
     // text. Keep the raw draft check when no original helper is eligible.
     const draft = blankRendered ? element.textContent : getElementText(element);
     if (!unchangedHelper && draft?.trim()) return true;
+    if (deepSeekHasAttachmentDraft(element)) return true;
     // A rich editor can contain a user’s inline image without any text.
     // Ignore hidden placeholders and button icons; never inspect outside the editor.
     return Boolean(element.isContentEditable && Array.from(element.querySelectorAll("img")).some(image =>

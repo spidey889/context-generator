@@ -6,6 +6,15 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-26
 
+### Preserve DeepSeek attachment-only drafts (#561)
+
+- An authorized empty live DeepSeek test chat showed that long native text paste can produce a file card beside a zero-length textarea without sending the message.
+- Pending cards have the same visible attachment structure while Send is disabled; settled cards enable Send. A genuinely empty composer still has the upload control and disabled Send but no card.
+- The actual synthetic paste receiver wrote the carry into this file-only draft and acknowledged success, mixing independent user content.
+- Recognize visible attachment cards only in the sibling branch of the selected textarea's already-verified native editor and upload row. Do not infer drafts from generic icons, localized labels, hashed classes or Send state.
+- The existing draft guard checks again after focus and before recovery writes, preserving the exact manual-copy path and the actual textarea named search.
+- Synthetic Chrome and Firefox cases exercise pending/settled attachments, appearance on focus/activation, ordinary controls and foreign/hidden/nonattachment cards. The live synthetic drafts and attachments were cleared without sending; no production frequency measured.
+
 ### DeepSeek activation recovery avoids replay into a mounted replacement (#558)
 
 - A verified background textarea could remain mounted with the full draft but become hidden when another composer appeared.
