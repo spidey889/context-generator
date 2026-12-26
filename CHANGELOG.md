@@ -15,6 +15,7 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - Local Firefox verified one exact visible paste with the helper intact. Moving the carry into a hidden child during verification left Copy Summary available without a second insertion.
 - Offline tests exercise Firefox and Chromium command paths. The fixture does not establish how often hosted editors contain these helpers.
 - Follow-up #550: discovery previously exhausted helper eligibility even when click/focus retired the editor before a write. Confirmed pre-write refusals now keep the first-write allowance for a replacement; once any native or DOM write may have occurred, hidden content still blocks replay. Synthetic remount cases cover Claude and ChatGPT, Chromium and Firefox, and a native exception after a possible write.
+- Follow-up #551: blank rendered whitespace, such as a layout newline, now uses the same hidden-helper rules as empty rendered text. Native selection preserves unchanged helpers, while hidden carries and changed hidden drafts still block insertion. Synthetic Chromium and Firefox command fixtures verify the difference.
 
 ### Firefox Gemini line breaks (#184)
 
