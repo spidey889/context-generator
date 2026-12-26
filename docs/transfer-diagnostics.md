@@ -95,7 +95,7 @@ These are saved in the same `transfers.diagnostics` record:
 
 On a revision-4 cancellation or 10-second progress snapshot, `delivery_events.paste_start` means the worker received delivery. `message_attempts` counts native paste sends on that worker up to the cutoff (zero means none). After prepared-tab reuse, a DeepSeek `destination_settle` before the first send means Chrome reported a pending navigation and the worker waited rather than sending into the outgoing page. `delivery_events.message_send` marks each native send, not destination receipt. `paste_events.paste_start` means a receipt from the destination; editor and verification milestones are independent. If that live worker state was lost, missing fields mean unknown, not zero. Cancel does not wait for logging or reclassify an unconfirmed paste as success.
 
-Source events are elapsed from the attempt, worker paste-dispatch events in `delivery_events` from worker delivery start (the earlier tab-open observation is attempt-relative), and destination paste events from its handler. Recovery event times are observed by the worker relative to the attempt start; a queued recovery report is not an exact click timestamp.
+Source events measure time from the transfer attempt and destination paste events from the destination handler. Worker `delivery_events` can mix times measured from the attempt and from the start of paste handling in the worker. Recovery event times are observed by the worker relative to the attempt start; a queued recovery report is not an exact click timestamp.
 
 The worker saves delivery checkpoints independently of the source's final reply,
 without making delivery wait for storage. Checkpoints retain `started` until a
@@ -231,11 +231,22 @@ For slow transfers, read `prepared_diagnostics.events` in order. On trusted pick
 | `destination_open` | Browser tab creation requested. |
 | `completed` or `failure` | Browser returned a tab or preparation failed. A retry repeats placement and creation. |
 
-Top-level source `events.destination_open` marks the reply reaching the source. Compare `paste_start` to `message_send` for handoff time before dispatch. Compare the source dispatch-to-paste interval with `delivery_ms` to estimate time outside the worker. In `delivery_events`, `destination_prepare` starts the prepared-tab check before reuse or rejection. Recovery may replace the preparation record with the rejected tab's diagnosis.
+Top-level source `events.destination_open` marks the reply reaching the source. Recovery may replace the preparation record with the rejected tab's diagnosis.
 
-Source `events`, worker `delivery_events` and destination `paste_events` use
-separate elapsed clocks. Do not concatenate them as an exact global chronology.
-Each retains at most 32 entries. Retry storms preserve the first/latest entries,
+### Reading delivery times
+
+The worker can record `destination_prepare` twice in `delivery_events` for a single tab ([#489](https://github.com/spidey889/context-generator/issues/489)).
+
+| Worker step | Time measured from | What to check |
+| --- | --- | --- |
+| Starting tab creation | Transfer attempt start | Use `prepared_diagnostics.events` above to inspect placement and creation. |
+| Checking a prepared tab before paste | Worker paste start | Look for `prepared_reused` or `prepared_rejected` to see the decision. |
+
+When merging snapshots, the worker sorts by `at_ms` and collapses entries with the same event, time and code. A later check can therefore appear before tab creation. A lone `destination_prepare` cannot tell you which step ran.
+
+To estimate the delay before the first paste request, compare `paste_start` with the first `message_send` in the same worker paste trace. Compare the source dispatch-to-paste interval with `delivery_ms` to estimate time outside the worker.
+
+Each timeline retains at most 32 entries. Retry storms preserve the first/latest entries,
 set `events_truncated`, and retain counters. Producer snapshots retain at most
 12 KiB compact ASCII metadata; timeline interiors are trimmed if needed. Relay
 and Edge cap requests at 24 KiB UTF-8; SQL checks types, enums, depth, timelines
