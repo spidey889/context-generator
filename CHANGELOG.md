@@ -6,6 +6,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-26
 
+### Bind each rating to the approved transfer (#586, #589)
+
+- A second successful transfer could take the rating slot even after its eligibility check failed. Local migration replay reproduced this before the fix.
+- The recorder checked ownership and success but lost the original approval decision. Recounting successes on click would also reject delayed ratings for the first transfer.
+- Persist approval on the transfer and require it when saving. Only existing rating rows establish approval during migration.
+- The first choice wins. An identical replay succeeds, while a different choice now reaches the existing HTTP 422 path instead of reporting delivery.
+- Local tests cover delayed clicks, unapproved attempts, duplicate and conflicting retries, user preservation and relay rejection.
+
 ### Preserve ratings across backup and backend rollback (#588, #587)
 
 - The encrypted export omitted summary_feedback, so a restore could forget which installations had rated.

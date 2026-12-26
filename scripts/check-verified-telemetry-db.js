@@ -496,21 +496,30 @@ async function main() {
     await event(979990, { installId: feedbackInstall, status: "failed" });
     equal(await eligible(979990), false);
     await event(979991, { installId: feedbackInstall });
+    const rate = (rating, attempt = 979991, install = feedbackInstall, role = "service_role") => asRole(role, () =>
+      db.query("select public.record_summary_feedback($1,$2,$3)", [id(attempt), install, rating]));
+    await rejectsCode(() => rate(3), "22023");
+    const feedbackUser = () => one("select * from public.users where install_id=$1", [feedbackInstall]);
+    const beforeApproval = await feedbackUser();
     equal(await eligible(979991), true);
+    equal(await eligible(979991), true);
+    equal(await feedbackUser(), beforeApproval);
     await event(979992, { installId: feedbackInstall });
     equal(await eligible(979992), false);
-    const rate = (rating, install = transfer.install_id, role = "service_role") => asRole(role, () =>
-      db.query("select public.record_summary_feedback($1,$2,$3)", [transfer.attempt_id, install, rating]));
+    equal(await eligible(979991), false);
     for (const role of ["anon", "authenticated"]) {
-      await rejectsCode(() => rate(5, transfer.install_id, role), "42501");
+      await rejectsCode(() => rate(5, 979991, feedbackInstall, role), "42501");
       await rejectsCode(() => asRole(role, () => db.query("select * from public.summary_feedback")), "42501");
     }
-    await rejectsCode(() => rate(5, "another-install"), "22023");
+    await rejectsCode(() => rate(5, 979991, "another-install"), "22023");
+    // A later success must not take the slot before the approved rating arrives.
+    await rejectsCode(() => rate(2, 979992), "22023");
     for (const bad of [0, 6]) await rejectsCode(() => rate(bad), "23514");
     await rate(4);
-    await rate(1);
+    await rate(4);
+    await rejectsCode(() => rate(1), "23514");
     equal(await one("select * from public.summary_feedback"), {
-      user_no: transfer.user_no, attempt_id: transfer.attempt_id, rating: 4
+      user_no: beforeApproval.user_no, attempt_id: id(979991), rating: 4
     });
     const providerDefinition = (await one("select pg_get_functiondef('public.is_valid_provider_failure(jsonb)'::regprocedure) value")).value;
     const providerRules = JSON.parse(providerDefinition.match(/rules constant jsonb := '([^']+)'::jsonb/)[1]);
