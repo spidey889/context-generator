@@ -10,6 +10,7 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 - Reuse confirmed follow-ups and the Zen notice for local and AI transfers. A durable claim prevents repeat prompts across tabs, restarts, dismissal and timeout.
 - The private feedback table stores only user number, attempt ID and stars. Existing analytics consent and delivery retries apply. Older installations with a prior recorded success are excluded.
+- A previously visible tab can qualify when returning after a success elsewhere. Reserve the notice during a claim and drop optional ratings before terminal reports in a full retry queue.
 
 ### Offer Copy instead while the first tab reply is pending (#481)
 
