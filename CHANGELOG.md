@@ -33,6 +33,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-26
 
+- A post-merge Brave transfer again had no follow-up count. Auditing the content receiver reproduced two ways subsequent sends could be lost; neither is confirmed as the trigger on that device.
+- After a verified submit, a delayed first saved route could render the summary and its follow-up together. The observer treated that valid depth as unrelated history. Keep the genuine send signal for up to two minutes for that one promotion, without allowing unexplained populated chats or sidebar/history departures.
+- A dropped permission reply or failed worker acknowledgement stopped all observation; an alarm failure could even happen after the count was queued. Retry transient errors on a bounded schedule, without reading turns before consent or retrying an explicit refusal.
+- A real content-handler → worker → simulated HTTP regression exercises a lost initial reply, late routing, two follow-ups and an alarm failure after durable storage. A separate denial/revocation case produces no count.
+- A per-document, isolated-world diagnostic distinguishes observed counts from worker acceptance and route/transport stops. No content is stored and nothing new is sent to a server. Installed-browser verification is still required.
+
 ### Optional reasons for low summary ratings
 
 - Keep the immediate star save independent of the right-side follow-up. Only a trusted Submit sends preset reasons for one to three stars. The browser UI language selects Russian or English locally.

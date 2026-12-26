@@ -10496,3 +10496,130 @@ clockTest("follow-up counter keeps counting after delayed first route and same-c
     hooks.dispatchReload();
   }
 });
+
+clockTest("follow-up counter delivers a verified delayed send through the worker after transient failures", async t => {
+  const transferId = "11111111-1111-4111-8111-111111111111";
+  const stored = {}, posted = [], alarms = [];
+  let loseConsentReply = true, failAlarm = true;
+  const worker = loadBackgroundForTransferTest({ noticeStorage: stored, useRealTimers: true,
+    alarmImpl: { get: async () => { if (failAlarm) { failAlarm = false; throw Error("temporary alarm error"); } },
+      create: async (name) => { alarms.push(name); } },
+    fetchImpl: async (_, options) => { posted.push(JSON.parse(options.body)); return { ok: true, status: 204 }; }
+  });
+  const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+  const elements = [editor];
+  const hooks = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: async message => {
+    if (message.type === "CHECK_FOLLOW_UP_CONSENT" && loseConsentReply) {
+      loseConsentReply = false; throw Error("temporary message port failure");
+    }
+    if (!["CHECK_FOLLOW_UP_CONSENT","REPORT_FOLLOW_UP_COUNT"].includes(message.type)) return { ok: true };
+    return worker.request(message, { id: "cap-context-test", frameId: 0, tab: { id: 8, url: hooks.window.location.href } });
+  } });
+  installRecoveryDialogDom(hooks);
+  const pasted = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+    type: "PASTE_CONTEXT", text: "Synthetic carry", destination: "chatgpt", transferId
+  }, {}, resolve));
+  assert.equal(pasted.ok, true);
+  const tick = async ms => { t.mock.timers.tick(ms); await new Promise(setImmediate); };
+  await tick(1100);
+  hooks.dispatchDocumentEvent("keydown", { key: "Enter", target: editor, isTrusted: true });
+  editor.value = "";
+  // Site delays adopting the saved chat; both user turns hydrate in the same scan.
+  await tick(17000);
+  hooks.navigate("/c/created");
+  const turn = () => elements.push(new FakeElement({ attrs: { class: "bg-user-message text-user-message" } }));
+  turn(); turn(); await tick(600);
+  const outbox = "context-generator-telemetry-outbox-v1";
+  assert.equal(stored[outbox]?.[0]?.payload.follow_up_count, 1, "worker persisted the count before alarm setup failed");
+  assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, "retrying_report");
+  await tick(1100);
+  assert.equal(hooks.window.__contextGeneratorFollowUpStatus().workerAccepted, 1);
+  turn(); await tick(600);
+  assert.equal(stored[outbox][0].payload.follow_up_count, 2);
+  assert.ok(alarms.includes("flush-transfer-counts"));
+  worker.lifecycle.alarm({ name: "flush-transfer-counts" });
+  await new Promise(setImmediate);
+  assert.equal(posted.length, 1);
+  assert.deepEqual(Object.keys(posted[0]).sort(), ["attempt_id","destination_platform","follow_up_count","install_id"]);
+  assert.equal(posted[0].follow_up_count, 2);
+  hooks.navigate("/c/unrelated"); turn(); await tick(2500);
+  assert.equal(posted.length, 1);
+  assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, "left_chat");
+});
+
+clockTest("follow-up first route keeps a trusted delayed send but rejects unexplained populated history", async t => {
+  for (const mode of ["trusted send", "native click", "toolbar click", "two on landing", "expired intent", "no gesture", "other link"]) {
+    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    const elements = [editor], counts = [];
+    const hooks = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: async m => {
+      if (m.type === "REPORT_FOLLOW_UP_COUNT") counts.push(m.count);
+      return { ok: true };
+    } });
+    await hooks.watchFollowUps("test");
+    if (mode === "native click" || mode === "toolbar click") {
+      const form = new FakeElement({ tag: "form" }), button = new FakeElement({ tag: "button",
+        attrs: { "data-testid": mode === "native click" ? "send-button" : "voice-button" } });
+      form.appendChild(editor); form.appendChild(button); elements.push(form, button);
+      hooks.dispatchDocumentEvent("click", { target: button, isTrusted: true });
+    } else if (mode !== "no gesture") hooks.dispatchDocumentEvent("keydown", { key: "Enter", target: editor, isTrusted: true });
+    const turn = () => elements.push(new FakeElement({ attrs: { class: "bg-user-message text-user-message" } }));
+    if (mode === "two on landing") { turn(); t.mock.timers.tick(600); turn(); t.mock.timers.tick(600); }
+    t.mock.timers.tick(mode === "expired intent" ? 121000 : mode === "toolbar click" ? 1000 : 70000);
+    if (mode === "other link") {
+      const link = new FakeElement({ tag: "a", attrs: { href: "/c/other" } });
+      new FakeElement({ tag: "nav" }).appendChild(link);
+      hooks.dispatchDocumentEvent("click", { isTrusted: true, target: link });
+    }
+    hooks.navigate("/c/first");
+    if (mode !== "two on landing") { turn(); turn(); }
+    t.mock.timers.tick(600); turn(); t.mock.timers.tick(600);
+    assert.deepEqual(counts, mode === "two on landing" ? [0,1,2] : ["trusted send","native click"].includes(mode) ? [1,2] : [], mode);
+    hooks.teardownContextGeneratorInstance();
+  }
+});
+
+clockTest("follow-up observation accepts DeepSeek's owned native click, but not upload or disabled Send", async t => {
+  for (const mode of ["send", "upload", "disabled"]) {
+    const f = inlineProviderFixture("deepseek"), counts = [];
+    f.input.removeAttribute("contenteditable"); f.input.removeAttribute("role");
+    f.input.setAttribute("placeholder", "Message DeepSeek");
+    f.action.setAttribute("class", "ds-button ds-button--primary ds-button--filled ds-button--circle" +
+      (mode === "disabled" ? " ds-button--disabled" : ""));
+    const elements = Object.values(f);
+    const hooks = loadPlatformContent(elements, "chat.deepseek.com", { pathname: "/a/chat", runtimeSendMessage: async m => {
+      if (m.type === "REPORT_FOLLOW_UP_COUNT") counts.push(m.count);
+      return { ok: true };
+    } });
+    await hooks.watchFollowUps("test");
+    hooks.dispatchDocumentEvent("click", { target: mode === "upload" ? f.anchor : f.action, isTrusted: true });
+    t.mock.timers.tick(70000); hooks.navigate("/a/chat/s/created");
+    for (let i = 0; i < 3; i++) elements.push(new FakeElement({ attrs: { class: "ds-message d29f3d7d" } }));
+    t.mock.timers.tick(600);
+    assert.deepEqual(counts, mode === "send" ? [2] : [], mode);
+    hooks.teardownContextGeneratorInstance();
+  }
+});
+
+clockTest("follow-up observer honors denial and withdrawal during retries", async t => {
+  for (const scenario of ["denial", "withdraw", "retry exhaustion"]) {
+    let requests = 0, reports = 0;
+    const hooks = loadPlatformContent([new FakeElement({ attrs: { class: "bg-user-message" } })], "chatgpt.com", {
+      runtimeSendMessage: async msg => {
+        if (msg.type === "CHECK_FOLLOW_UP_CONSENT") {
+          requests++;
+          if (scenario === "denial") return { ok: false };
+          throw Error("no channel");
+        }
+        if (msg.type === "REPORT_FOLLOW_UP_COUNT") reports++;
+        return { ok: true };
+      }
+    });
+    await hooks.watchFollowUps("fixture");
+    if (scenario === "withdraw") hooks.runtimeMessageListeners[0]({ type: "STOP_FOLLOW_UP_OBSERVATION" }, { id: "cap-context-test" }, () => {});
+    for (const delay of [1001,4001,16001,60000]) { t.mock.timers.tick(delay); await new Promise(setImmediate); }
+    assert.equal(requests, scenario === "retry exhaustion" ? 4 : 1, scenario);
+    assert.equal(reports, 0, scenario);
+    assert.equal(hooks.window.__contextGeneratorFollowUpStatus().observed, null, scenario);
+    hooks.teardownContextGeneratorInstance();
+  }
+});

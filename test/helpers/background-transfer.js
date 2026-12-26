@@ -25,6 +25,8 @@ function loadBackgroundForTransferTest({
   useRealTimers = false,
   noticeStorage = null,
   cryptoImpl = null,
+  fetchImpl = null,
+  alarmImpl = null,
   remoteConfig = null,
   remoteRefresh = null,
   remoteClient = null
@@ -62,7 +64,7 @@ function loadBackgroundForTransferTest({
     URL,
     clearTimeout,
     console: { debug() {}, error(...args) { operations.errors.push(args); }, log() {}, warn() {} },
-    fetch: async (...args) => { operations.fetched.push(args); throw new Error("fetch is not expected in transfer tests"); },
+    fetch: async (...args) => { operations.fetched.push(args); if (fetchImpl) return fetchImpl(...args); throw new Error("fetch is not expected in transfer tests"); },
     performance: { now: () => Date.now() },
     setTimeout: useRealTimers ? setTimeout : fastSetTimeout,
     chrome: {
@@ -75,6 +77,7 @@ function loadBackgroundForTransferTest({
       alarms: {
         clear: async () => true,
         create: () => {},
+        ...alarmImpl,
         onAlarm: { addListener: listener => { lifecycle.alarm = listener; } }
       },
       runtime: {

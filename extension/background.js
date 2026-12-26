@@ -1796,7 +1796,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message?.type === "CHECK_FOLLOW_UP_CONSENT" || message?.type === "REPORT_FOLLOW_UP_COUNT") {
-    reportFollowUps(message, sender).then(ok => sendResponse({ ok }), () => sendResponse({ ok: false }));
+    reportFollowUps(message, sender).then(ok => sendResponse({ ok }), () => sendResponse({ ok: false, retryable: true }));
     return true;
   }
   if (message?.type === "CLAIM_INCOMING_PICKER_WARMUP") {
