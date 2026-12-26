@@ -8891,6 +8891,82 @@ function inlineProviderFixture(platform) {
   return { surface, input, editor, row, controls, slot, anchor, action, attach, file, editorContainer, dock };
 }
 
+clockTest("DeepSeek native attachment-only drafts block insertion but ordinary controls do not", async () => {
+  const carry = "Exact synthetic context.\nKeep existing drafts safe.";
+  for (const userAgent of ["Chrome", "Firefox"]) {
+    for (const scenario of ["settled-attachment", "pending-attachment", "attachment-on-focus", "attachment-on-activation",
+      "empty", "icon-in-toolbar", "foreign-card", "hidden-card", "unrelated-animation", "text-draft"]) {
+      const f = inlineProviderFixture("deepseek");
+      f.input.removeAttribute("contenteditable"); f.input.removeAttribute("role");
+      f.input.setAttribute("name", "search"); f.input.setAttribute("placeholder", "Message DeepSeek");
+      const actionClass = "ds-button ds-button--primary ds-button--filled ds-button--circle ds-button--m";
+      f.action.setAttribute("class", actionClass + (scenario === "settled-attachment" ? "" : " ds-button--disabled"));
+      const outer = new FakeElement({ attrs: { class: "_77cefa5 _9996a53" } });
+      const branch = new FakeElement({ attrs: { class: "b40079d7 _2113217" } });
+      const item = new FakeElement({ attrs: { class: "ds-animated-size-item" } });
+      const card = new FakeElement({ attrs: { class: "cd314545" } });
+      const icon = new FakeElement({ attrs: { class: "ds-icon" } });
+      const ring = new FakeElement({ attrs: { class: "ds-focus-ring" } });
+      const fileLabel = new FakeElement({ text: "synthetic draft.txt" });
+      const original = new FakeElement({ tag: "button", text: "Paste original" });
+      item.appendChild(card); card.appendChild(icon); card.appendChild(fileLabel); card.appendChild(original);
+      if (scenario !== "unrelated-animation") item.appendChild(ring);
+      branch.appendChild(item); outer.appendChild(f.surface);
+      const elements = [...Object.values(f), outer];
+      const attach = () => {
+        if (!branch.parentElement) outer.insertBefore(branch, f.surface);
+        for (const node of [branch, item, card, icon, ring, fileLabel, original]) if (!elements.includes(node)) elements.push(node);
+      };
+      if (["settled-attachment", "pending-attachment", "hidden-card", "unrelated-animation"].includes(scenario)) attach();
+      if (scenario === "hidden-card") item.setAttribute("data-display", "none");
+      if (scenario === "icon-in-toolbar") { f.controls.appendChild(item); elements.push(item, card, icon, ring); }
+      if (scenario === "foreign-card") elements.push(branch, item, card, icon, ring, fileLabel, original);
+      if (scenario === "text-draft") f.input.value = "My existing text draft";
+      const hooks = loadPlatformContent(elements, "chat.deepseek.com", { pathname: "/a/chat", visibilityState: "hidden", userAgent });
+      installRecoveryDialogDom(hooks);
+      const create = hooks.document.createElement;
+      hooks.document.createElement = tag => {
+        const node = create(tag);
+        node.prepend = child => node.insertBefore(child, node.children[0] || null);
+        return node;
+      };
+      const writes = [];
+      f.input.onValueSet = text => writes.push(text);
+      if (scenario === "attachment-on-focus") {
+        f.input.focus = () => { hooks.document.activeElement = f.input; attach(); };
+      }
+      assert.equal(hooks.findProviderInlineToolbar(f.input)?.surface, f.surface, "The fixture matches the native owned file/Send row.");
+      const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+        type: "PASTE_CONTEXT", destination: "deepseek", text: carry, transferId: "deepseek-attachment-" + userAgent + scenario
+      }, {}, resolve));
+      if (["settled-attachment", "pending-attachment", "attachment-on-focus", "text-draft"].includes(scenario)) {
+        assert.equal(reply.ok, false, userAgent + " " + scenario);
+        assert.equal(reply.diagnostics.error_code, "editor_has_draft", scenario);
+        assert.deepEqual(writes, [], scenario);
+        assert.equal(f.input.value, scenario === "text-draft" ? "My existing text draft" : "");
+        assert.equal(hooks.document.getElementById("context-generator-fallback-text")?.value, carry, scenario);
+      } else {
+        assert.equal(reply.ok, true, userAgent + " " + scenario);
+        assert.deepEqual(writes, [carry], scenario);
+        assert.equal(f.input.value, carry, scenario);
+        if (scenario === "attachment-on-activation") {
+          f.input.onValueSet = null; f.input.value = "";
+          f.input.onValueSet = text => writes.push(text);
+          attach(); hooks.setVisibility("visible"); await hooks.delay(1200);
+          assert.equal(f.input.value, "", "Do not restore the carry over the later attachment.");
+          assert.deepEqual(writes, [carry]);
+          assert.equal(hooks.document.getElementById("context-generator-fallback-text")?.value, carry);
+        }
+      }
+      assert.equal(f.action.clicks, 0, scenario);
+      assert.equal(f.anchor.clicks, 0, scenario);
+      assert.equal(original.clicks, 0, scenario);
+      if (branch.parentElement === outer) assert.ok(outer.contains(item), "The attachment stays intact.");
+      hooks.teardownContextGeneratorInstance();
+    }
+  }
+});
+
 for (const [platform, host] of [["gemini", "gemini.google.com"], ["grok", "grok.com"], ["deepseek", "chat.deepseek.com"]]) {
   test(`${platform} mounts beside its native controls and reuses the pill after remount`, () => {
     const f = inlineProviderFixture(platform), next = inlineProviderFixture(platform);
