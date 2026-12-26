@@ -4,6 +4,16 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-27
+
+### Count follow-ups from user turns, not exact text
+
+- A successful transfer followed by real messages could leave the follow-up total NULL, keeping the first-transfer feedback prompt from appearing.
+- The old observer required exact matches between the pasted carry, the edited composer and the resulting user turn. Normal formatting or a card could break its first-send match even though paste verification succeeded.
+- The new observer counts the destination conversation's visible authored user-turn depth, excluding the initial context message. It keeps only the highest observed number, deduplicates nested boundaries and message IDs, and recognizes crossing ten even when several turns appear together.
+- Existing consent, the single-conversation scope, 24-hour window, feedback claim and numeric delivery format remain unchanged. No message text is read for counting or collected.
+- A synthetic transfer through the real paste message handler reproduced the missing zero on master and exercises differently rendered text, duplicate user nodes, non-user turns and a later route switch. This is approximate engagement data, not proof of what was sent or of summary quality; virtualized or unrecognized history can still undercount.
+
 ## 2026-12-26
 
 ### Optional reasons for low summary ratings
