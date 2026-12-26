@@ -6,6 +6,49 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-26
 
+### Bind each rating to the approved transfer (#586, #589)
+
+- A second successful transfer could take the rating slot even after its eligibility check failed. Local migration replay reproduced this before the fix.
+- The recorder checked ownership and success but lost the original approval decision. Recounting successes on click would also reject delayed ratings for the first transfer.
+- Persist approval on the transfer and require it when saving. Only existing rating rows establish approval during migration.
+- The first choice wins. An identical replay succeeds, while a different choice now reaches the existing HTTP 422 path instead of reporting delivery.
+- Local tests cover delayed clicks, unapproved attempts, duplicate and conflicting retries, user preservation and relay rejection.
+
+### Preserve ratings across backup and backend rollback (#588, #587, #593)
+
+- Windows verification exposed two export problems. The npm command wrapper truncated multiline SQL, and PowerShell JSON conversion rewrote values so diagnostics failed the database constraint during restore.
+- The exporter now passes one read-only SQL line with the project specified first and encrypts PostgreSQL JSON text directly. A synthetic Windows check verifies exact recovery.
+- A fresh encrypted production export restored locally with the original row values. A successful decryption alone cannot establish that the database will accept the snapshot.
+
+- The encrypted export omitted summary_feedback, so a restore could forget which installations had rated.
+- Exports now include the rows and restore checks verify their values after users and transfers. Older snapshots remain readable.
+- The previous relay and Edge reject unknown rating payloads with HTTP 400. The worker treated this as permanent and discarded the choice.
+- Retry only those two schema errors for locally validated ratings, hourly within the normal consent and expiry limits. Keep the rating-aware worker when rolling back.
+- Local tests cover an encrypted synthetic rating, a database restore and delivery after both simulated backend rollbacks. Old exports cannot recover omitted choices.
+
+### One optional rating for the first successful transfer (pending rollout)
+
+- Reuse confirmed follow-ups and the Zen notice for local and AI transfers. A durable claim prevents repeat prompts across tabs, restarts, dismissal and timeout.
+- The private feedback table stores only user number, attempt ID and stars. Existing analytics consent and delivery retries apply. Older installations with a prior recorded success are excluded.
+- A previously visible tab can qualify when returning after a success elsewhere. Reserve the notice during a claim and drop optional ratings before terminal reports in a full retry queue.
+
+### Offer Copy instead while the first tab reply is pending (#481)
+
+- A short local transfer could leave ready text inaccessible while the handoff still said “Summarizing”.
+- The copy button and the passive recovery timer both used to start only after the tab reply.
+- A separate ten-second wait now exposes the ready text on the card without starting a second tab or shortening paste time.
+- The high-contrast white button copies immediately; verified clipboard success dismisses the handoff and shows only the existing right-side confirmation. Copy or Escape blocks late dispatch. Protect its icon border and shadow from theme overrides, just like the existing handoff palette.
+- A controlled Brave run reproduced the missing button before the change. Timed tests cover Escape and normal delivery after the delayed reply.
+- The browser fixture uses synthetic text and a mocked clipboard. It does not establish why the original tab request was slow.
+
+### Release page clicks as the Copied notice fades (#420)
+
+- The card reached zero opacity after 105 ms but remained clickable until its 280 ms cleanup.
+- In isolated Brave, a trusted click 175 ms into dismissal landed on the invisible notice text.
+- Mark the shared notice inert on dismissal and restore interaction on reveal, preserving the fade.
+- The same click reached the page button after the fix. A regression test covers reusing the card during its exit.
+- This check used the installed extension fixture with synthetic text and a mocked clipboard.
+
 ### Recognize the unlabeled DeepSeek Send action (#562)
 
 - The live DeepSeek Send control is a native circle action without text, label or a submit type; the existing trusted-click matcher cannot identify it by name.

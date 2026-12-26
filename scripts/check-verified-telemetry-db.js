@@ -490,6 +490,37 @@ async function main() {
       "select public.record_follow_up_count($1,$2,$3,5)", [id(975310), transfer.install_id, transfer.destination_platform])), "PT503");
     await rejectsCode(() => recordCount(-1), "23514");
     equal(await readTransfer(), { ...transfer, follow_up_count: 12 });
+    const feedbackInstall = id(979999);
+    const eligible = n => asRole("service_role", async () =>
+      (await one("select public.can_rate_summary($1,$2) eligible", [id(n), feedbackInstall])).eligible);
+    await event(979990, { installId: feedbackInstall, status: "failed" });
+    equal(await eligible(979990), false);
+    await event(979991, { installId: feedbackInstall });
+    const rate = (rating, attempt = 979991, install = feedbackInstall, role = "service_role") => asRole(role, () =>
+      db.query("select public.record_summary_feedback($1,$2,$3)", [id(attempt), install, rating]));
+    await rejectsCode(() => rate(3), "22023");
+    const feedbackUser = () => one("select * from public.users where install_id=$1", [feedbackInstall]);
+    const beforeApproval = await feedbackUser();
+    equal(await eligible(979991), true);
+    equal(await eligible(979991), true);
+    equal(await feedbackUser(), beforeApproval);
+    await event(979992, { installId: feedbackInstall });
+    equal(await eligible(979992), false);
+    equal(await eligible(979991), false);
+    for (const role of ["anon", "authenticated"]) {
+      await rejectsCode(() => rate(5, 979991, feedbackInstall, role), "42501");
+      await rejectsCode(() => asRole(role, () => db.query("select * from public.summary_feedback")), "42501");
+    }
+    await rejectsCode(() => rate(5, 979991, "another-install"), "22023");
+    // A later success must not take the slot before the approved rating arrives.
+    await rejectsCode(() => rate(2, 979992), "22023");
+    for (const bad of [0, 6]) await rejectsCode(() => rate(bad), "23514");
+    await rate(4);
+    await rate(4);
+    await rejectsCode(() => rate(1), "23514");
+    equal(await one("select * from public.summary_feedback"), {
+      user_no: beforeApproval.user_no, attempt_id: id(979991), rating: 4
+    });
     const providerDefinition = (await one("select pg_get_functiondef('public.is_valid_provider_failure(jsonb)'::regprocedure) value")).value;
     const providerRules = JSON.parse(providerDefinition.match(/rules constant jsonb := '([^']+)'::jsonb/)[1]);
     const expectedProviderRules = structuredClone(require("../supabase/functions/_shared/provider-failure").schema);
@@ -524,13 +555,16 @@ async function main() {
     const reverseObjectKeys = value => Array.isArray(value) ? value.map(reverseObjectKeys)
       : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().reverse()
         .map(key => [key, reverseObjectKeys(value[key])])) : value;
-    equal((await checkSnapshot({
+    const restored = await checkSnapshot({
       transfers: (await db.query("select to_jsonb(t) as row from public.transfers t")).rows.map(value => reverseObjectKeys(value.row)),
       users: (await db.query("select to_jsonb(u) as row from public.users u")).rows.map(value => value.row),
       user_notices: (await db.query("select to_jsonb(n) as row from public.user_notices n")).rows.map(value => value.row),
+      summary_feedback: (await db.query("select * from public.summary_feedback")).rows,
       migrations: appliedMigrations,
       users_sequence: await one("select last_value::text,is_called from public.users_user_no_seq")
-    })).originalValuesPreserved, true);
+    });
+    equal(restored.originalValuesPreserved, true);
+    equal(restored.summaryFeedback, 1);
     console.log(`PASS: ${names.length} real migrations replayed; ${checks} database correctness, data preservation, attribution and privilege checks.`);
     console.log(`Per-install default plan: ${JSON.stringify(plan.rows[0]["QUERY PLAN"][0].Plan["Node Type"])}; retained composite index verified.`);
     console.log("Local pg_cron catalog shim: scheduled SQL tested; hosted scheduling and concurrent sessions require deployment verification.");

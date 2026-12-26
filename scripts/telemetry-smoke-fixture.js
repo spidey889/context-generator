@@ -59,6 +59,14 @@ async function createTelemetrySmokeFixture(repoRoot, databaseEnabled, summaryMod
     log() {},
     createClient: () => ({ rpc: (name, args) => {
       const operation = rpcChain.catch(() => {}).then(async () => {
+        if (name === "can_rate_summary") {
+          await database.exec("set role service_role;");
+          try {
+            const result = await database.query("select public.can_rate_summary($1,$2) eligible",
+              [args.p_attempt_id, args.p_install_id]);
+            return { data: result.rows[0].eligible, error: null };
+          } finally { await database.exec("reset role;"); }
+        }
         assert.equal(name, "record_transfer_event");
         const fields = ["attempt_id", "install_id", "attempted_at", "source_platform", "destination_platform", "character_count",
           "status", "last_stage", "failure_reason", "extension_version", "summary_verified", "completed_at", "summary_confirmed_at", "model", "reported_model", "diagnostics"];
@@ -120,6 +128,8 @@ async function createTelemetrySmokeFixture(repoRoot, databaseEnabled, summaryMod
         end() { response.end(); return this; }
       };
       await telemetryRelay(request, adapter);
+      if (payload.status === "succeeded" && request.headers["x-check-feedback"] === "1")
+        assert.equal(response.getHeader("X-Summary-Feedback"), "1");
     },
     async handleEdge(request, response, rawBody) {
       assert.ok(databaseEnabled, "The Edge fixture is available only in database smoke mode.");
@@ -133,7 +143,7 @@ async function createTelemetrySmokeFixture(repoRoot, databaseEnabled, summaryMod
       if (!databaseEnabled) return;
       await rpcChain;
       const row = (await database.query(`select status, last_stage, failure_reason, summary_verified,
-        received_at::text, summary_confirmed_at::text, model, model_verified, user_no::text, username, diagnostics, follow_up_count
+        received_at::text, summary_confirmed_at::text, model, model_verified, user_no::text, username, diagnostics, follow_up_count, summary_rating_eligible
         from public.transfers where attempt_id=$1`, [context.attempt_id])).rows[0];
       assert.ok(row, "The installed worker event must reach the database.");
       assert.equal(row.status, "succeeded");
@@ -146,7 +156,8 @@ async function createTelemetrySmokeFixture(repoRoot, databaseEnabled, summaryMod
       assert.ok(terminal.completed_at, "Older worker completion metadata must remain accepted without storing it.");
       const columns = (await database.query(`select column_name from information_schema.columns
         where table_schema='public' and table_name='transfers'`)).rows.map(column => column.column_name);
-      assert.equal(columns.length, 19);
+      assert.equal(columns.length, 20);
+      assert.equal(row.summary_rating_eligible, true, "The first approved transfer must retain its rating eligibility.");
       assert.equal(row.follow_up_count, null, "A pasted but unsent draft must have no follow-up count.");
       assert.ok(!columns.includes("file_size_failure_reason"));
       assert.ok(row.diagnostics, "Installed extension diagnostics must survive the actual relay, Edge and SQL path.");

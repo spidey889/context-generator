@@ -6643,6 +6643,23 @@ clockTest("source draft recovery keeps its original copy dialog and prepared car
   }
 });
 
+clockTest("the fading Copied notice releases clicks and a replacement stays interactive", t => {
+  const hooks = loadPlatformContent([], "claude.ai");
+  installRecoveryDialogDom(hooks);
+  hooks.showErrorOverlay("Ready to paste.", { copyConfirmed: true });
+  const card = hooks.document.getElementById("context-generator-error-overlay");
+  assert.equal(Boolean(card.inert), false);
+  t.mock.timers.tick(3000);
+  assert.equal(card.style.opacity, "0");
+  assert.equal(card.style.display, "flex", "the exit transition is still running");
+  assert.equal(card.inert, true);
+  t.mock.timers.tick(175);
+  hooks.showErrorOverlay("A new notice");
+  t.mock.timers.tick(280);
+  assert.equal(card.inert, false);
+  assert.equal(card.style.display, "flex");
+});
+
 clockTest("user notice keeps Dismiss, expires after ten seconds and cannot repeat", t => {
   const messages = [];
   const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message DeepSeek" } });
@@ -7021,6 +7038,44 @@ test("a navigated destination offers one clickable Zen copy only in the original
   }
 });
 
+test("ready local copy waits ten seconds for the tab and Escape prevents late dispatch", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  for (const escape of [true, false]) {
+    const tab = Promise.withResolvers(), messages = [];
+    const h = loadPlatformContent([], "claude.ai", { initialScript, visibilityState: "hidden",
+      runtimeSendMessage: async message => {
+        messages.push(message.type);
+        return { ok: true, timing: { tabId: 41 }, userSent: true };
+      }
+    });
+    installRecoveryDialogDom(h);
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} };
+    h.registerElementId("context-generator-overlay", overlay);
+    h.document.querySelector = () => null;
+    const button = new FakeElement({ tag: "button" });
+    h.registerElementId("context-generator-handoff-copy", button);
+    const trace = h.beginTransferAttempt("grok", "destination tile");
+    const text = "User: Keep this short conversation.";
+    h.markCaptureDone(trace, text);
+    const flow = h.runContextFlow("grok", tab.promise, text, trace);
+    await new Promise(setImmediate);
+    t.mock.timers.tick(9999);
+    assert.notEqual(button.style.display, "inline-flex");
+    t.mock.timers.tick(1);
+    assert.equal(button.style.display, "inline-flex");
+    assert.ok(!messages.includes("TRANSFER_TO_DESTINATION"));
+    if (escape) h.dispatchDocumentEvent("keydown", { key: "Escape", isTrusted: true, preventDefault() {}, stopImmediatePropagation() {} });
+    tab.resolve({ tabId: 41 });
+    await flow;
+    assert.equal(messages.filter(type => type === "TRANSFER_TO_DESTINATION").length, escape ? 0 : 1);
+    assert.equal(button.style.display, "none");
+    assert.equal(button.onclick, null);
+  }
+});
+
 test("slow paste offers one passive source copy for the original ready handoff only", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
   const drain = () => new Promise(setImmediate);
@@ -7158,7 +7213,17 @@ Keep whitespace.";
   button.id = "context-generator-handoff-copy";
   const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
   overlay.classList = { remove() {} };
+  overlay.style.display = "flex";
+  overlay.setAttribute("aria-busy", "true");
   hooks.registerElementId("context-generator-overlay", overlay);
+  const scrim = new FakeElement();
+  scrim.style.display = "block";
+  scrim.style.opacity = "1";
+  hooks.registerElementId("context-generator-handoff-scrim", scrim);
+  const orb = new FakeElement({ tag: "button" });
+  orb.disabled = true;
+  orb.style.pointerEvents = "none";
+  hooks.registerElementId("context-generator-bubble", orb);
   hooks.document.querySelector = () => null;
   const trace = hooks.beginTransferAttempt("grok", "destination tile");
   hooks.markCaptureDone(trace, transcript);
@@ -7176,6 +7241,12 @@ Keep whitespace.";
     assert.equal(trace.completed, true, "Do not wait for the worker before releasing the handoff.");
     assert.equal(button.style.display, "none");
     assert.equal(button.onclick, null);
+    assert.equal(overlay.style.display, "none", "The old handoff must not linger after a confirmed copy.");
+    assert.equal(overlay.getAttribute("aria-hidden"), "true");
+    assert.equal(overlay.getAttribute("aria-busy"), "false");
+    assert.equal(scrim.style.display, "none", "No old blur behind the existing confirmation.");
+    assert.equal(orb.disabled, false, "The next transfer must be immediately available.");
+    assert.equal(orb.style.pointerEvents, "auto");
     const notice = hooks.document.getElementById("context-generator-error-overlay");
     assert.equal(notice.dataset.contextGeneratorCopyGlass, "true");
     assert.equal(notice.getAttribute("role"), "status");
@@ -9966,11 +10037,15 @@ clockTest("an in-flight picker paste belongs to its original source chat, not me
 test("follow-up totals start at confirmed send, exclude edits, and go past ten only in the original chat", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
   const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
-  const elements = [editor], reports = [];
-  const hooks = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: message => {
-    if (message.type === "REPORT_FOLLOW_UP_COUNT") reports.push(message);
-    return { ok: true };
-  } });
+  const elements = [editor], reports = [], claims = [];
+  const hooks = loadPlatformContent(elements, "chatgpt.com", {
+    storageGet: async key => ({ [key]: { ready: true, attempt: "transfer", since: Date.now() } }),
+    runtimeSendMessage: message => {
+      if (message.type === "CLAIM_SUMMARY_FEEDBACK") { claims.push(message); return { ok: false }; }
+      if (message.type === "REPORT_FOLLOW_UP_COUNT") reports.push(message);
+      return { ok: true };
+    }
+  });
   const enter = () => hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
   const send = text => {
     editor.value = text;
@@ -9979,6 +10054,8 @@ test("follow-up totals start at confirmed send, exclude edits, and go past ten o
     elements.push(new FakeElement({ text, attrs: { "data-message-author-role": "user" } }));
     t.mock.timers.tick(200);
   };
+  hooks.maybeShowFeedback(editor);
+  await Promise.resolve();
   editor.value = "private summary";
   await hooks.watchFollowUps("transfer", editor.value);
   enter();
@@ -9997,13 +10074,61 @@ test("follow-up totals start at confirmed send, exclude edits, and go past ten o
   editor.value = "";
   t.mock.timers.tick(500);
   assert.equal(reports.length, 1);
-  for (let n = 1; n <= 12; n++) send("same follow-up");
+  for (let n = 1; n <= 9; n++) send("same follow-up");
+  assert.equal(claims.length, 0);
+  send("same follow-up");
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].tenth, true);
+  for (let n = 11; n <= 12; n++) send("same follow-up");
   assert.deepEqual(reports.map(m => m.count), Array.from({length:13}, (_, i) => i));
   assert.ok(!JSON.stringify(reports).includes("private"));
   hooks.navigate("/c/other");
   hooks.navigate("/c/test");
   send("different chat");
   assert.equal(reports.length, 13);
+});
+
+test("a previously visible tab returning after success reserves the notice during its claim", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+  const claims = [];
+  const hooks = loadPlatformContent([editor], "chatgpt.com", {
+    storageGet: async key => ({ [key]: { ready: true, attempt: "first", since: Date.now() } }),
+    runtimeSendMessage: message => { claims.push(message); return { ok: false }; }
+  });
+  hooks.maybeShowFeedback(editor);
+  hooks.setVisibility("hidden");
+  await Promise.resolve();
+  t.mock.timers.tick(100);
+  hooks.setVisibility("visible");
+  assert.equal(claims[0]?.type, "CLAIM_SUMMARY_FEEDBACK");
+  assert.equal(hooks.showUserNotice({ id: "a".repeat(64), message: "Other notice" }), false);
+});
+
+test("feedback waits through the landing transition and asks on a later chat visit", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  for (const next of ["route", "return"]) {
+    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    const claims = [];
+    const hooks = loadPlatformContent([editor], "chatgpt.com", {
+      visibilityState: "hidden",
+      storageGet: async key => ({ [key]: { ready: true, attempt: "first", since: Date.now() } }),
+      runtimeSendMessage: message => { claims.push(message); return { ok: false }; }
+    });
+    hooks.maybeShowFeedback(editor);
+    await Promise.resolve();
+    t.mock.timers.tick(100);
+    hooks.setVisibility("visible");
+    hooks.navigate("/c/original");
+    hooks.maybeShowFeedback(editor);
+    assert.equal(claims.length, 0);
+    if (next === "route") hooks.navigate("/c/next");
+    else { hooks.setVisibility("hidden"); hooks.setVisibility("visible"); }
+    hooks.maybeShowFeedback(editor);
+    assert.equal(claims.length, 1);
+    assert.equal(claims[0].transferId, "first");
+    assert.equal(claims[0].tenth, false);
+  }
 });
 
 test("follow-up window starts with send, closes at 24 hours and requires consent", async t => {
