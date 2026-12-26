@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-deepseek-attachment-v357";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-ready-copy-v358";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1434,7 +1434,21 @@
       }
       checkTransferDeadline(transferTrace);
       transferStage = "destination";
-      const preparedDestination = destinationPrepPromise ? await destinationPrepPromise : null;
+      // The carry is ready, but the browser may still owe us the first tab reply.
+      // Offer manual copy without starting the paste deadline or dispatching again.
+      const copyTimer = setTimeout(() => {
+        if (activeTransferTrace !== transferTrace || transferTrace.completed) return;
+        try { checkTransferDeadline(transferTrace); } catch { return; }
+        setHandoffProgress("summary", "done");
+        showHandoffCopyAction(transferTrace, summary);
+        announceHandoffStage("Context ready. Copy instead is available while the destination opens.");
+      }, PASTE_SOURCE_COPY_DELAY_MS);
+      let preparedDestination;
+      try {
+        preparedDestination = await destinationPrepPromise;
+      } finally {
+        clearTimeout(copyTimer);
+      }
       checkTransferDeadline(transferTrace);
       markTransferTrace(transferTrace, "tab open done", {
         tabId: preparedDestination?.tabId || null,
@@ -2202,16 +2216,25 @@
   function startPasteHandoff(trace, text) {
     const recovery = { transferId: trace.id, destination: trace.destinationId };
     schedulePendingSourceCopy(trace, text, recovery);
-    const stopDelivery = () => notifyBackground({ type: "CANCEL_TRANSFER", transferId: trace.id, preserveDestination: true });
     // Give the destination the same absolute write deadline as the source UI.
     // Even a suspended timer or lost cancellation reply cannot permit late writes.
     setTransferDeadline(trace, Math.min(trace.deadlineAt || Infinity, Date.now() + PASTE_HANDOFF_TIMEOUT_MS), () => {
-      stopDelivery().catch(() => {});
+      stopHandoffDelivery(trace).catch(() => {});
       showSourcePasteFallback(trace, () => showFallbackModal(text, getPlatform(trace.destinationId)?.name || "the destination", false, true, false, { recovery }));
     });
+    showHandoffCopyAction(trace, text);
+  }
+
+  function stopHandoffDelivery(trace) {
+    return notifyBackground({ type: "CANCEL_TRANSFER", transferId: trace.id, preserveDestination: true });
+  }
+
+  function showHandoffCopyAction(trace, text) {
     const button = document.getElementById("context-generator-handoff-copy");
     if (!button) return;
+    const recovery = { transferId: trace.id, destination: trace.destinationId };
     button.style.display = "inline-flex";
+    button.dataset.ready = "true";
     button.disabled = false;
     button.textContent = "Copy instead";
     button.onclick = async () => {
@@ -2236,7 +2259,7 @@
       } catch { copying = false; copyState = "failed"; }
       // Revoke delivery immediately, preserving the destination tab. Its reply
       // describes the stop, not whether the clipboard write succeeded.
-      const stopping = waitForHandoffAction(stopDelivery().then(reply => { stopConfirmed = reply?.ok === true; }));
+      const stopping = waitForHandoffAction(stopHandoffDelivery(trace).then(reply => { stopConfirmed = reply?.ok === true; }));
       const copied = await waitForHandoffAction(copying);
       if (!instanceActive || activeTransferTrace !== trace || trace.completed) return;
       let sourceChanged = false;
@@ -2245,6 +2268,18 @@
       const report = () => recordRecoveryCheckpoint(recovery, checkpoint, "handoff_copy", "clipboard", stopConfirmed);
       if (stopConfirmed !== undefined) report();
       else stopping.then(report);
+      if (copied && !sourceChanged && button.isConnected && document.createElementNS) {
+        button.dataset.copied = "true";
+        button.textContent = "Copied";
+        const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        svg.setAttribute("viewBox", "0 0 20 20");
+        svg.setAttribute("aria-hidden", "true");
+        const tick = document.createElementNS(svg.namespaceURI, "path");
+        tick.setAttribute("d", "M3.5 10.5 8 15 16.7 5.6");
+        tick.setAttribute("pathLength", "1");
+        svg.appendChild(tick);
+        button.appendChild(svg);
+      }
       cancelSourceTransfer(trace.id, trace);
       if (sourceChanged) return;
       if (!copied) {
@@ -2268,6 +2303,8 @@
   function clearHandoffCopyAction() {
     const button = document.getElementById("context-generator-handoff-copy");
     if (!button) return;
+    delete button.dataset.ready;
+    delete button.dataset.copied;
     button.style.display = "none";
     button.onclick = null;
   }
@@ -10434,6 +10471,30 @@
               -webkit-text-fill-color:currentColor!important;
             }
           }
+          #context-generator-handoff-copy:not(:disabled)::before{
+            content:"";width:10px;height:12px;box-sizing:border-box;border:1.5px solid currentColor;
+            border-radius:2.5px;box-shadow:-3px -3px 0 -1px #f8f7ff,-3px -3px 0 .3px currentColor;
+            transform:translate(1px,1px)
+          }
+          #context-generator-handoff-copy:hover{filter:brightness(.93)}
+          #${OVERLAY_ID} #context-generator-handoff-copy[data-copied="true"]{
+            background:#c9fae2!important;color:#10593e!important;opacity:1;cursor:default;filter:none
+          }
+          #context-generator-handoff-copy svg{
+            order:-1;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round
+          }
+          @media (prefers-reduced-motion:no-preference){
+            #context-generator-handoff-copy{transition:background-color .3s,color .2s}
+            #context-generator-handoff-copy[data-copied="true"]{animation:capCopyConfirm .48s ease-out}
+            #context-generator-handoff-copy svg path{stroke-dasharray:1;animation:capCopyTick .32s .12s ease-out backwards}
+          }
+          @keyframes capCopyConfirm{0%{transform:scale(.96)}46%{transform:scale(1.045)}100%{transform:scale(1)}}
+          @keyframes capCopyTick{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+          @media (max-width:390px){
+            #context-generator-overlay-brand-icon ~ span:first-of-type:has(~ #context-generator-handoff-copy[data-ready]){display:none}
+          }
+          #context-generator-handoff-copy:active{filter:brightness(.85)}
+          #context-generator-handoff-copy:focus-visible{outline:2px solid white;outline-offset:3px}
           @media (prefers-reduced-motion: reduce){
             #context-generator-text{animation:none!important}
             #context-generator-text-label[data-context-generator-shimmer="true"]{
@@ -10515,7 +10576,7 @@
       copyInstead.type = "button";
       copyInstead.textContent = "Copy instead";
       copyInstead.title = "Copy your ready context and stop automatic pasting";
-      copyInstead.style.cssText = "display:none;margin-left:auto;flex:none;align-items:center;justify-content:center;min-height:32px;padding:6px 11px;border:1px solid rgba(190,166,224,0.3);border-radius:8px;background:rgba(174,145,214,0.12);color:#f2edf9;font:600 12px/1.2 system-ui,sans-serif;cursor:pointer";
+      copyInstead.style.cssText = "display:none;margin-left:auto;flex:none;align-items:center;justify-content:center;box-sizing:border-box;gap:9px;width:130px;min-height:36px;padding:8px 9px;border:1px solid #fff;border-radius:10px;background:#f8f7ff;color:#191620;box-shadow:0 2px 6px rgba(0,0,0,.24);font:650 13px/1.2 system-ui,sans-serif;white-space:nowrap;cursor:pointer";
       brand.appendChild(copyInstead);
 
       overlay.appendChild(glow);
@@ -10576,6 +10637,7 @@
       clearTimeout(handoffScrimHideTimer);
       handoffOverlayHideTimer = null;
       handoffScrimHideTimer = null;
+      clearHandoffCopyAction();
       const destinationName = getPlatform(destinationId)?.name || "destination";
       overlay.dataset.contextGeneratorDestinationName = destinationName;
       overlay.setAttribute("aria-hidden", "false");
@@ -10641,8 +10703,20 @@
 
   function hideOverlay({ immediate = false } = {}) {
     clearDomCaptureNotice();
-    clearHandoffCopyAction();
     const overlay = document.getElementById(OVERLAY_ID);
+    const button = document.getElementById("context-generator-handoff-copy");
+    // Release the transfer immediately. Only its inert confirmation stays on screen.
+    // showOverlay cancels this exit timer when a new transfer starts.
+    if (button?.dataset.copied && button.onclick && overlay?.style.display === "flex") {
+      button.onclick = null;
+      overlay.inert = true;
+      overlay.style.pointerEvents = "none";
+      stopHandoffLiveProgress();
+      clearTimeout(handoffOverlayHideTimer);
+      handoffOverlayHideTimer = setTimeout(() => hideOverlay(), 950);
+      return;
+    }
+    clearHandoffCopyAction();
     const scrim = document.getElementById(HANDOFF_SCRIM_ID);
     const bubble = document.getElementById(BUBBLE_ID);
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -11290,7 +11364,9 @@
       : copiedContext?.signInRequired ? (copiedContext.pendingCopy ? null : 2500) : copiedContext ? 16000 : 8000;
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
     const handoff = document.getElementById(OVERLAY_ID);
-    const sourceSurface = isDestinationSheetOpen() ? sheet : isHandoffOverlayVisible() ? handoff : null;
+    // A confirmed copy already owns its inert card's short exit animation.
+    const sourceSurface = isDestinationSheetOpen() ? sheet
+      : isHandoffOverlayVisible() && !(copyConfirmed && handoff.inert) ? handoff : null;
     const exitMs = sourceSurface === sheet ? DESTINATION_SHEET_EXIT_MS : HANDOFF_OVERLAY_EXIT_MS;
     // Finish the current surface's exit before revealing its replacement.
     // Reopening the picker cancels this reveal, so an old error cannot flash back.

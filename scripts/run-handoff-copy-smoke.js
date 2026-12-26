@@ -54,7 +54,7 @@ async function run() {
       if (scenario.startsWith('clipboard-failure')) return Promise.reject(new Error('Synthetic clipboard denial'));
       window.__handoffCopied.push(text); return Promise.resolve();
     } } });
-    const text = scenario.startsWith('clipboard-failure') ? 'User: Preserve this exact short conversation.' : 'Verified synthetic conversation. '.repeat(400);
+    const text = scenario === 'stalled-tab' || scenario.startsWith('clipboard-failure') ? 'User: Preserve this exact short conversation.' : 'Verified synthetic conversation. '.repeat(400);
     const trace = beginTransferAttempt('chatgpt', 'test');
     window.__handoffTrace = trace;
     window.__handoffExpected = text.length < MIN_BACKEND_CONVERSATION_CHARS ? createLocalContextCarry(text).summary : ${JSON.stringify(SUMMARY)};
@@ -73,6 +73,11 @@ async function run() {
       "}, window.__handoffScenario === 'slow-paste-landed' ? 1200 : PASTE_SOURCE_COPY_DELAY_MS);");
     // A lost delivery reply must still reach the source's own timeout recovery.
     installed = installed.replace("  async function notifyBackground(message) {", `  async function notifyBackground(message) {
+    if (window.__handoffScenario === 'stalled-tab' && message.type === 'PREPARE_DESTINATION') {
+      const reply = await extensionRuntime.sendMessage(message);
+      await new Promise(resolve => { window.__releaseTab = resolve; });
+      return reply;
+    }
     if (window.__handoffScenario === 'slow-paste-landed' && message.type === 'TRANSFER_TO_DESTINATION') {
       const gate = new Promise(resolve => { window.__releasePaste = resolve; });
       const reply = await extensionRuntime.sendMessage(message);
@@ -100,14 +105,14 @@ async function run() {
     const url = `${origin}/source?__cap_context_smoke_platform=chatgpt`;
     const started = await startBrave(profile, [`--disable-extensions-except=${extension}`,
       `--load-extension=${extension}`, "--remote-debugging-port=0", "--remote-allow-origins=*", "--no-first-run",
-      "--no-default-browser-check", "--disable-component-update", "--disable-background-networking", "--new-window", url]);
+      "--disable-backgrounding-occluded-windows", "--no-default-browser-check", "--disable-component-update", "--disable-background-networking", "--new-window", url]);
     child = started.child;
     const port = started.port;
     const target = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page" && t.url === url), "handoff source");
     source = await CdpSession.connect(target.webSocketDebuggerUrl); await source.call("Runtime.enable");
     const context = await waitFor(() => source.getExtensionContextId(), "installed source extension");
     await waitFor(() => source.evaluate("typeof window.__handoffStart === 'function'", context), "handoff test probe");
-    for (const scenario of ["copy", "clipboard-failure", "clipboard-failure-after-insert", "stop-unconfirmed", "timeout", "success", "slow-paste", "slow-paste-landed"]) {
+    for (const scenario of ["stalled-tab", "copy", "clipboard-failure", "clipboard-failure-after-insert", "stop-unconfirmed", "timeout", "success", "slow-paste", "slow-paste-landed"]) {
       await source.call("Page.bringToFront");
       await source.evaluate("document.getElementById('context-generator-fallback-dismiss')?.click()");
       const before = destinations;
@@ -115,7 +120,16 @@ async function run() {
       const telemetryBefore = telemetryRequests.length;
       await source.evaluate(`window.__handoffStart(${JSON.stringify(scenario)})`, context);
       if (scenario === "copy") assert.equal(await source.evaluate("document.getElementById('context-generator-handoff-copy').style.display"), "none", "Copy must stay unavailable during the pending summary.");
-      await waitFor(() => source.evaluate("document.getElementById('context-generator-handoff-copy')?.style.display === 'inline-flex'"), "ready handoff copy action");
+      if (scenario === "stalled-tab") {
+        await waitFor(() => source.evaluate("typeof window.__releaseTab === 'function'", context), "held initial tab reply");
+        await new Promise(resolve => setTimeout(resolve, 10200));
+        if (process.env.CAP_CONTEXT_HANDOFF_SCREENSHOT) {
+          const shot = await source.call("Page.captureScreenshot", { format: "png" });
+          await fs.writeFile(path.resolve(process.env.CAP_CONTEXT_HANDOFF_SCREENSHOT), Buffer.from(shot.data, "base64"));
+        }
+        assert.equal(await source.evaluate("document.getElementById('context-generator-handoff-copy').style.display"), "inline-flex",
+          "Ready local text must be copyable after ten seconds without a tab reply.");
+      } else await waitFor(() => source.evaluate("document.getElementById('context-generator-handoff-copy')?.style.display === 'inline-flex'"), "ready handoff copy action");
       const destinationTarget = await waitFor(async () => (await getTargets(port)).find(t => t.type === "page" && t.url.startsWith(origin + "/destination") && !destinationSessions.some(s => s.id === t.id)), "prepared destination");
       const destination = await CdpSession.connect(destinationTarget.webSocketDebuggerUrl);
       destinationSessions.push({ id: destinationTarget.id, session: destination });
@@ -123,7 +137,7 @@ async function run() {
       const expected = await source.evaluate("window.__handoffExpected", context);
       // Let the worker finish its one activation before returning to source;
       // otherwise it can switch tabs between our observation and native click.
-      if (scenario !== "timeout") await waitFor(() => destination.evaluate("Boolean(document.getElementById('context-generator-destination-status'))"), "destination paste attempt");
+      if (scenario !== "timeout" && scenario !== "stalled-tab") await waitFor(() => destination.evaluate("Boolean(document.getElementById('context-generator-destination-status'))"), "destination paste attempt");
       if (scenario === "clipboard-failure-after-insert") {
         await destination.evaluate("document.getElementById('prompt-textarea').disabled=false");
         await waitFor(() => destination.evaluate("document.getElementById('prompt-textarea').value").then(value => value === expected), "paste before the manual-copy click");
@@ -166,7 +180,7 @@ async function run() {
         if (inspectMs) { console.log("Inspect the disposable Handoff copy fixture window."); await new Promise(resolve => setTimeout(resolve, inspectMs)); }
         await source.call("Emulation.clearDeviceMetricsOverride");
       }
-      if (["copy", "clipboard-failure", "clipboard-failure-after-insert", "stop-unconfirmed"].includes(scenario)) {
+      if (["stalled-tab", "copy", "clipboard-failure", "clipboard-failure-after-insert", "stop-unconfirmed"].includes(scenario)) {
         // Invoke the native button with a browser user gesture. Clipboard is
         // mocked; this fixture must not take OS focus away from the owner's apps.
         const clicked = await source.call("Runtime.evaluate", { expression: "document.getElementById('context-generator-handoff-copy').click()", contextId: context, userGesture: true, returnByValue: true });
@@ -177,7 +191,15 @@ async function run() {
           error.message += ` ${JSON.stringify(await source.evaluate("({cancelled:window.__handoffTrace.cancelled,manual:window.__handoffTrace.manualCopy,completed:window.__handoffTrace.completed,copies:window.__handoffCopied.length,button:document.getElementById('context-generator-handoff-copy').textContent})", context))}`;
           throw error;
         }
-        if (scenario === "copy" || scenario === "stop-unconfirmed") {
+        if (!scenario.startsWith("clipboard-failure")) {
+          assert.equal(await source.evaluate("document.getElementById('context-generator-handoff-copy').dataset.copied"), "true");
+          await waitFor(() => source.evaluate("document.getElementById('context-generator-handoff-copy').style.display === 'none'"), "copy confirmation exit");
+        }
+        if (scenario === "stalled-tab") {
+          assert.deepEqual(await source.evaluate("window.__handoffCopied", context), [expected]);
+          await source.evaluate("window.__releaseTab(); window.__handoffWork", context);
+          assert.equal(summaryRequests, summariesBefore);
+        } else if (scenario === "copy" || scenario === "stop-unconfirmed") {
           assert.deepEqual(await source.evaluate("window.__handoffCopied", context), [expected]);
           const isConfirmed = () => source.evaluate(`(() => {
             const card = document.getElementById('context-generator-error-overlay');
