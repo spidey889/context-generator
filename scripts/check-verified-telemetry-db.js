@@ -546,13 +546,16 @@ async function main() {
     const reverseObjectKeys = value => Array.isArray(value) ? value.map(reverseObjectKeys)
       : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().reverse()
         .map(key => [key, reverseObjectKeys(value[key])])) : value;
-    equal((await checkSnapshot({
+    const restored = await checkSnapshot({
       transfers: (await db.query("select to_jsonb(t) as row from public.transfers t")).rows.map(value => reverseObjectKeys(value.row)),
       users: (await db.query("select to_jsonb(u) as row from public.users u")).rows.map(value => value.row),
       user_notices: (await db.query("select to_jsonb(n) as row from public.user_notices n")).rows.map(value => value.row),
+      summary_feedback: (await db.query("select * from public.summary_feedback")).rows,
       migrations: appliedMigrations,
       users_sequence: await one("select last_value::text,is_called from public.users_user_no_seq")
-    })).originalValuesPreserved, true);
+    });
+    equal(restored.originalValuesPreserved, true);
+    equal(restored.summaryFeedback, 1);
     console.log(`PASS: ${names.length} real migrations replayed; ${checks} database correctness, data preservation, attribution and privilege checks.`);
     console.log(`Per-install default plan: ${JSON.stringify(plan.rows[0]["QUERY PLAN"][0].Plan["Node Type"])}; retained composite index verified.`);
     console.log("Local pg_cron catalog shim: scheduled SQL tested; hosted scheduling and concurrent sessions require deployment verification.");

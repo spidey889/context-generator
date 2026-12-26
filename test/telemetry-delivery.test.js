@@ -2279,3 +2279,21 @@ test("a rating retries separately from follow-ups and disappears on consent with
   assert.equal(sent.find(p => p.rating)?.rating, 5);
   assert.equal(sent.find(p => p.follow_up_count)?.follow_up_count, 10);
 });
+
+test("a pre-rating relay or Edge cannot discard a pending rating during rollback", async () => {
+  const rating = { install_id: id(999), attempt_id: id(1), rating: 4 };
+  for (const code of ["invalid_schema", "invalid_payload"]) {
+    const shared = profile({ [INSTALL]: id(999), [OUTBOX]: [
+      { deliveryId: id(2), queuedAt: NOW, payload: rating }
+    ] });
+    await worker(async () => rejection(400, code), shared).settled();
+    assert.deepEqual(shared.local[OUTBOX][0]?.payload, rating);
+    const sent = [];
+    await worker(async (_, options) => {
+      sent.push(JSON.parse(options.body));
+      return success();
+    }, shared, NOW + 3600001).settled();
+    assert.deepEqual(sent, [rating]);
+    assert.deepEqual(shared.local[OUTBOX], []);
+  }
+});

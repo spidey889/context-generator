@@ -325,7 +325,9 @@ The existing follow-up observer signals ten additional sends. Otherwise a new su
 
 A trusted star click closes immediately and queues only the rating and existing installation/attempt IDs. Consent gates claiming, saving and delivery. The service-only recorder derives the user number from that installation's successful transfer, and the first rating wins. This is pseudonymous installation identity, with no account authentication or cross-install deduplication. Roll out SQL, Edge, relay and extension in order. Optional ratings and counts are evicted before transfer reports. A pending claim reserves the notice area against targeted notices.
 
-Eligibility controls display. The recorder verifies ownership and success, without proof of prompt display. Acknowledgement of a duplicate leaves the original rating unchanged. Keep rating support in the worker, relay and Edge during rollback so queued choices survive. The existing telemetry export excludes ratings. Restore the feedback table separately before reopening writes after a rebuild or the server loses its record of prior ratings.
+Eligibility controls display. The recorder verifies ownership and success, without proof of prompt display. Acknowledgement of a duplicate leaves the original rating unchanged. For rollback, retain the rating-aware worker and outbox reader from #578 or later. An older worker can discard pending ratings during compaction. If an older relay or Edge rejects the rating format with HTTP 400 and invalid_schema or invalid_payload, the current worker retries hourly within the existing seven-day expiry and consent limits. Other permanent errors still stop delivery.
+
+Encrypted telemetry exports include summary_feedback. Recovery loads ratings after both parent tables and verifies their original values. Snapshots made before this change can still restore, but cannot recover ratings they omitted.
 
 ### Follow-up count
 
