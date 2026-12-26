@@ -47,6 +47,7 @@ const TELEMETRY_ENDPOINT_URL = "https://context-generator-five.vercel.app/api/te
 // This local-only marker never chooses a URL: only the current explicitly
 // configured, matching endpoint pair can send. Older production keys stay valid.
 const TELEMETRY_DELIVERY_SCOPE = configuredTelemetryScope();
+const FEEDBACK_KEY = "context-generator-summary-feedback-v1";
 const TELEMETRY_INSTALL_ID_STORAGE_KEY = "context-generator-install-id-v1";
 let userNoticeDelivery = null;
 const TELEMETRY_OUTBOX_STORAGE_KEY = "context-generator-telemetry-outbox-v1";
@@ -588,7 +589,9 @@ async function clearUnconsentedTelemetry() {
   activeTransferTelemetry.clear();
   activeTransferSourceTabs.clear();
   summaryProofs.clear();
-  await chrome.storage.local.set({ [TELEMETRY_OUTBOX_STORAGE_KEY]: [], [TELEMETRY_ACTIVE_STORAGE_KEY]: {} });
+  const feedback = (await chrome.storage.local.get(FEEDBACK_KEY).catch(() => ({})))[FEEDBACK_KEY];
+  await chrome.storage.local.set({ [TELEMETRY_OUTBOX_STORAGE_KEY]: [], [TELEMETRY_ACTIVE_STORAGE_KEY]: {},
+    ...(feedback ? { [FEEDBACK_KEY]: "done" } : {}) });
   if (chrome.storage.session) await chrome.storage.session.set({ [TELEMETRY_ACTIVE_STORAGE_KEY]: {} });
   await chrome.alarms.clear(FOLLOW_UP_ALARM);
   await chrome.alarms.clear(FOLLOW_UP_RETRY_ALARM);
@@ -1329,7 +1332,7 @@ async function compactTelemetryOutbox(entries) {
     }
     const scope = storedTelemetryScope(entry, payload);
     const revision = { deliveryId: entry.deliveryId, payload, queuedAt,
-      ...(payload.follow_up_count !== undefined && Number.isFinite(entry.countRetryAt)
+      ...((payload.follow_up_count !== undefined || payload.rating !== undefined) && Number.isFinite(entry.countRetryAt)
         ? { countRetryAt: Math.min(entry.countRetryAt, Date.now() + TELEMETRY_RETRY_MAX_MS) } : {}),
       ...(entry.deliveryScope !== undefined ? { deliveryScope: scope } : {}) };
     const previousIndex = retained.findIndex(item => sameReport(item.payload, payload)
@@ -1380,7 +1383,13 @@ async function appendTelemetryOutbox(payload) {
   // Validate/prune the new snapshot before its one durable commit. A worker
   // stopping after this write must never leave an oversized or unsanitized queue.
   const retained = await compactTelemetryOutbox(outbox);
-  await chrome.storage.local.set({ [TELEMETRY_OUTBOX_STORAGE_KEY]: retained });
+  const updates = { [TELEMETRY_OUTBOX_STORAGE_KEY]: retained };
+  // Commit the first candidate with its success, before any tab or worker can restart.
+  if (mergedPayload.status === "succeeded" && !(await chrome.storage.local.get(FEEDBACK_KEY))[FEEDBACK_KEY]) {
+    updates[FEEDBACK_KEY] = { attempt: payload.attempt_id, since: Date.now(), scope: TELEMETRY_DELIVERY_SCOPE };
+  }
+  if (payload.rating !== undefined) updates[FEEDBACK_KEY] = "done";
+  await chrome.storage.local.set(updates);
   return true;
 }
 
@@ -1417,7 +1426,7 @@ async function flushTelemetryOutbox() {
       return;
     }
     if (result.kind === "retry" || result.kind === "configuration") {
-      if (next.payload.follow_up_count !== undefined) {
+      if (next.payload.follow_up_count !== undefined || next.payload.rating !== undefined) {
         await enqueueTelemetryWork(async () => {
           const entries = await readTelemetryOutbox();
           const entry = entries.find(item => item.deliveryId === next.deliveryId && telemetryEntryIsCurrent(item));
@@ -1434,9 +1443,15 @@ async function flushTelemetryOutbox() {
 
     await enqueueTelemetryWork(async () => {
       const currentOutbox = await readTelemetryOutbox();
-      await chrome.storage.local.set({
+      const updates = {
         [TELEMETRY_OUTBOX_STORAGE_KEY]: currentOutbox.filter(entry => !telemetryEntryIsCurrent(entry) || entry.deliveryId !== next.deliveryId)
-      });
+      };
+      if (next.payload.status === "succeeded") {
+        const state = (await chrome.storage.local.get(FEEDBACK_KEY))[FEEDBACK_KEY];
+        if (state?.attempt === next.payload.attempt_id && !state.ready && !state.claimed)
+          updates[FEEDBACK_KEY] = result.eligible ? { ...state, ready: true } : "done";
+      }
+      await chrome.storage.local.set(updates);
       await recordTelemetryDiagnostic(result.kind === "delivered" ? "delivered" : "quarantined_remote", next.payload, result);
       const diagnostics = await readTelemetryDiagnostics();
       if (currentTelemetryRetry(diagnostics)) delete diagnostics.retry;
@@ -1448,11 +1463,12 @@ async function flushTelemetryOutbox() {
 // A count has its own revision. It must never replace a terminal report or
 // receipt, and the transfer must reach the recorder before its count.
 function sameReport(a, b) {
-  return a.attempt_id === b.attempt_id && (a.follow_up_count === undefined) === (b.follow_up_count === undefined);
+  return a.attempt_id === b.attempt_id && (a.rating === undefined) === (b.rating === undefined)
+    && (a.follow_up_count === undefined) === (b.follow_up_count === undefined);
 }
 
 function telemetryDeliveryPriority(payload) {
-  if (payload.follow_up_count !== undefined) return -1;
+  if (payload.follow_up_count !== undefined || payload.rating !== undefined) return -1;
   return payload.status !== "started" ? 2 : payload.summary_proof ? 1 : 0;
 }
 
@@ -1463,6 +1479,7 @@ function samePayloadIdentity(first, second) {
 }
 
 function mergeTelemetryPayloads(previous, next) {
+  if (next.rating !== undefined) return previous;
   if (next.follow_up_count !== undefined) return previous.follow_up_count > next.follow_up_count ? previous : next;
   const terminal = previous.status !== "started";
   const stages = [...TELEMETRY_STAGES];
@@ -1526,6 +1543,11 @@ function sanitizeSummaryConfirmation(input) {
 }
 
 function sanitizeStoredTelemetryPayload(payload) {
+  if (payload?.rating !== undefined) {
+    const { attempt_id, install_id, rating } = payload;
+    return Object.keys(payload).length === 3 && isUuid(attempt_id) && isUuid(install_id)
+      && Number.isInteger(rating) && rating >= 1 && rating <= 5 ? { attempt_id, install_id, rating } : null;
+  }
   if (payload?.follow_up_count !== undefined) {
     const { attempt_id, install_id, destination_platform, follow_up_count } = payload;
     return Object.keys(payload).length === 4 && isUuid(attempt_id) && isUuid(install_id)
@@ -1610,12 +1632,15 @@ async function deliverTelemetryPayload(payload) {
   const timeout = setTimeout(() => controller.abort(), TELEMETRY_REQUEST_TIMEOUT_MS);
 
   try {
+    const candidate = payload.status === "succeeded" && (await chrome.storage.local.get(FEEDBACK_KEY))[FEEDBACK_KEY];
+    const check = candidate?.attempt === payload.attempt_id && !candidate.ready && !candidate.claimed;
     const response = await fetch(TELEMETRY_ENDPOINT_URL, {
       method: "POST",
       credentials: "omit",
       redirect: "error",
       headers: {
         ...localPreviewAuthHeaders(TELEMETRY_ENDPOINT_URL),
+        ...(check ? { "X-Check-Feedback": "1" } : {}),
         "Content-Type": "application/json",
         "X-Cap-Context-Client": SUMMARY_CLIENT_HEADER
       },
@@ -1624,7 +1649,8 @@ async function deliverTelemetryPayload(payload) {
     });
     // Only the recorder's explicit acknowledgement permits removing a report.
     // A redirected HTML page or an accidental 200/202 cannot confirm a commit.
-    if (response.status === 204) return { kind: "delivered", status: response.status };
+    if (response.status === 204) return { kind: "delivered", status: response.status,
+      eligible: check && response.headers?.get?.("x-summary-feedback") === "1" };
     const status = response.status;
     let code = null;
     try {
@@ -1699,6 +1725,29 @@ async function setToolbarMessage(tabId, title = "Carry context to another AI") {
 
 chrome.action.onClicked.addListener(handleToolbarClick);
 
+async function handleSummaryFeedback(message, sender) {
+  if (sender?.id !== chrome.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id)
+      || !getPlatformFromUrl(sender.tab.url) || !TELEMETRY_DELIVERY_SCOPE) return false;
+  return enqueueTelemetryWork(async () => {
+    const stored = await chrome.storage.local.get([FEEDBACK_KEY, TELEMETRY_INSTALL_ID_STORAGE_KEY]);
+    const state = stored[FEEDBACK_KEY], install_id = stored[TELEMETRY_INSTALL_ID_STORAGE_KEY];
+    if (!state?.ready || state.scope !== TELEMETRY_DELIVERY_SCOPE || !isUuid(install_id)
+        || state.attempt !== message.transferId || !await hasTelemetryConsent()) return false;
+    if (message.type === "CLAIM_SUMMARY_FEEDBACK") {
+      if (state.claimed !== undefined || !(message.tenth === true || message.visit > state.since)) return false;
+      // Consume before rendering. Dismiss, timeout and tab loss all mean never ask again.
+      await chrome.storage.local.set({ [FEEDBACK_KEY]: {
+        ready: true, scope: state.scope, attempt: state.attempt, claimed: sender.tab.id
+      } });
+      return true;
+    }
+    const payload = sanitizeStoredTelemetryPayload({ attempt_id: state.attempt, install_id, rating: message.rating });
+    if (state.claimed !== sender.tab.id || !payload || !await appendTelemetryOutbox(payload)) return false;
+    initializeTelemetryDelivery();
+    return true;
+  });
+}
+
 async function reportFollowUps(message, sender) {
   const destination = getPlatformFromUrl(sender?.tab?.url);
   if (sender?.id !== chrome.runtime.id || sender.frameId !== 0 || !destination
@@ -1720,6 +1769,10 @@ async function reportFollowUps(message, sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "CLAIM_SUMMARY_FEEDBACK" || message?.type === "RATE_SUMMARY") {
+    handleSummaryFeedback(message, sender).then(ok => sendResponse({ ok }), () => sendResponse({ ok: false }));
+    return true;
+  }
   if (message?.type === "CHECK_FOLLOW_UP_CONSENT" || message?.type === "REPORT_FOLLOW_UP_COUNT") {
     reportFollowUps(message, sender).then(ok => sendResponse({ ok }), () => sendResponse({ ok: false }));
     return true;

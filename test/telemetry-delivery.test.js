@@ -2210,3 +2210,67 @@ test("expired and displaced counts have their own diagnostics", async () => {
   })))`);
   assert.deepEqual(bg.shared.local[DIAGNOSTICS].counts, { expired_count: 1, overflow_count: 1 });
 });
+
+test("summary feedback belongs to the first success across visits, concurrent tabs and restarts", async () => {
+  for (const local of [true, false]) {
+    const shared = profile({ [INSTALL]: id(999) }), sent = [];
+    const send = async (_, options) => {
+      sent.push(JSON.parse(options.body));
+      return { ...success(), headers: { get: name => name === "x-summary-feedback" && options.headers["X-Check-Feedback"] } };
+    };
+    const bg = worker(send, shared);
+    await bg.settled();
+    const complete = n => event(n, { status: "succeeded", lastStage: "completed",
+      ...(local ? { reportedModel: "local-direct" } : {}) });
+    await bg.ack(event(1, { status: "failed", lastStage: "paste_started", failureReason: "user_cancelled" }));
+    await bg.ack(complete(2));
+    await bg.settled();
+    const ask = (target, tab, fields = {}) => new Promise(resolve => target.listeners.message({
+      type: "CLAIM_SUMMARY_FEEDBACK", transferId: id(2), visit: NOW, ...fields
+    }, { id: "fixture-extension", frameId: 0, tab: { id: tab, url: "https://chatgpt.com/c/example" } }, r => resolve(r.ok)));
+    assert.equal(await ask(bg, 1), false);
+    assert.equal(await ask(bg, 1, { transferId: id(1), tenth: true }), false);
+    const restarted = worker(send, shared, NOW + 1000);
+    await restarted.settled();
+    const trigger = local ? { tenth: true } : { visit: NOW + 1000 };
+    assert.deepEqual(await Promise.all([ask(restarted, 1, trigger), ask(restarted, 2, trigger)]), [true, false]);
+    await restarted.ack(complete(3));
+    await restarted.settled();
+    const again = worker(send, shared, NOW + 2000);
+    await again.settled();
+    assert.equal(await ask(again, 2, trigger), false);
+    assert.equal(await ask(again, 2, { transferId: id(3), tenth: true }), false);
+    const rate = { type: "RATE_SUMMARY", rating: 3 };
+    assert.equal(await ask(again, 2, rate), false);
+    const refused = worker(send, profile(shared.local), NOW, "1.4.6", { granted: false });
+    assert.equal(await ask(refused, 1, rate), false);
+    assert.equal(await ask(again, 1, rate), true);
+    assert.equal(await ask(again, 1, rate), false);
+    await again.settled();
+    assert.deepEqual(sent.filter(p => p.rating), [{ attempt_id: id(2), install_id: id(999), rating: 3 }]);
+  }
+});
+
+test("a rating retries separately from follow-ups and disappears on consent withdrawal", async () => {
+  const key = "context-generator-summary-feedback-v1";
+  const shared = profile({ [INSTALL]: id(999), [key]: { attempt: id(1), ready: true, claimed: 1, scope: "production" } });
+  const bg = worker(async () => rejection(503, "temporary"), shared);
+  await bg.settled();
+  const submit = fields => new Promise(resolve => bg.listeners.message({ transferId: id(1), ...fields },
+    { id: "fixture-extension", frameId: 0, tab: { id: 1, url: "https://chatgpt.com/c/example" } }, r => resolve(r.ok)));
+  assert.ok(await submit({ type: "REPORT_FOLLOW_UP_COUNT", destination: "chatgpt", count: 10 }));
+  assert.ok(await submit({ type: "RATE_SUMMARY", rating: 5 }));
+  await bg.settled();
+  assert.equal(shared.local[OUTBOX].length, 2);
+  assert.equal(shared.local[key], "done");
+  const sent = [];
+  const send = async (_, options) => { sent.push(JSON.parse(options.body)); return success(); };
+  const revoked = profile(shared.local);
+  await worker(send, revoked, NOW + 86400000, "1.4.6", { granted: false }).settled();
+  assert.deepEqual(revoked.local[OUTBOX], []);
+  assert.equal(sent.length, 0);
+  await worker(send, shared, NOW + 86400000).settled();
+  assert.equal(sent.length, 2);
+  assert.equal(sent.find(p => p.rating)?.rating, 5);
+  assert.equal(sent.find(p => p.follow_up_count)?.follow_up_count, 10);
+});

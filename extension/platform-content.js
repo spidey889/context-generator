@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-notice-exit-v359";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-summary-feedback-v360";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -684,6 +684,9 @@
   let chatGptConversationScrollRootCache = null;
   let instanceActive = true;
   let stopFollowUps = null;
+  const feedbackKey = "context-generator-summary-feedback-v1";
+  let feedbackState, feedbackPath, tenthTransfer, checkingFeedback = false;
+  let feedbackVisit = window.performance?.timeOrigin || Date.now();
   const ownedTimeouts = new Set();
   const ownedIntervals = new Set();
   const ownedAnimationFrames = new Set();
@@ -817,6 +820,7 @@
     activePasteGuards.forEach(guard => guard.cancel());
     cancelPendingPasteRecheck();
     try { extensionRuntime.onMessage.removeListener?.(handleRuntimeMessage); } catch {}
+    try { chrome.storage?.onChanged?.removeListener?.(feedbackChanged); } catch {}
     if (remoteControlsStorageListener) chrome.storage?.onChanged?.removeListener?.(remoteControlsStorageListener);
     try { if (onboardingStorageListener) chrome.storage?.onChanged?.removeListener?.(onboardingStorageListener); } catch {}
     if (activeCopyNotice) releaseCopyNotice(activeCopyNotice);
@@ -920,6 +924,9 @@
   function handleRuntimeMessage(message, _sender, sendResponse) {
     if (message?.type === "STOP_FOLLOW_UP_OBSERVATION" && _sender?.id === extensionRuntime.id) {
       stopFollowUps?.();
+      feedbackState = null;
+      const card = document.getElementById("context-generator-error-overlay");
+      if (card?.contextGeneratorFeedback) hideErrorOverlay(card, { immediate: true });
       sendResponse({ ok: true });
       return false;
     }
@@ -1334,6 +1341,7 @@
       getHandoffProgressState,
       getHandoffProgressStatusText,
       showUserNotice,
+      maybeShowFeedback,
       applyRemoteControls,
       remoteFeatureDisabled,
       jsonCaptureEnabled,
@@ -2027,6 +2035,10 @@
           expiry = setTimeout(stop, day);
           count = 0;
         } else count++;
+        if (count === 10) {
+          tenthTransfer = transferId;
+          maybeShowFeedback();
+        }
         report("REPORT_FOLLOW_UP_COUNT", count).then(reply => {
           if (!reply?.ok) stop();
         }, stop);
@@ -11267,7 +11279,51 @@
       && (!notice || notice.style.display === "none");
   }
 
+  function feedbackChanged(changes, area) {
+    if (area !== "local" || !changes[feedbackKey]) return;
+    feedbackState = changes[feedbackKey].newValue;
+    maybeShowFeedback();
+  }
+
+  function maybeShowFeedback(input) {
+    const path = window.location.pathname;
+    if (feedbackPath === undefined) {
+      // A background destination becoming visible for the first time is still the transfer visit.
+      let leftAfterSuccess = false;
+      addOwnedEventListener(document, "visibilitychange", () => {
+        if (document.visibilityState !== "visible") {
+          leftAfterSuccess = Boolean(feedbackState?.attempt && !feedbackState.claimed);
+        } else if (leftAfterSuccess) {
+          leftAfterSuccess = false;
+          feedbackVisit = Date.now();
+          maybeShowFeedback();
+        }
+      });
+      chrome.storage?.onChanged?.addListener?.(feedbackChanged);
+      chrome.storage?.local?.get?.(feedbackKey)?.then(stored => {
+        if (feedbackState === undefined) feedbackState = stored?.[feedbackKey] || null;
+        maybeShowFeedback();
+      }).catch(() => {});
+    } else if (path !== feedbackPath) {
+      // The first send promotes a landing page into a saved chat in the same visit.
+      const landing = DESTINATION_LANDING_PATHS[currentPlatform.id]?.includes(feedbackPath.replace(/\/+$/, "") || "/");
+      if (!(landing && hasSavedSourceConversation())) feedbackVisit = Date.now();
+    }
+    feedbackPath = path;
+    const state = feedbackState;
+    if (!state?.ready || state.claimed !== undefined || checkingFeedback) return;
+    const tenth = tenthTransfer === state.attempt;
+    if ((!tenth && feedbackVisit <= state.since) || !canShowUserNotice(input)) return;
+    checkingFeedback = true;
+    notifyBackground({ type: "CLAIM_SUMMARY_FEEDBACK", transferId: state.attempt, tenth, visit: feedbackVisit })
+      .then(reply => {
+        if (reply?.ok && feedbackState?.attempt === state.attempt && canShowUserNotice())
+          showErrorOverlay("How helpful was your summary?", { userNotice: true, feedback: state.attempt });
+      }).catch(() => {}).finally(() => { checkingFeedback = false; });
+  }
+
   function maybeRequestUserNotice(input) {
+    maybeShowFeedback(input);
     if (!userNoticeTimer) userNoticeTimer = setInterval(() => maybeRequestUserNotice(), 60000);
     const elapsed = Date.now() - userNoticeCheckedAt;
     if (userNoticeRequested || (userNoticeCheckedAt && elapsed >= 0 && elapsed < 60000) || !canShowUserNotice(input)) return;
@@ -11300,7 +11356,7 @@
     const message = userNotice ? String(error) : getUserFacingTransferErrorMessage(error);
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
     // Keep recovery until copying succeeds; allow a short read before its exit.
-    const noticeDurationMs = copyConfirmed ? 3000 : userNotice ? 10000 : copiedContext?.pasteBackup ? null
+    const noticeDurationMs = copiedContext?.feedback ? 16000 : copyConfirmed ? 3000 : userNotice ? 10000 : copiedContext?.pasteBackup ? null
       : copiedContext?.signInRequired ? (copiedContext.pendingCopy ? null : 2500) : copiedContext ? 16000 : 8000;
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
     const handoff = document.getElementById(OVERLAY_ID);
@@ -11444,6 +11500,25 @@
     }
 
     hideErrorOverlay(errorDiv, { immediate: true });
+    if (copiedContext?.feedback && textSpan) {
+      errorDiv.contextGeneratorFeedback = copiedContext.feedback;
+      const stars = document.createElement("div");
+      stars.style.cssText = "display:flex;gap:4px;margin-top:6px";
+      for (let rating = 1; rating <= 5; rating++) {
+        const star = document.createElement("button");
+        star.type = "button";
+        star.textContent = "★";
+        star.setAttribute("aria-label", rating + (rating === 1 ? " star" : " stars"));
+        star.style.cssText = "all:revert;background:transparent;border:0;color:white;font:24px/32px sans-serif;width:32px;padding:0;cursor:pointer";
+        star.onclick = event => {
+          if (!event.isTrusted || errorDiv.contextGeneratorFeedback !== copiedContext.feedback || !star.isConnected) return;
+          hideErrorOverlay(errorDiv, { immediate: true });
+          notifyBackground({ type: "RATE_SUMMARY", transferId: copiedContext.feedback, rating }).catch(() => {});
+        };
+        stars.appendChild(star);
+      }
+      textSpan.appendChild(stars);
+    }
     errorDiv.contextGeneratorUserNoticeId = userNotice ? copiedContext.noticeId : null;
     errorDiv.contextGeneratorPasteBackup = Boolean(copiedContext?.pasteBackup);
     errorDiv.setAttribute("role", copiedContext ? "status" : "alert");
@@ -11686,6 +11761,7 @@
     // Expiry, replacement and teardown only clear attribution. The trusted
     // Dismiss-button handler is the sole source of click reports.
     errorDiv.contextGeneratorUserNoticeId = null;
+    errorDiv.contextGeneratorFeedback = null;
     releaseCopyNotice(errorDiv);
     clearTimeout(errorDiv.contextGeneratorEnterTimer);
     clearTimeout(errorDiv.contextGeneratorHideTimer);

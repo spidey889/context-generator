@@ -10,7 +10,7 @@ const { CdpSession, createSmokeExtension, startBrave, getTargets, waitFor,
   waitForProcessExit, dispatchTrustedFixtureInput } = require("./run-extension-smoke");
 
 async function run() {
-  const entries = {}, requests = [], dismissals = [];
+  const entries = {}, requests = [], dismissals = [], ratings = [];
   const installId = "11111111-1111-4111-8111-111111111111";
   const message = "Hello from Cap Context. Your transfer is ready to try again. 🙂 <b>This stays plain text.</b>";
   const handler = createHandler({ rateLimit: async () => ({ allowed: true }), log: (...args) => dismissals.push(args),
@@ -29,7 +29,12 @@ async function run() {
       res.json = body => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(body)); };
       await handler(req, res); return;
     }
-    if (req.method === "POST") { res.writeHead(204).end(); return; }
+    if (req.method === "POST") {
+      const chunks = []; for await (const chunk of req) chunks.push(chunk);
+      const body = JSON.parse(Buffer.concat(chunks).toString());
+      if (body.rating !== undefined) ratings.push(body);
+      res.writeHead(204).end(); return;
+    }
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.end('<html><title>Cap Context notice test</title><body style="background:#262624;color:#eee;font:16px Arial;padding:60px"><h1>Cap Context notice test</h1><p>Isolated Brave fixture; synthetic messages only.</p><textarea placeholder="Message DeepSeek" style="margin-top:160px;width:65%;height:80px"></textarea></body></html>');
   });
@@ -125,6 +130,30 @@ async function run() {
     const reply = await page.evaluate('chrome.runtime.sendMessage({type:"CHECK_USER_NOTICES"})', context);
     assert.equal(reply.shown, false);
     assert.equal(await page.evaluate('document.getElementById("context-generator-error-overlay")?.style.display === "flex"'), false);
+    // Seed the acknowledged first success just before a fresh visit.
+    const attempt = "33333333-3333-4333-8333-333333333333";
+    for (const action of ["dismiss", "expire", "rate"]) {
+      await worker.evaluate(`chrome.storage.local.set({"context-generator-summary-feedback-v1":{
+        attempt:"${attempt}",since:Date.now(),ready:true,scope:TELEMETRY_DELIVERY_SCOPE}})`);
+      previousContext = context;
+      await page.call("Page.reload");
+      context = await waitFor(() => { const id = page.getExtensionContextId(); return id !== previousContext && id; }, "feedback visit");
+      const stars = "#context-generator-error-text button";
+      await waitFor(() => page.evaluate(`document.querySelectorAll("${stars}").length === 5`), "five feedback stars");
+      assert.deepEqual(await page.evaluate(appearance), baseline);
+      assert.equal(await page.evaluate('document.getElementById("context-generator-error-text").firstChild.textContent'), "How helpful was your summary?");
+      if (action === "expire") {
+        await new Promise(resolve => setTimeout(resolve, 15000));
+        assert.equal(await page.evaluate('document.getElementById("context-generator-error-overlay").inert'), false);
+      } else {
+        await dispatchTrustedFixtureInput(page, { selector: action === "rate" ? stars + ":nth-child(4)" : "#context-generator-error-dismiss" });
+      }
+      await waitFor(() => page.evaluate('document.getElementById("context-generator-error-overlay").style.display === "none"'), action);
+      if (action === "rate") await waitFor(() => ratings.length === 1, "rating POST");
+      else assert.deepEqual(ratings, []);
+    }
+    assert.deepEqual(ratings, [{ attempt_id: attempt, install_id: installId, rating: 4 }]);
+    console.log("PASS Zen feedback placement, dismissal, 16-second expiry and trusted fourth-star rating.");
     // A second synthetic installation maps to #50, so #49's text is displayed
     // only to its target, even though the same extension/backend are used.
     await worker.evaluate('chrome.storage.local.set({"context-generator-install-id-v1":"22222222-2222-4222-8222-222222222222","context-generator-user-notices-v1":{checkedAt:0,seen:[]}})');
