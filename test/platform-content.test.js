@@ -10333,3 +10333,55 @@ test("follow-up guard handles delayed consent, sidebar departure, withdrawal and
     hooks.dispatchReload();
   }
 });
+
+clockTest("follow-up counter survives ChatGPT's first route before its settled wrappers or a recognized send", async t => {
+  for (const mode of ["early-bubble", "route-first", "guest", "history-link", "popstate", "populated"]) {
+    const editor = new FakeElement({ tag: "textarea", attrs: { id: "pending-home-input" } });
+    const elements = [editor], counts = [];
+    const hooks = loadPlatformContent(elements, "chatgpt.com", {
+      runtimeSendMessage: message => {
+        if (message.type === "REPORT_FOLLOW_UP_COUNT") counts.push(message.count);
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+      type: "PASTE_CONTEXT", destination: "chatgpt", transferId: "counter-route", text: "Synthetic carry"
+    }, {}, resolve));
+    assert.equal(reply.ok, true, mode);
+    await new Promise(setImmediate);
+    // ChatGPT replaces its landing textarea with a contenteditable composer.
+    // The captured button/keyboard event may be absent; the visible sent turn is decisive.
+    elements[0] = new FakeElement({ tag: "div", attrs: { contenteditable: "true", role: "textbox" } });
+    const bubble = () => new FakeElement({ attrs: { class: "bg-user-message text-user-message" } });
+    const first = bubble();
+    if (mode === "early-bubble" || mode === "guest") {
+      elements.push(first);
+      t.mock.timers.tick(600);
+      assert.deepEqual(counts, [0], mode + ": visible initial bubble is the send");
+    }
+    if (mode === "history-link") {
+      const link = new FakeElement({ tag: "a", attrs: { href: "/c/other" } });
+      new FakeElement({ tag: "nav" }).appendChild(link);
+      hooks.dispatchDocumentEvent("click", { isTrusted: true, target: link });
+    }
+    if (mode === "popstate") hooks.popstate("/c/other");
+    else if (mode !== "guest") hooks.navigate("/c/saved");
+    if (!elements.includes(first)) elements.push(first);
+    // The optimistic bubble gains two nested group wrappers; it is still a single turn.
+    const outer = new FakeElement({ attrs: { class: "group/user-message" } });
+    const inner = new FakeElement({ attrs: { class: "group/user-message" } });
+    outer.appendChild(inner); inner.appendChild(first); elements.push(outer, inner);
+    if (mode === "populated") elements.push(bubble(), bubble());
+    t.mock.timers.tick(600);
+    elements.push(bubble());
+    t.mock.timers.tick(600);
+    const expected = ["early-bubble", "route-first", "guest"].includes(mode) ? [0, 1] : [];
+    assert.deepEqual(counts, expected, mode);
+    hooks.navigate("/c/different");
+    elements.push(bubble());
+    t.mock.timers.tick(600);
+    assert.deepEqual(counts, expected, mode + ": don't bind a different saved conversation");
+    hooks.dispatchReload();
+  }
+});

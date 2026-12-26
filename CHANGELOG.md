@@ -19,6 +19,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - Recognize that exact class on ChatGPT only. Do not count the nested wrapper, bubble or control; retain legacy markers and the existing route, consent, data and feedback rules.
 - The live-DOM-shaped regression fails on the previous counter, then confirms zero through ten follow-ups and one feedback claim after the selector fix, including a nested legacy marker and an edit remount.
 
+- A live send exposed a second timing gap: ChatGPT painted only the `bg-user-message` bubble on the landing page before adding the paired wrappers on its saved route. The landing textarea was also replaced by a different editable element.
+- A test through the paste entry point reproduced a missing initial count when the saved URL or first bubble arrived without a recognized composer gesture. Count the optimistic bubble immediately and permit one guarded adoption of the newly created chat.
+- Coverage includes the first follow-up, a no-route-change chat, a remounted composer, nested replacements, sidebar/history departures and an unrelated chat already populated when the route changes. No message content or conversation key is sent.
+
 ## 2026-12-26
 
 ### Optional reasons for low summary ratings
