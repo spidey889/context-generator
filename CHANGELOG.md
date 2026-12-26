@@ -15,6 +15,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - A controlled Brave run reproduced the missing button before the change. Timed tests cover Escape and normal delivery after the delayed reply.
 - The browser fixture uses synthetic text and a mocked clipboard. It does not establish why the original tab request was slow.
 
+### Recognize the unlabeled DeepSeek Send action (#562)
+
+- The live DeepSeek Send control is a native circle action without text, label or a submit type; the existing trusted-click matcher cannot identify it by name.
+- A synthetic receiver demonstrated that a trusted user click followed by clearing the composer, while route and history were delayed, caused the activation check to refill the draft.
+- The guard now recognizes the unique primary filled circle in the same live composer's verified upload/Send group only when enabled and holding the carry.
+- This stops local recovery on the user's action, without proving submission or changing analytics. Unrelated circles, upload actions, disabled controls, untrusted actions and ambiguous groups still use the existing behavior.
+- Synthetic Chromium and Firefox cases exercise pre-acknowledgement and post-activation clicks, delayed history, competing controls, trusted Enter and page-only clears. No live message was sent to reproduce the race; production timing remains unknown.
+
 ### Preserve DeepSeek attachment-only drafts (#561)
 
 - An authorized empty live DeepSeek test chat showed that long native text paste can produce a file card beside a zero-length textarea without sending the message.

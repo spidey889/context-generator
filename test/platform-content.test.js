@@ -8929,6 +8929,78 @@ function inlineProviderFixture(platform) {
   return { surface, input, editor, row, controls, slot, anchor, action, attach, file, editorContainer, dock };
 }
 
+clockTest("DeepSeek tracks a trusted owned native Send click before history or route updates", async () => {
+  const carry = "Synthetic complete carry.\nKeep this draft once.";
+  for (const userAgent of ["Chrome", "Firefox"]) {
+    for (const scenario of ["native-send", "native-send-before-ack", "native-send-with-neutral-circle", "trusted-enter",
+      "untrusted-send", "disabled-send", "aria-disabled-send", "upload-icon", "foreign-circle", "neutral-circle",
+      "ambiguous-primary-circles", "click-empty-editor", "page-only-clear"]) {
+      const f = inlineProviderFixture("deepseek");
+      f.input.removeAttribute("contenteditable"); f.input.removeAttribute("role");
+      f.input.setAttribute("name", "search"); f.input.setAttribute("placeholder", "Message DeepSeek");
+      const sendClass = "ds-button ds-button--primary ds-button--filled ds-button--circle ds-button--m";
+      f.action.setAttribute("class", sendClass + (scenario === "disabled-send" ? " ds-button--disabled" : ""));
+      if (scenario === "aria-disabled-send") f.action.setAttribute("aria-disabled", "true");
+      const other = new FakeElement({ tag: "div", attrs: { role: "button", class: "ds-button ds-button--circle" } });
+      if (scenario === "ambiguous-primary-circles" || scenario === "foreign-circle") other.setAttribute("class", sendClass);
+      if (["neutral-circle", "native-send-with-neutral-circle", "ambiguous-primary-circles"].includes(scenario)) {
+        f.controls.insertBefore(other, f.action);
+      }
+      const hooks = loadPlatformContent([...Object.values(f), other], "chat.deepseek.com", {
+        pathname: "/a/chat", visibilityState: "hidden", userAgent
+      });
+      installRecoveryDialogDom(hooks);
+      const writes = [];
+      const recordWrite = text => writes.push(text);
+      f.input.onValueSet = recordWrite;
+      const nativeClear = () => {
+        f.input.onValueSet = null; f.input.value = ""; f.input.onValueSet = recordWrite;
+      };
+      const click = (target, trusted = true) => hooks.dispatchDocumentEvent("click", { isTrusted: trusted, target });
+      let nativeSubmitted = null, focuses = 0;
+      if (scenario === "native-send-before-ack") {
+        f.input.focus = () => {
+          hooks.document.activeElement = f.input;
+          if (++focuses === 2) {
+            assert.equal(f.input.value, carry, "The visible sender already holds the verified carry.");
+            click(f.action); nativeSubmitted = f.input.value; nativeClear();
+          }
+        };
+      }
+      const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+        type: "PASTE_CONTEXT", destination: "deepseek", text: carry, transferId: userAgent + scenario
+      }, {}, resolve));
+      assert.equal(reply.ok, true, userAgent + " " + scenario);
+      assert.notEqual(reply.userSent, true, "A DeepSeek click is user intent, not proof of server submission.");
+      hooks.setVisibility("visible");
+      if (scenario !== "native-send-before-ack") {
+        assert.equal(f.input.value, carry, scenario);
+        if (scenario === "click-empty-editor") nativeClear();
+        if (scenario === "trusted-enter") hooks.dispatchDocumentEvent("keydown", { isTrusted: true, target: f.input, key: "Enter" });
+        else if (scenario !== "page-only-clear") {
+          const target = scenario === "upload-icon" ? f.anchor : ["foreign-circle", "neutral-circle"].includes(scenario) ? other : f.action;
+          click(target, scenario !== "untrusted-send");
+        }
+        if (["native-send", "native-send-with-neutral-circle", "trusted-enter"].includes(scenario)) nativeSubmitted = f.input.value;
+        nativeClear();
+      }
+      // The native page has cleared its box, but slow navigation/history has
+      // not appeared yet. A user's actual Send must not become a page clear.
+      await hooks.delay(1800);
+      const userActed = ["native-send", "native-send-before-ack", "native-send-with-neutral-circle", "trusted-enter"].includes(scenario);
+      assert.equal(hooks.window.location.pathname, "/a/chat", "The exercise has no route or conversation response.");
+      assert.equal(f.input.value, userActed ? "" : carry, userAgent + " " + scenario);
+      assert.deepEqual(writes, userActed ? [carry] : [carry, carry], userAgent + " " + scenario);
+      if (userActed) assert.equal(nativeSubmitted, carry, "Only pre-existing carry represented the modeled user submission.");
+      assert.equal(f.action.clicks, 0, "CapContext must never click Send.");
+      assert.equal(f.anchor.clicks, 0);
+      assert.equal(other.clicks, 0);
+      assert.equal(hooks.document.getElementById("context-generator-fallback-modal"), null);
+      hooks.teardownContextGeneratorInstance();
+    }
+  }
+});
+
 clockTest("DeepSeek native attachment-only drafts block insertion but ordinary controls do not", async () => {
   const carry = "Exact synthetic context.\nKeep existing drafts safe.";
   for (const userAgent of ["Chrome", "Firefox"]) {

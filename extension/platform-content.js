@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-ready-copy-v358";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-ready-copy-v359";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -4039,12 +4039,21 @@
         maySend = event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
       } else if (event.type === "click") {
         const button = event.target?.closest?.("button, [role='button'], input[type='submit']");
-        if (!button || !(button.getAttribute("type") === "submit"
-          || /(?:^|[\s_-])(?:send|submit)(?:[\s_-]|$)/i.test(getElementLabel(button, true)))) return;
-        handledInputs = inputs.filter(input => {
-          const form = input.closest("form");
-          return !form || form.contains(button);
-        });
+        if (!button) return;
+        if (button.getAttribute("type") === "submit"
+          || /(?:^|[\s_-])(?:send|submit)(?:[\s_-]|$)/i.test(getElementLabel(button, true))) {
+          handledInputs = inputs.filter(input => {
+            const form = input.closest("form");
+            return !form || form.contains(button);
+          });
+        } else if (destination.id === "deepseek" && button.matches(".ds-button--circle")
+          && !isDisabled(button) && !button.matches(".ds-button--disabled")) {
+          // DeepSeek's native Send has no text or label. Only the unique
+          // action in this live composer's own native upload/Send group can
+          // stop recovery, and only while it still holds the verified carry.
+          handledInputs = [...new Set(inputs)].filter(input => isEditorReady(input)
+            && findProviderInlineToolbar(input)?.nativeSend === button && editorContainsText(input, text));
+        } else return;
         maySend = true;
       } else if (event.type === "submit") {
         handledInputs = inputs.filter(input => event.target === input.closest("form"));
@@ -6590,7 +6599,7 @@
     if (!input?.isConnected || !isVisible(input) || isComposerPopupControl(input, input)) return null;
     const nativeControls = (root) => Array.from(root.querySelectorAll("button, [role='button']"))
       .filter((node) => !isContextGeneratorNode(node) && isVisible(node) && !isComposerPopupControl(node, input));
-    let surface, row, controls, slot, anchor, dock, editorContainer;
+    let surface, row, controls, slot, anchor, dock, editorContainer, nativeSend;
     if (currentPlatform.id === "gemini") {
       surface = input.closest(".text-input-field");
       controls = surface && Array.from(surface.querySelectorAll(".trailing-actions-wrapper"))
@@ -6635,12 +6644,17 @@
           while (upload && (!upload.matches("[role='button']") || !upload.matches(".ds-button") || upload.matches(".ds-button--circle"))) {
             upload = upload.previousElementSibling;
           }
-          const send = nativeControls(group).find((button) => button.matches(".ds-button--circle"));
+          const circleActions = nativeControls(group).filter((button) => button.matches(".ds-button--circle"));
+          const send = circleActions[0];
           if (!upload || !send || isComposerPopupControl(upload, input)) continue;
           const toolbar = branches.find((branch) => branch !== editor && branch.contains(group));
           if (!toolbar) continue;
           surface = node; row = toolbar; controls = group; slot = group;
           anchor = isVisible(upload) ? upload : send;
+          // Only the live site's unique primary filled circle identifies its
+          // unlabeled Send; unrelated circles must not end recovery.
+          const sends = circleActions.filter(button => button.matches(".ds-button--primary") && button.matches(".ds-button--filled"));
+          nativeSend = sends.length === 1 ? sends[0] : null;
           break;
         }
         if (surface) break;
@@ -6652,7 +6666,7 @@
     const rect = surface.getBoundingClientRect();
     if (!isVisible(row) || !isVisible(slot) || isComposerPopupControl(slot, input) ||
         rect.width < 180 || rect.width > Math.min(1320, window.innerWidth)) return null;
-    return { input, surface, row, controls, slot, anchor, dock, editorContainer };
+    return { input, surface, row, controls, slot, anchor, dock, editorContainer, nativeSend };
   }
 
   function releaseProviderInlineMount() {
