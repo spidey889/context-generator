@@ -24,7 +24,8 @@ function response() {
 function isolate(t, values = {}) {
   const names = ["KV_REST_API_URL", "KV_REST_API_TOKEN", "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN",
     "FUNDED_SUMMARY_IP_DAILY_UNITS", "FUNDED_SUMMARY_GLOBAL_DAILY_UNITS", "GEMINI_API_KEY",
-    "MISTRAL_API_KEY", "MISTRAL_ENABLED", "OPENROUTER_API_KEY", "OPENROUTER_ENABLED", "OPENROUTER_DOTS_ENABLED"];
+    "MISTRAL_API_KEY", "MISTRAL_ENABLED", "OPENROUTER_API_KEY", "OPENROUTER_ENABLED", "OPENROUTER_DOTS_ENABLED",
+    "VERCEL_ENV", "GEMINI_PARALLEL_PREVIEW_ENABLED"];
   const saved = names.map(name => process.env[name]);
   const originalFetch = global.fetch;
   names.forEach(name => { delete process.env[name]; });
