@@ -10099,6 +10099,59 @@ test("follow-up totals start at confirmed send, exclude edits, and go past ten o
   assert.equal(reports.length, 13);
 });
 
+
+clockTest("follow-up totals count rendered turns after successful paste without text matching", async t => {
+  const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+  const elements = [editor], counts = [];
+  const hooks = loadPlatformContent(elements, "chatgpt.com", {
+    runtimeSendMessage: message => {
+      if (message.type === "REPORT_FOLLOW_UP_COUNT") {
+        assert.deepEqual(Object.keys(message).sort(), ["count", "destination", "transferId", "type"]);
+        counts.push(message.count);
+      }
+      return { ok: true };
+    }
+  });
+  installRecoveryDialogDom(hooks);
+  const carry = "Synthetic summary\n\nA second paragraph, with formatting.";
+  const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+    type: "PASTE_CONTEXT", destination: "chatgpt", text: carry, transferId: "follow-up-format"
+  }, {}, resolve));
+  assert.equal(reply.ok, true);
+  assert.equal(editor.value, carry);
+  await new Promise(setImmediate);
+  const enter = () => hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
+  const turn = id => new FakeElement({ text: "Rendered differently", attrs: {
+    "data-message-author-role": "user", "data-message-id": "fixture-" + id
+  } });
+  // The site may render a pasted summary as a card, drop formatting, or clip text.
+  enter();
+  hooks.navigate("/c/new");
+  editor.value = "";
+  elements.push(turn(0));
+  t.mock.timers.tick(600);
+  await new Promise(setImmediate);
+  assert.deepEqual(counts, [0], "first user turn confirms send even with different rendering");
+  // Rendered assistant and system turns, duplicate nodes, and a replacement do not increase depth.
+  elements.push(new FakeElement({ attrs: { "data-message-author-role": "assistant" } }));
+  elements.push(new FakeElement({ attrs: { "data-message-author-role": "system" } }));
+  elements.push(turn(0));
+  elements[1] = turn(0);
+  t.mock.timers.tick(600);
+  await new Promise(setImmediate);
+  assert.deepEqual(counts, [0]);
+  // Multiple user turns can arrive before the next scan, even without a captured composer event.
+  for (let i = 1; i <= 10; i++) elements.push(turn(i));
+  t.mock.timers.tick(600);
+  await new Promise(setImmediate);
+  assert.deepEqual(counts, [0, 10]);
+  hooks.navigate("/c/unrelated");
+  elements.push(turn(11));
+  t.mock.timers.tick(600);
+  await new Promise(setImmediate);
+  assert.deepEqual(counts, [0, 10], "a different conversation never increases the count");
+});
+
 test("a previously visible tab returning after success reserves the notice during its claim", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });

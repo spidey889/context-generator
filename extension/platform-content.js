@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-feedback-reasons-v363";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-follow-up-turn-count-v364";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1124,7 +1124,7 @@
           sendResponse({ ok: true, timing: { pasteMs, ...timing }, diagnostics: diagnostics || null,
             ...(userSent ? { userSent: true } : {}) });
           // Send the paste acknowledgement before doing any optional analytics.
-          void watchFollowUps(message.transferId, message.text).catch(() => {});
+          void watchFollowUps(message.transferId).catch(() => {});
         })
         .catch((error) => {
           if (released) return;
@@ -1932,14 +1932,14 @@
 
   // Observe only the document that received the verified paste. Nothing ties a
   // future document to this chat safely without retaining a conversation key.
-  async function watchFollowUps(transferId, carry) {
+  async function watchFollowUps(transferId) {
     stopFollowUps?.();
-    if (!transferId || !carry || !instanceActive) return;
+    if (!transferId || !instanceActive) return;
     const destination = currentPlatform.id;
     const report = async (type, count) => extensionRuntime.sendMessage({ type, transferId, destination, count });
     const day = 24 * 60 * 60 * 1000;
-    let expiry, probe, pending, routeTimer, consented = false, count = null, expiresAt = Date.now() + day;
-    let path = window.location.pathname;
+    let expiry, probe, routeTimer, consented = false, count = null, expiresAt = Date.now() + day;
+    let path = window.location.pathname, pendingUntil = 0, nextPath = null;
     const landing = () => DESTINATION_LANDING_PATHS[destination].includes(path.replace(/\/+$/, "") || "/");
     const events = ["keydown", "click", "submit"];
     if (!landing() && !hasSavedSourceConversation()) return;
@@ -1947,24 +1947,27 @@
       clearTimeout(expiry);
       clearInterval(routeTimer);
       clearTimeout(probe);
-      pending = null;
-      carry = "";
       for (const type of events) removeOwnedEventListener(document, type, onAction, true);
       removeOwnedEventListener(window, "pagehide", stop);
       removeOwnedEventListener(window, "popstate", stop);
       removeOwnedEventListener(window.navigation, "navigate", onNavigate);
       if (stopFollowUps === stop) stopFollowUps = null;
     }
+    function canPromote() {
+      return landing() && count === null && Date.now() <= pendingUntil;
+    }
     function onNavigate(event) {
       if (!event.destination?.url) return;
       const next = new URL(event.destination.url, window.location.href);
-      if (next.pathname !== path && !(landing() && count === null && pending && Date.now() <= pending.until)) stop();
+      if (next.pathname === path) return;
+      if (!canPromote() || (nextPath && nextPath !== next.pathname)) return stop();
+      nextPath = next.pathname;
     }
     function current() {
       if (!instanceActive || stopFollowUps !== stop || Date.now() >= expiresAt) return false;
       if (window.location.pathname === path) return true;
-      // The initial send turns a blank landing page into a saved chat.
-      if (count === null && pending && Date.now() <= pending.until && landing() && hasSavedSourceConversation()) {
+      // Only the new conversation created by the initial send may replace the landing route.
+      if (canPromote() && hasSavedSourceConversation() && (!nextPath || nextPath === window.location.pathname)) {
         path = window.location.pathname;
         return true;
       }
@@ -1977,45 +1980,42 @@
     addOwnedEventListener(window, "popstate", stop);
     addOwnedEventListener(window.navigation, "navigate", onNavigate);
     expiry = setTimeout(stop, day);
-    // History API changes may not emit navigate/popstate. Check only the path,
-    // even when the orb is disabled. Never resume after an observed departure.
-    routeTimer = setInterval(() => { if (!current()) stop(); }, 500);
+    // A modest scan observes whole authored turns even if the site changes their
+    // formatting or misses a composer event. The same timer guards silent SPA routes.
+    routeTimer = setInterval(check, 500);
     const consent = await report("CHECK_FOLLOW_UP_CONSENT").catch(() => null);
     if (!consent?.ok || !current()) return stop();
     consented = true;
 
-    // Match only authored user boundaries, never prompt labels or the editor.
+    // Keep only role/turn boundaries and a numeric high-water mark, never the
+    // summary, draft or sent text. Nested wrappers or duplicate message IDs
+    // must not count twice.
     const selector = [...currentPlatform.userRoleSelectors, "[data-role='human']", "[data-role='user']",
       "[data-message-author-role='user']", "[data-testid='user-message']"].join(",");
-    function turns() {
-      return Array.from(document.querySelectorAll(selector)).filter(el =>
-        el.matches(selector) && !el.parentElement?.closest(selector) && !el.closest("nav,aside,form,[contenteditable=true]")
-        && getConversationRole(el) === "User" && isVisible(el));
+    function userTurnCount() {
+      const ids = new Set();
+      return Array.from(document.querySelectorAll(selector)).filter(el => {
+        if (!el.matches(selector) || el.parentElement?.closest(selector)
+            || el.closest("nav,aside,form,[contenteditable=true]")
+            || getConversationRole(el) !== "User" || !isVisible(el)) return false;
+        const id = el.closest("[data-message-id]")?.getAttribute("data-message-id");
+        if (!id) return true;
+        if (ids.has(id)) return false;
+        ids.add(id);
+        return true;
+      }).length;
     }
-    const normalize = text => text.replace(/\s+/gu, " ").trim();
-    carry = normalize(carry);
-    if (!carry) return stop();
 
-    // No permanent mutation observer or polling while the AI streams. A trusted
-    // action only arms a short check. The composer must have moved on from
-    // the draft (it can already contain new typing) and a matching turn must appear.
+    // The first trusted composer gesture permits the landing-to-chat transition,
+    // but only a rendered user turn confirms that anything was actually sent.
+    // Later gestures merely accelerate the scan; counts do not depend on them.
     function onAction(event) {
       if (!event.isTrusted) return;
       if (event.type === "keydown" && (event.key !== "Enter" || event.shiftKey
           || event.isComposing || event.keyCode === 229 || event.repeat)) return;
       if (!current()) return stop();
-      const button = event.type === "click" && event.target?.closest?.("button,[role=button],input[type=submit]");
-      // A failed first send followed by a sidebar selection must not adopt
-      // an older thread even if its first message has exactly the same text.
       if (count === null && event.type === "click" && event.target?.closest?.("a[href],nav,aside,[role=navigation],[role=link]")) return stop();
-      if (!consented) {
-        // Before permission resolves remember only the gesture, never read
-        // the editor or chat. After approval require the actual matching turn.
-        if (event.type === "submit" || event.type === "keydown" || button) {
-          pending = { before: 0, until: Date.now() + 15000 };
-        }
-        return;
-      }
+      const button = event.type === "click" && event.target?.closest?.("button,[role=button],input[type=submit]");
       if (event.type === "click" && (!button || button.id === BUBBLE_ID
           || button.closest("#" + DESTINATION_SHEET_ID))) return;
       const input = findPlatformInput();
@@ -2025,48 +2025,43 @@
         if (!surface?.contains(button)) return;
       } else if (event.type === "submit" ? event.target !== input.closest("form")
         : event.target !== input && !input.contains(event.target)) return;
-      const draft = normalize(getElementText(input));
-      if (!draft || (count === null && !draft.includes(carry))) return;
-      const before = turns();
-      if (count === null && before.length) return;
-      if (pending?.draft === draft && pending.before === before.length && Date.now() < pending.until) return;
-      pending = { draft, before: before.length, last: before.at(-1), until: Date.now() + 15000 };
-      clearTimeout(probe);
-      probe = setTimeout(check, 80);
+      if (count === null) pendingUntil = Date.now() + 15000;
+      if (consented) {
+        clearTimeout(probe);
+        probe = setTimeout(check, 80);
+      }
     }
     function check() {
       if (!current()) return stop();
-      if (!pending || Date.now() > pending.until) { pending = null; return; }
-      const users = turns();
-      const last = users.at(-1);
-      const input = findPlatformInput();
-      if (hasSavedSourceConversation() && input && normalize(getElementText(input)) !== pending.draft
-          && users.length === pending.before + 1 && last !== pending.last
-          && normalize(getCleanVisibleText(last, SHORT_TURN_CONTROL_SELECTOR, true)) === pending.draft) {
-        pending = null;
-        if (count === null) {
-          carry = "";
-          expiresAt = Date.now() + day;
-          clearTimeout(expiry);
-          expiry = setTimeout(stop, day);
-          count = 0;
-        } else count++;
-        if (count === 10) {
-          tenthTransfer = transferId;
-          maybeShowFeedback();
-        }
-        report("REPORT_FOLLOW_UP_COUNT", count).then(reply => {
-          if (!reply?.ok) stop();
-        }, stop);
+      // Wait for permission before reading even the message boundaries.
+      if (!consented || document.visibilityState === "hidden") return;
+      const total = userTurnCount();
+      if (landing()) {
+        // Some sites render the initial user turn before changing their route.
+        if (total === 1) pendingUntil = Date.now() + 15000;
         return;
       }
-      probe = setTimeout(check, 300);
+      if (!hasSavedSourceConversation() || total === 0) return;
+      const next = total - 1;
+      // History can shrink or remount during edits, retries or virtualization.
+      // Count only increased depth, not a new DOM node for an old message.
+      if (count !== null && next <= count) return;
+      const previous = count;
+      if (count === null) {
+        expiresAt = Date.now() + day;
+        clearTimeout(expiry);
+        expiry = setTimeout(stop, day);
+      }
+      count = next;
+      if (count >= 10 && (previous === null || previous < 10)) {
+        tenthTransfer = transferId;
+        maybeShowFeedback();
+      }
+      report("REPORT_FOLLOW_UP_COUNT", count).then(reply => {
+        if (!reply?.ok) stop();
+      }, stop);
     }
-    // The user can send while the worker is still acknowledging the paste.
-    if (pending || hasSavedSourceConversation()) {
-      pending = { draft: carry, before: 0, until: pending?.until ?? Date.now() + 15000 };
-      check();
-    }
+    check();
   }
 
   function getConversationIdentity(location) {
