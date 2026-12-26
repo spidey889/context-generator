@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-whitespace-helper-v353";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-26-deepseek-retention-v356";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -4474,6 +4474,10 @@
       reason = "paste_not_retained";
       return true;
     };
+    // DeepSeek can reveal a different composer while its background writer
+    // remains mounted but hidden. Visibility loss is not proof of a clear.
+    const verifiedDeepSeekInputHidden = () => destination.id === "deepseek"
+      && pending.verifiedInput?.isConnected && !isVisible(pending.verifiedInput);
     try {
       // Hydration can temporarily remove/disable the composer, including on
       // click/focus. Retry discovery within the normal paste window, but allow
@@ -4492,10 +4496,17 @@
           }
           // Preserve drafts restored on focus or typed while discovery waits.
           if (editorHasExistingDraft(input)) { draftPresent = true; reason = "editor_has_draft"; return; }
+          if (verifiedDeepSeekInputHidden()) { reason = "paste_not_retained"; return; }
           // A successful recovery during the initial stability check already
           // used this transfer's one rewrite; do not refill it on activation.
           if (pending.guard?.recoveredInitialClear) { reason = "paste_not_retained"; return; }
           if (!await checkRecovery(true) || verifiedInputBecameInert()) return;
+          if (destination.id === "deepseek" && (verifiedDeepSeekInputHidden() || findReadyPlatformInput(destination) !== input)) {
+            // Ownership checking can cross a native remount. Rediscover and
+            // verify the current editor without writing from a stale candidate.
+            await delay(Math.min(PASTE_RETRY_INTERVAL_MS, Math.max(0, recoveryDeadlineAt - Date.now())));
+            continue;
+          }
           reason = "paste_not_retained";
           writeEntered = true;
           if (pending.guard.insert(input) !== false) {
