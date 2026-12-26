@@ -1691,6 +1691,11 @@ test("queue bounds remove progress before terminals and record expired or overfl
   assert.equal(allTerminal.local[DIAGNOSTICS].counts.overflow_terminal, 101, "a proof must be trimmed before a terminal outcome");
   assert.equal(allTerminal.local[DIAGNOSTICS].counts.overflow_confirmation, 1);
   assert.equal(allTerminal.local[DIAGNOSTICS].recent.at(-1).summaryConfirmed, true);
+  allTerminal.local[OUTBOX].push({ deliveryId: id(9901), queuedAt: NOW,
+    payload: { attempt_id: id(9901), install_id: id(999), rating: 4 } });
+  await worker(async () => { throw new Error("offline"); }, allTerminal).settled();
+  assert.equal(allTerminal.local[DIAGNOSTICS].counts.overflow_rating, 1);
+  assert.equal(allTerminal.local[DIAGNOSTICS].counts.overflow_terminal, 101);
 });
 
 for (const scenario of [

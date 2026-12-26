@@ -11359,15 +11359,12 @@
     const path = window.location.pathname;
     if (feedbackPath === undefined) {
       // A background destination becoming visible for the first time is still the transfer visit.
-      let leftAfterSuccess = false;
+      let seenVisible = document.visibilityState === "visible";
       addOwnedEventListener(document, "visibilitychange", () => {
-        if (document.visibilityState !== "visible") {
-          leftAfterSuccess = Boolean(feedbackState?.attempt && !feedbackState.claimed);
-        } else if (leftAfterSuccess) {
-          leftAfterSuccess = false;
-          feedbackVisit = Date.now();
-          maybeShowFeedback();
-        }
+        if (document.visibilityState !== "visible") return;
+        if (seenVisible) feedbackVisit = Date.now();
+        seenVisible = true;
+        maybeShowFeedback();
       });
       chrome.storage?.onChanged?.addListener?.(feedbackChanged);
       chrome.storage?.local?.get?.(feedbackKey)?.then(stored => {
@@ -11396,7 +11393,7 @@
     maybeShowFeedback(input);
     if (!userNoticeTimer) userNoticeTimer = setInterval(() => maybeRequestUserNotice(), 60000);
     const elapsed = Date.now() - userNoticeCheckedAt;
-    if (userNoticeRequested || (userNoticeCheckedAt && elapsed >= 0 && elapsed < 60000) || !canShowUserNotice(input)) return;
+    if (checkingFeedback || userNoticeRequested || (userNoticeCheckedAt && elapsed >= 0 && elapsed < 60000) || !canShowUserNotice(input)) return;
     userNoticeRequested = true;
     userNoticeCheckedAt = Date.now();
     // The worker shares its five-minute backend cache across tabs/restarts.
@@ -11406,7 +11403,8 @@
   }
 
   function showUserNotice(notice) {
-    if (!notice || typeof notice.id !== "string" || !/^[a-f0-9]{64}$/.test(notice.id)
+    // An already requested notice can arrive while the one-time claim is in flight.
+    if (checkingFeedback || !notice || typeof notice.id !== "string" || !/^[a-f0-9]{64}$/.test(notice.id)
         || typeof notice.message !== "string" || !notice.message.trim() || notice.message.length > 1000
         || displayedUserNotices.has(notice.id) || !canShowUserNotice()) return false;
     showErrorOverlay(notice.message, { userNotice: true, noticeId: notice.id });

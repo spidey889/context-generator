@@ -1327,7 +1327,7 @@ async function compactTelemetryOutbox(entries) {
     }
     const queuedAt = Number.isFinite(entry.queuedAt) ? entry.queuedAt : Date.now();
     if (queuedAt <= Date.now() - TELEMETRY_OUTBOX_MAX_AGE_MS) {
-      await recordTelemetryDiagnostic(payload.follow_up_count !== undefined ? "expired_count" : payload.status === "started" ? "expired_progress" : "expired_terminal", payload);
+      await recordTelemetryDiagnostic(payload.rating !== undefined ? "expired_rating" : payload.follow_up_count !== undefined ? "expired_count" : payload.status === "started" ? "expired_progress" : "expired_terminal", payload);
       continue;
     }
     const scope = storedTelemetryScope(entry, payload);
@@ -1349,11 +1349,11 @@ async function compactTelemetryOutbox(entries) {
     } else retained.push(revision);
   }
   while (retained.length > TELEMETRY_OUTBOX_MAX_ENTRIES) {
-    const countIndex = retained.findIndex(entry => entry.payload.follow_up_count !== undefined);
+    const countIndex = retained.findIndex(entry => telemetryDeliveryPriority(entry.payload) < 0);
     const progressIndex = retained.findIndex(entry => telemetryDeliveryPriority(entry.payload) === 0);
     const confirmationIndex = retained.findIndex(entry => telemetryDeliveryPriority(entry.payload) === 1);
     const removed = retained.splice(countIndex !== -1 ? countIndex : progressIndex !== -1 ? progressIndex : confirmationIndex !== -1 ? confirmationIndex : 0, 1)[0];
-    await recordTelemetryDiagnostic(removed.payload.follow_up_count !== undefined ? "overflow_count" : removed.payload.status !== "started" ? "overflow_terminal"
+    await recordTelemetryDiagnostic(removed.payload.rating !== undefined ? "overflow_rating" : removed.payload.follow_up_count !== undefined ? "overflow_count" : removed.payload.status !== "started" ? "overflow_terminal"
       : removed.payload.summary_proof ? "overflow_confirmation" : "overflow_progress", removed.payload);
   }
   return retained;

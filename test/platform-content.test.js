@@ -10066,6 +10066,23 @@ test("follow-up totals start at confirmed send, exclude edits, and go past ten o
   assert.equal(reports.length, 13);
 });
 
+test("a previously visible tab returning after success reserves the notice during its claim", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+  const claims = [];
+  const hooks = loadPlatformContent([editor], "chatgpt.com", {
+    storageGet: async key => ({ [key]: { ready: true, attempt: "first", since: Date.now() } }),
+    runtimeSendMessage: message => { claims.push(message); return { ok: false }; }
+  });
+  hooks.maybeShowFeedback(editor);
+  hooks.setVisibility("hidden");
+  await Promise.resolve();
+  t.mock.timers.tick(100);
+  hooks.setVisibility("visible");
+  assert.equal(claims[0]?.type, "CLAIM_SUMMARY_FEEDBACK");
+  assert.equal(hooks.showUserNotice({ id: "a".repeat(64), message: "Other notice" }), false);
+});
+
 test("feedback waits through the landing transition and asks on a later chat visit", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   for (const next of ["route", "return"]) {
