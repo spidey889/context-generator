@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-27
 
+### Recover silent single-request failures before any answer
+
+- A large single upload could fail before the first reply and leave only local recovery. Waiting for the full 320-second backend timeout also left too little time to split.
+- Above 1M through 3M, retry the original transcript as signed parts on a transport failure or pre-answer timeout while time remains. Preserve the original deadline. A reset cannot erase evidence of a partial answer.
+- Require all provider routes to fail for transport reasons before the backend suggests splitting. Keep older workers, generic failures, rate limits, authentication errors and cancellations on their existing paths.
+
 ### Compress oversized summary uploads through 3M characters (#526)
 
 - The 2,614,397-character example in #521 took 4,534,061 bytes and required six parallel parts. The original network failure remains unexplained.

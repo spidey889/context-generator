@@ -228,6 +228,8 @@ async function handler(req, res) {
   const responseChannel = createLongSummaryResponse(res, { stream: accept.includes("application/x-ndjson") });
   const requestContext = {
     signal: controller.signal,
+    // Older workers expect their original recovery response through 2M.
+    networkParts: validation.conversation.length > 1000000 && /;\s*cap-network-parts=1(?:\s*[,;]|$)/i.test(accept),
     // Live requests include old extensions. Only an isolated preview still
     // needs its explicit pilot setting AND an endpoint-bound worker.
     geminiRaceEnabled: process.env.VERCEL_ENV !== "preview"
@@ -430,6 +432,7 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
     return responseChannel.send(error.statusCode || 500, {
       code: error.summaryResponseCode || "summary_failed",
       ...(error.contextLengthExceeded === true ? { contextLengthExceeded: true } : {}),
+      ...(error.retryAsParts === true ? { retryAsParts: true } : {}),
       error: error.publicMessage || "Unexpected summarization error",
       diagnostics: providerFailureDiagnostics(error)
     });
@@ -642,7 +645,10 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         publicMessage: "Conversation needs a smaller encoded request"
       });
     }
-    if (streaming) requestContext = { ...requestContext, onDelta(text) {
+  }
+  if ((singleLarge || requestContext.networkParts) && requestContext.onDelta) {
+    const onDelta = requestContext.onDelta;
+    requestContext = { ...requestContext, onDelta(text) {
       if (/\S/.test(text)) answerExposed = true;
       onDelta(text);
     } };
@@ -704,7 +710,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
   // A compressed transcript can fit Vercel but exceed a gateway's raw
   // upload ceiling. TokenHarbor returns HTTP 413 without a context code.
   const uploadRefused = error => requestContext.compressedUpload && error?.providerStatus === 413;
-  let contextRefusals = 0, sizeRefusals = 0;
+  let contextRefusals = 0, sizeRefusals = 0, networkFailures = 0;
 
   let racing = false, nextRoute = 0;
   let limitedCandidate;
@@ -834,6 +840,8 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         lastProviderFailure = error?.publicMessage ? error : createProviderError(provider,
           error?.name === "AbortError" ? `${provider.label} request timed out` : `${provider.label} request failed`, 502, null,
           error?.code === "funded_budget_unavailable" ? "funded_budget_unavailable" : error?.name === "AbortError" ? "provider_timeout" : "provider_request_failed");
+        if (requestContext.networkParts && (isRetryableProviderNetworkError(error)
+            || ["AbortError", "TimeoutError"].includes(error?.name) || [408, 504].includes(error?.providerStatus))) networkFailures++;
         if (tokenharborPair && route.keySlot === "primary") tokenharborPrimaryFailure = error;
         // All OpenRouter models share this key/account. Another model cannot fix
         // rejected credentials or an exhausted credit balance. Model-specific
@@ -959,6 +967,11 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
   }
   const result = !fundedBudgetUnavailable && await runRoutes(nextRoute, plannedRoutes.length, requestContext);
   if (result) return result;
+  // Do not infer eligibility from the final provider alone. An earlier
+  // authorization, quota or malformed-answer failure must veto the fan-out.
+  if (!answerExposed && networkFailures > 0 && networkFailures === routes.length) {
+    throw Object.assign(lastProviderFailure, { statusCode: 502, retryAsParts: true });
+  }
   if (singleLarge) {
     // Only a fully observed, explicit capacity refusal can change routing.
     // The verified source remains available for manual recovery on any other

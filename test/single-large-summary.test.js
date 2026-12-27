@@ -108,6 +108,31 @@ test("compressed #521 preview splits on OpenRouter context and TokenHarbor HTTP 
   assert.equal(result.summaryProof, undefined);
 });
 
+test("only pre-answer transport errors across all providers allow a capable worker to split", async t => {
+  configure(t);
+  const accept = "application/x-ndjson; cap-bound-models=1; cap-network-parts=1";
+  let first;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (new URL(url).hostname === "openrouter.ai") return first();
+    throw new TypeError("fetch failed");
+  });
+  for (const [respond, expected] of [
+    [() => { throw new DOMException("timeout", "AbortError"); }, true],
+    [() => new Response(null, { status: 504 }), true],
+    [() => new Response(null, { status: 429 }), false],
+    [() => new Response(null, { status: 401 }), false],
+    [() => new Response(null, { status: 502 }), false],
+    [() => sse(delta(answer)), false]
+  ]) {
+    first = respond;
+    const { result } = await post(flatThreeMillion, null, accept);
+    assert.equal(result.status, 502);
+    assert.equal(result.retryAsParts === true, expected);
+  }
+  first = () => { throw new TypeError("fetch failed"); };
+  assert.equal((await post(flatThreeMillion, null)).result.retryAsParts, undefined);
+});
+
 test("a flat 3M transcript makes one pinned free provider request and keeps the ordinary proof", async t => {
   configure(t);
   const calls = [];
