@@ -10929,3 +10929,68 @@ clockTest("ChatGPT provisional alias already committed when the paste observer s
   assert.deepEqual(counts, [0, 2]);
   hooks.dispatchReload();
 });
+
+clockTest("Claude counts only authored user messages, not visible message helper siblings", async t => {
+  const editor=new FakeElement({tag:"textarea",attrs:{placeholder:"Message Claude"}});
+  const elements=[editor],counts=[];
+  const hooks=loadPlatformContent(elements,"claude.ai",{pathname:"/new",runtimeSendMessage:async m=>{if(m.type==="REPORT_FOLLOW_UP_COUNT")counts.push(m.count);return {ok:true};}});
+  installRecoveryDialogDom(hooks);
+  const paste=await new Promise(resolve=>hooks.runtimeMessageListeners[0]({type:"PASTE_CONTEXT",destination:"claude",transferId:"claude-helper-audit",text:"Synthetic local carry"},{},resolve));
+  assert.equal(paste.ok,true);
+  const tick=async ms=>{t.mock.timers.tick(ms);await new Promise(setImmediate);};
+  await tick(0);
+  hooks.dispatchDocumentEvent("keydown",{target:editor,key:"Enter",isTrusted:true});
+  editor.value="";
+  hooks.navigate("/chat/synthetic-conversation");
+  const turn=(text,attrs)=>{const element=new FakeElement({text,attrs});elements.push(element);return element;};
+  turn("Rendered carry",{"data-testid":"user-message"});
+  await tick(600);
+  assert.deepEqual(counts,[0]);
+  turn("First reply",{class:"font-claude-response"});
+  turn("hi",{"data-testid":"user-message"});
+  turn("Second reply",{class:"font-claude-response"});
+  turn("hi",{"data-testid":"user-message"});
+  const helper=turn("Edit controls",{"data-testid":"user-message-helper"});
+  await tick(600);
+  elements.splice(elements.indexOf(helper),1);
+  await tick(600);
+  hooks.dispatchReload();
+  assert.deepEqual(counts,[0,2]);
+});
+clockTest("Claude numeric counter rejects broad first helper and accepts actual authored variants", async t => {
+  const elements = [], counts = [];
+  const hooks = loadPlatformContent(elements, "claude.ai", {
+    pathname: "/chat/synthetic", runtimeSendMessage: msg => {
+      if (msg.type === "REPORT_FOLLOW_UP_COUNT") counts.push(msg.count);
+      return { ok: true };
+    }
+  });
+  const turn = (attrs, text = "") => {
+    const el = new FakeElement({ tag: "article", attrs, text });
+    elements.push(el);
+    return el;
+  };
+  await hooks.watchFollowUps("claude-exact-boundaries");
+  const helper = turn({ "data-testid": "user-message-helper" }, "Source fallback text");
+  // The ordinary capture's existing broad compatibility is retained.
+  assert.match(hooks.scrapeConversationText(), /User: Source fallback text/);
+  t.mock.timers.tick(600);
+  assert.deepEqual(counts, [], "helper alone must not confirm a summary send");
+  elements.splice(elements.indexOf(helper), 1);
+  turn({ "data-testid": "user-message" }, "Rendered summary");
+  t.mock.timers.tick(600);
+  assert.deepEqual(counts, [0]);
+  // Explicit authored roles are legitimate regardless of extra native test IDs.
+  const user = turn({ "data-testid": "legacy-user-message-content", "data-role": "human", "data-message-id": "actual-1" }, "hi");
+  const nested = turn({ "data-testid": "user-message" }, "hi");
+  user.appendChild(nested);
+  turn({ "data-message-author-role": "user", "data-message-id": "actual-1" }, "hi");
+  turn({ "data-test-id": "user-message" }, "hi");
+  const answer = turn({ class: "font-claude-response", "data-testid": "assistant-user-message-preview" }, "assistant reply");
+  const quoted = turn({ "data-testid": "user-message" }, "not a separate turn");
+  answer.appendChild(quoted);
+  turn({ "data-testid": "user-message-actions" });
+  t.mock.timers.tick(600);
+  assert.deepEqual(counts, [0, 2], "exact roles, distinct same-text turns, and nested/ID deduplication");
+  hooks.dispatchReload();
+});
