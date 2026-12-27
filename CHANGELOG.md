@@ -6,6 +6,11 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-27
 
+### Limit multipart uploads to three at a time
+
+- A direct NVIDIA test with seven synthetic 500K-character requests and short replies finished in 7.50s all at once and 7.61s with three active. Both succeeded. This does not establish why #521 failed or predict full-summary latency.
+- Use a rolling limit of three per transfer, including retries and repartitioning. Keep existing chunk sizes, signed ordering and deadlines. Slow queued work shares the same time budget.
+
 ### Recover silent single-request failures before any answer
 
 - A large single upload could fail before the first reply and leave only local recovery. Waiting for the full 320-second backend timeout also left too little time to split.

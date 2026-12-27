@@ -117,7 +117,7 @@ test("large summaries wait for every bounded part and finalize in source order",
     } });
   assert.equal(result.partCount, 8);
   assert.equal(result.summary, "Complete handoff");
-  assert.equal(peak, 8);
+  assert.equal(peak, 3);
   assert.equal(calls.filter(call => call.large.phase === "final").length, 1);
   assert.equal(calls.filter(call => call.large.phase === "part").map(call => call.conversation).join(""), input);
   assert.deepEqual(progress.at(-1), { completed: 8, total: 8, phase: "final" });
@@ -135,7 +135,8 @@ test("a failed part cancels siblings and cannot finalize a partial handoff", asy
         if (signal.aborted) { cancelled++; reject(signal.reason); }
       });
     } }), error => error.code === "summary_failed");
-  assert.equal(cancelled, 7);
+  assert.equal(cancelled, 2);
+  assert.equal(phases.length, 3, "Never dispatch queued parts after a fatal failure.");
   assert.equal(phases.includes("final"), false);
 });
 
@@ -200,6 +201,10 @@ function backgroundFixture(fetchImpl, consent = () => true) {
 
 test("8M context overflow drains the first batch and merges only smaller, ordered replacement receipts", async () => {
   const input = "A1".repeat(4000000), retry = [], first = [], stopped = [];
+  // Hold the overflow reply until part 0 has freed its slot for part 3.
+  // Parts 1 and 2 must not block that refill, and 2 and 3 must then drain.
+  let releaseOverflow;
+  const refilled = new Promise(resolve => { releaseOverflow = resolve; });
   let offset = 0;
   const state = backgroundFixture(async (_url, options) => {
     const { large, conversation, parts } = JSON.parse(options.body);
@@ -209,6 +214,8 @@ test("8M context overflow drains the first batch and merges only smaller, ordere
     }
     if (large.total === 4) {
       first.push(large.index);
+      if (large.index === 1) await refilled;
+      if (large.index === 3) releaseOverflow();
       if (large.index === 0) return Response.json({ summary: "Discarded summary", receipt: "old" });
       if (large.index === 1) return new Response(JSON.stringify({ type: "result", data: {
         ok: false, status: 413, code: "summary_failed", contextLengthExceeded: true
@@ -257,7 +264,7 @@ test("cancelling while overflow siblings drain prevents a replacement batch", as
       }, { once: true }));
     }
   }), error => error === cancelled);
-  assert.deepEqual(seen, [4, 4, 4, 4]);
+  assert.deepEqual(seen, [4, 4, 4], "Leave the fourth part queued on overflow.");
 });
 
 test("large requests use the verified input count when the optional telemetry snapshot predates capture", async () => {
@@ -315,7 +322,7 @@ test("large checkpoints persist each concurrent part and final result without re
         private: "PRIVATE_PROVIDER_BODY" } }) };
   });
   await state.run("x".repeat(3903674));
-  assert.equal(atFirstResponse, 8, "Dispatch every part before receiving the first reply.");
+  assert.equal(atFirstResponse, 3, "Start three parts before the first reply.");
   const records = state.checkpoints.at(-1).diagnostics.large_summary_requests;
   assert.equal(records.length, 9);
   assert.ok(records.every(record => record.stage === "completed" && record.provider === "openrouter" && record.http_status === 200));
@@ -352,13 +359,15 @@ test("Firefox: large transfers recheck consent for each part and the final reque
     }
     return { ok: true, json: async () => ({ summary: "Complete large summary." }) };
   }, () => granted);
-  // All initial parts may already have consent. Recheck before retry and merge.
+  // Only the first three parts may already have consent. Recheck queued work too.
   const result = await state.run("x".repeat(2200000));
   assert.equal(result.summary, "Complete large summary.");
   assert.ok(requests[0].telemetry);
-  assert.equal(requests.at(-2).large.index, requests[0].large.index);
-  assert.equal(Object.hasOwn(requests.at(-2), "telemetry"), false);
-  assert.equal(Object.hasOwn(requests.at(-1), "telemetry"), false);
+  const retries = requests.filter(r => r.large.phase === "part" && r.large.index === requests[0].large.index);
+  assert.equal(retries.length, 2);
+  assert.equal(Object.hasOwn(retries[1], "telemetry"), false);
+  for (const request of requests.filter(r => r.large.phase === "final" || r.large.index >= 3))
+    assert.equal(Object.hasOwn(request, "telemetry"), false);
   assert.equal(requests.length, 7);
 });
 
@@ -480,7 +489,7 @@ test("large cancellation during an interrupted body never starts a retry", async
     return response;
   });
   await assert.rejects(state.run());
-  assert.ok(calls <= 5, "Already concurrent requests may exist, but no retry is submitted.");
+  assert.ok(calls <= 3, "Already concurrent requests may exist, but no retry is submitted.");
 });
 
 clockTest("large body retries share the original absolute request budget", { tickMs: 1000, maxElapsedMs: 116000 }, async () => {
@@ -575,14 +584,14 @@ clockTest(`large ${phase} stops immediately when the 429 wait cannot fit its dea
   let rejectedAt;
   const state = backgroundFixture(async (_url, options) => {
     const payload = JSON.parse(options.body); calls.push(payload.large);
-    await new Promise(resolve => setTimeout(resolve, payload.large.phase === "part" ? 80000 : 90000));
+    await new Promise(resolve => setTimeout(resolve, payload.large.phase === "part" ? 40000 : 90000));
     if (payload.large.phase === phase && (phase === "final" || payload.large.index === 4)) {
       rejectedAt = Date.now();
       return new Response(JSON.stringify({ code: "rate_limited" }), { status: 429, headers: { "Retry-After": "60" } });
     }
     return new Response(JSON.stringify({ summary: "Part", receipt: `proof-${payload.large.index}` }));
   });
-  // With 210s for summary, an 80s part leaves 50s before the merge reserve.
+  // Two 40s waves leave 50s of the 130s part budget before the merge reserve.
   // A subsequent 90s merge leaves 40s. Neither can fit the 60s retry.
   const run = state.run("x".repeat(2200000), Date.now() + 275000);
   if (phase === "part") assert.equal((await run).timing.backend.largeChat.rawParts, 1);
@@ -679,7 +688,7 @@ for (const status of [503, 429]) clockTest(`cancellation during large ${status} 
     return new Response(JSON.stringify({ code: status === 429 ? "rate_limited" : "service_busy" }), { status, headers: { "Retry-After": "60" } });
   });
   await assert.rejects(state.run());
-  assert.equal(calls, 5, "Only the already concurrent first requests were sent.");
+  assert.equal(calls, 3, "Only the already concurrent first requests were sent.");
 });
 
 clockTest("large request transit can finish after 85 seconds without aborting accepted work", { tickMs: 1000, maxElapsedMs: 105000 }, async () => {

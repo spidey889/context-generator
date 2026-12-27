@@ -3,8 +3,9 @@
 (function (root) {
   const encoder = new TextEncoder();
   const MAX_CHARS = 8000000, MAX_BYTES = 32000000, MAX_PARTS = 16;
-  // Keep the established 500k split and mixed recovery through 4M. Only the
-  // new range targets four parallel 2M requests for an 8M transcript.
+  const MAX_ACTIVE_PARTS = 3;
+  // Keep the established 500k split and mixed recovery through 4M.
+  // Above 4M an 8M transcript normally needs four 2M parts.
   const LEGACY_MAX_CHARS = 4000000, RETRY_PART_CHARS = 750000;
   const PART_BYTES = 2700000, WRAPPED_BYTES = 3500000;
   const failure = code => Object.assign(new Error("Large-chat summarization could not finish. The full conversation is available to copy."),
@@ -134,8 +135,16 @@
         check();
       }
       notify(0, "parts");
-      // Partitioning caps the fan-out at 16. Drain cancelled siblings before recovery.
-      await Promise.all(parts.map(summarizePart));
+      // A slot includes its retries. Refill it as soon as that part finishes,
+      // but drain active requests before recovery or repartitioning.
+      let next = 0;
+      const runSlot = async () => {
+        while (!controller.signal.aborted && next < parts.length) {
+          const index = next++;
+          await summarizePart(parts[index], index);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(MAX_ACTIVE_PARTS, parts.length) }, runSlot));
       if (repartition) return null;
       if (firstFailure) throw firstFailure;
       check();
