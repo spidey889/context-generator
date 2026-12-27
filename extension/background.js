@@ -27,7 +27,8 @@ const {
   // Keep the serialized body below Vercel's 4.5 MB ceiling. Character count
   // alone cannot bound JSON escaping; never submit a clipped conversation.
   MAX_REQUEST_BYTES: SUMMARY_MAX_REQUEST_BYTES,
-  fitsSingleProviderRequest
+  MAX_INFLATED_REQUEST_BYTES, COMPRESSED_PROVIDER_MAX_BYTES, GZIP_CONTENT_TYPE,
+  wrappedProviderBytes, fitsSingleProviderRequest
 } = globalThis.CapSummaryRequestLimits;
 const PLATFORM_CONTENT_SCRIPT = "platform-content.js";
 const SOURCE_MESSAGE_TIMEOUT_MS = 12000;
@@ -36,6 +37,10 @@ const MESSAGE_RETRY_INTERVAL_MS = 120;
 const CANCELLED_DESTINATION_CLOSE_MS = 1500;
 const DESTINATION_WARMUP_TIMEOUT_MS = 9000;
 const SUMMARY_BACKEND_TIMEOUT_MS = 320000;
+// large-transfer reserves 80s for merging and 65s for delivery. Do not
+// spend the whole six-minute transfer waiting for a silent single request.
+const SINGLE_FIRST_ANSWER_MS = 180000;
+const MULTIPART_RESERVED_MS = 145000;
 const SUMMARY_TELEMETRY_WAIT_MS = 1000;
 const SUMMARY_SERVICE_WORKER_KEEPALIVE_MS = 25000;
 const SUMMARY_CACHE_TTL_MS = 120000;
@@ -2141,6 +2146,7 @@ async function readSummaryResponse(response, checkDeadline, debug = {}) {
   if (debug.format === "json") return response.json().catch(markInterruptedSummaryResponse).then(data => {
     debug.eof = true;
     debug.final_result = Boolean(data && typeof data === "object");
+    if (typeof data?.summary === "string" && data.summary.trim()) debug.summaryOutputStarted = true;
     return data;
   });
   debug.bytes = 0; debug.chunks = 0; debug.events = 0;
@@ -2168,6 +2174,7 @@ async function readSummaryResponse(response, checkDeadline, debug = {}) {
       if (event.type === "result") {
         if (!event.data || typeof event.data !== "object") throw new Error("Invalid summary stream result");
         result = event.data;
+        if (typeof result.summary === "string" && result.summary.trim()) debug.summaryOutputStarted = true;
         debug.final_result = true;
       }
     }
@@ -2274,22 +2281,22 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
   // The source still uses its existing large-chat handoff above 2M. Send
   // exactly that verified flattened transcript, which also feeds recovery.
   const expandedSingle = inputChars > SUMMARY_LEGACY_MAX_CHARS;
-  const trimmed = expandedSingle ? conversation : conversation?.trim();
+  const byteHeavy = inputChars > 1000000 && new TextEncoder().encode(conversation).length > SUMMARY_MAX_CONVERSATION_BYTES;
+  // Legacy flat requests normally trim. Escaping alone can push one over
+  // the wire limit. Keep its boundary whitespace in the gzip path as well.
+  const preserveFlat = expandedSingle || byteHeavy || (!messages && inputChars > 1000000
+    && new TextEncoder().encode(JSON.stringify({ conversation })).length > SUMMARY_MAX_REQUEST_BYTES);
+  const trimmed = preserveFlat ? conversation : conversation?.trim();
   // Ordinarily retain the legacy trimming behavior. At the routing boundary,
   // do not let whitespace alone change which key policy owns the verified chat.
   const conversationText = inputChars > SUMMARY_LARGE_CONVERSATION_THRESHOLD
     && trimmed?.length <= SUMMARY_LARGE_CONVERSATION_THRESHOLD ? conversation : trimmed;
-  if (!trimmed || !conversationText || (expandedSingle && !conversationText.trim())) {
+  if (!trimmed || !conversationText || (preserveFlat && !conversationText.trim())) {
     throw Object.assign(new Error("AI conversation text could not be captured."), { diagnosticCode: "capture_dom_failed" });
   }
-  // Byte-heavy chats that previously used parts must still fit the transport.
-  if (inputChars > 1000000 && new TextEncoder().encode(conversation).byteLength > SUMMARY_MAX_CONVERSATION_BYTES)
-    return summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation);
-  // The server rejects a 2-3M single request whose wrapped provider body is
-  // over the shared budget. Skip that guaranteed 413 and split directly.
-  if (expandedSingle && !fitsSingleProviderRequest(conversation))
-    return summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation);
-  const payload = messages && !expandedSingle ? { platform, messages } : { conversation: conversationText };
+  // Byte-heavy transfers previously went straight to parts. Use that same
+  // verified flat transcript, even below 2M, without trimming or relabelling.
+  const payload = messages && !preserveFlat ? { platform, messages } : { conversation: conversationText };
   // Identical flattened text can represent different native message boundaries.
   // Cache and share only requests with the same complete model input.
   const cacheKey = JSON.stringify(payload);
@@ -2335,11 +2342,13 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
   } catch (error) {
     checkTransferOperation(operation);
     checkTransferDeadline(deadlineAt);
-    // Each live waiter needs its own signed part chain. In the new 2–3M
-    // band, never fan a generic service failure out into more requests.
-    const needsParts = expandedSingle ? isExpandedSummaryCapacityRefusal(error) : error?.code === "request_too_large";
+    // Each live waiter needs its own signed part chain under its own deadline.
+    const capacity = preserveFlat || error?.compressedUpload
+      ? isExpandedSummaryCapacityRefusal(error) : error?.code === "request_too_large";
+    const network = error?.retryAsParts && (!deadlineAt || deadlineAt - Date.now() > MULTIPART_RESERVED_MS);
+    const needsParts = !error?.summaryOutputStarted && (capacity || network);
     if (inputChars > 1000000 && needsParts) {
-      if (expandedSingle) await checkTransferSource(operation);
+      await checkTransferSource(operation);
       return summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation);
     }
     throw error;
@@ -2356,6 +2365,8 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
 function isExpandedSummaryCapacityRefusal(error) {
   if (error?.summaryOutputStarted) return false;
   if (error?.requestBodyTooLarge) return true; // Rejected locally, before fetch.
+  // Only explicit format rejections are safe to replay against an older endpoint.
+  if (error?.compressedUpload && (error.status === 415 || (error.status === 400 && error.code === "invalid_gzip"))) return true;
   return error?.summaryServiceFailure === true && error.status === 413
     && (error.code === "conversation_too_large" || error.code === "request_too_large" || error.contextLengthExceeded === true);
 }
@@ -2639,10 +2650,34 @@ async function fetchSummaryFromBackend(conversationText, transferId = null, dead
       result.timing.summaryMs = Math.round(nowMs() - startedAt);
       return result;
     } catch (error) {
-      if (attempt === maxAttempts || !error.summaryResponseInterrupted) throw error;
+      if (attempt === maxAttempts || error.compressedUpload || conversationText.length > 1000000 || !error.summaryResponseInterrupted) throw error;
       // Restart the whole response once, with the same identity and total time
       // budget. Partial output never becomes the completed summary.
     }
+  }
+}
+
+async function encodeSummaryUpload(json, conversation, payload, signal) {
+  const encoder = new TextEncoder();
+  const bytes = encoder.encode(json);
+  const oversized = bytes.length > SUMMARY_MAX_REQUEST_BYTES
+    || (conversation.length > 1000000 && encoder.encode(conversation).length > SUMMARY_MAX_CONVERSATION_BYTES);
+  if (!oversized) {
+    if (conversation.length > SUMMARY_LEGACY_MAX_CHARS && !fitsSingleProviderRequest(conversation)) return null;
+    return json;
+  }
+  if (conversation.length <= 1000000 || bytes.length > MAX_INFLATED_REQUEST_BYTES
+    || typeof CompressionStream !== "function"
+    || (!payload.messages && wrappedProviderBytes(conversation) > COMPRESSED_PROVIDER_MAX_BYTES)) return null;
+  try {
+    // Serialize first: JSON escapes lone surrogates before UTF-8 encoding.
+    // A raw string Blob would replace them with U+FFFD. Gzip carries a CRC.
+    const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream("gzip"), { signal });
+    const body = await new Response(stream).arrayBuffer();
+    return body.byteLength <= SUMMARY_MAX_REQUEST_BYTES ? body : null;
+  } catch {
+    signal.throwIfAborted();
+    return null; // Unsupported codec or local failure: keep the original for parts.
   }
 }
 
@@ -2650,7 +2685,7 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
   checkTransferDeadline(deadlineAt);
   const summaryStartedAt = nowMs();
   const diagnostics = { version: 1, diagnostics_revision: 3, last_operation: "summary_request" };
-  let responseReceived = false, requestSent = false;
+  let responseReceived = false, requestSent = false, compressed = false;
   const responseDebug = { attempt_id: transferId, started_at: new Date().toISOString(), phase: "request" };
   const controller = new AbortController();
   const onCancel = () => controller.abort(requestSignal.reason);
@@ -2658,11 +2693,20 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
   if (requestSignal?.aborted) onCancel();
   const requestDeadlineAt = Math.min(Date.now() + SUMMARY_BACKEND_TIMEOUT_MS, deadlineAt || Infinity, retryDeadlineAt);
   const timeout = setTimeout(() => controller.abort(), Math.max(0, requestDeadlineAt - Date.now()));
+  const canSplit = conversationText.length > 1000000;
+  const silentDeadline = canSplit ? Date.now() + SINGLE_FIRST_ANSWER_MS : Infinity;
+  const stillWaiting = () => requestSent && !responseDebug.summaryOutputStarted && !responseDebug.final_result
+    && (!responseReceived || responseDebug.http_status === 200);
+  const abortSilentRequest = () => {
+    if (stillWaiting()) controller.abort();
+  };
+  const silentTimer = canSplit ? setTimeout(abortSilentRequest, SINGLE_FIRST_ANSWER_MS) : null;
   const stopServiceWorkerKeepAlive = startSummaryServiceWorkerKeepAlive();
   const checkSummaryDeadline = () => {
     checkTransferDeadline(deadlineAt);
     // Response/storage microtasks may run before an overdue abort timer.
     if (Date.now() >= requestDeadlineAt) controller.abort();
+    if (Date.now() >= silentDeadline) abortSilentRequest();
     controller.signal.throwIfAborted();
   };
 
@@ -2684,12 +2728,20 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
     }), controller.signal);
     if (!await hasTelemetryConsent()) telemetry = null;
     checkSummaryDeadline();
-    const requestBody = JSON.stringify({ ...payload, ...(telemetry ? { telemetry } : {}) });
-    if (new TextEncoder().encode(requestBody).byteLength > SUMMARY_MAX_REQUEST_BYTES) {
+    const json = JSON.stringify({ ...payload, ...(telemetry ? { telemetry } : {}) });
+    let requestBody = await encodeSummaryUpload(json, conversationText, payload, controller.signal);
+    // Gzip yields to the event loop. A consent change during compression
+    // must take effect before we dispatch any telemetry.
+    if (requestBody && typeof requestBody !== "string" && telemetry && !await hasTelemetryConsent()) {
+      requestBody = await encodeSummaryUpload(JSON.stringify(payload), conversationText, payload, controller.signal);
+    }
+    checkSummaryDeadline();
+    if (!requestBody) {
       throw Object.assign(new Error("This chat is too large to send for an AI summary. Our request limit is 4.4 MB."), {
         code: "request_too_large", diagnosticCode: "request_too_large", requestBodyTooLarge: true
       });
     }
+    compressed = typeof requestBody !== "string";
     const fetchStartedAt = nowMs();
     requestSent = true;
     const response = await fetch(SUMMARY_BACKEND_URL, {
@@ -2698,10 +2750,10 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
       redirect: "error", // Never forward conversation text to another origin on a redirect.
       headers: {
         ...localPreviewAuthHeaders(SUMMARY_BACKEND_URL),
-        "Content-Type": "application/json",
+        "Content-Type": compressed ? GZIP_CONTENT_TYPE : "application/json",
         // Existing backends still recognize NDJSON; newer ones can return
         // model metadata once this worker can bind its receipt to the issuer.
-        "Accept": "application/x-ndjson; cap-bound-models=1",
+        "Accept": "application/x-ndjson; cap-bound-models=1" + (canSplit ? "; cap-network-parts=1" : ""),
         "X-Cap-Context-Client": SUMMARY_CLIENT_HEADER
       },
       body: requestBody,
@@ -2767,6 +2819,15 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
     let failure = error;
     try { checkSummaryDeadline(); } catch (deadlineError) { failure = deadlineError; }
     responseDebug.aborted = controller.signal.aborted;
+    if (compressed && !controller.signal.aborted) failure.compressedUpload = true;
+    // A reset never erases prior output. Only transport failures qualify,
+    // never malformed data, receipt errors, or cancellation by the caller.
+    if (responseDebug.summaryOutputStarted) failure.summaryOutputStarted = true;
+    const timedOut = controller.signal.aborted || error?.name === "TimeoutError";
+    const interrupted = !responseReceived ? error?.name === "TypeError" : error?.summaryResponseInterrupted;
+    const gatewayTimeout = [408, 504].includes(responseDebug.http_status) && error?.code === "summary_failed";
+    if (canSplit && !requestSignal?.aborted && !failure.summaryOutputStarted
+        && ((stillWaiting() && (timedOut || interrupted)) || gatewayTimeout)) failure.retryAsParts = true;
     if (responseReceived || requestSent) {
       // Reporting is optional. Even broken storage/console hooks must not
       // suppress the original error, retry, local carry or deadline handling.
@@ -2789,6 +2850,7 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
     throw failure;
   } finally {
     clearTimeout(timeout);
+    clearTimeout(silentTimer);
     requestSignal?.removeEventListener("abort", onCancel);
     stopServiceWorkerKeepAlive();
   }
@@ -2864,6 +2926,7 @@ function createSummaryBackendPayloadError(payload, status) {
   error.code = code;
   error.summaryServiceFailure = true;
   error.status = Number(status) || 500;
+  if (error.status === 502 && code === "summary_failed" && payload?.retryAsParts === true) error.retryAsParts = true;
   if (error.status === 413 && code === "summary_failed" && payload?.contextLengthExceeded === true)
     error.contextLengthExceeded = true;
   return error;

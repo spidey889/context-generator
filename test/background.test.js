@@ -13,7 +13,7 @@ const source = fs.readFileSync(path.join(__dirname, "..", "extension", "user-not
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "extension", "manifest.json"), "utf8"));
 const compiledBackground = new vm.Script(source, { filename: "extension/background.js" });
 
-function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], injectionError = false, bootstrapHooks = null, cssCalls = [], cssError = false, onMessage = () => {}, clock = Date, progressMessages = [], importScripts, consent = null } = {}) {
+function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], injectionError = false, bootstrapHooks = null, cssCalls = [], cssError = false, onMessage = () => {}, clock = Date, progressMessages = [], importScripts, consent = null, compression = globalThis.CompressionStream, largeTransfer = null } = {}) {
   let messageListener = null;
   let tabRemovedListener;
   const closedTabs = new Set();
@@ -21,9 +21,10 @@ function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], i
   const sandbox = {
     AbortController,
     TextDecoder,
-    TextEncoder,
+    TextEncoder, Blob, Response, CompressionStream: compression,
     Date: clock,
     ...(importScripts ? { importScripts, CapLargeTransfer: {}, CapRemoteControls: { create: () => null, disabled: () => false } } : {}),
+    ...(largeTransfer ? { CapLargeTransfer: largeTransfer } : {}),
     URL,
     clearTimeout,
     console: { debug() {}, error() {}, log() {}, warn() {} },
@@ -100,7 +101,7 @@ function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], i
   const sendSummary = async function (conversation, deadlineAt = null, sourceTabId = null, structured = {}) {
     return new Promise((resolve, reject) => {
       const keepsChannelOpen = messageListener(
-        { type: "SUMMARIZE_WITH_BACKEND", conversation, ...structured, transferId: sourceTabId === null ? "cache-test" : `summary-${sourceTabId}`, deadlineAt },
+        { type: "SUMMARIZE_WITH_BACKEND", conversation, ...structured, transferId: structured.transferId ?? (sourceTabId === null ? "cache-test" : `summary-${sourceTabId}`), deadlineAt },
         { tab: sourceTabId === null ? null : { id: sourceTabId } },
         resolve
       );
@@ -453,7 +454,7 @@ test("summary worker rejects oversized JSON before fetch and admits a full Unico
   assert.equal(calls, 1);
 });
 
-test("worker sends up to 3M once without trimming the newly eligible input or changing larger routing", async () => {
+test("a worker without gzip sends up to 3M once without trimming the newly eligible input or changing larger routing", async () => {
   const routes = [];
   let expected;
   const send = loadBackgroundForSummaryTest(async (_url, request) => {
@@ -462,7 +463,7 @@ test("worker sends up to 3M once without trimming the newly eligible input or ch
     assert.equal(payload.conversation === expected, true, "send the complete verified transcript");
     routes.push(["single", payload.conversation.length]);
     return Response.json({ summary: "Ordinary summary" });
-  });
+  }, { compression: null });
   send.stubLargeSummary(async text => {
     assert.equal(text === expected, true, "the splitter also receives the complete original");
     routes.push(["parts", text.length]);
@@ -510,6 +511,85 @@ test("2-3M single requests split before fetch when the wrapped provider body exc
   assert.deepEqual(splitInputs, [over.length, escapedOver.length]);
 });
 
+test("gzip starts only above the byte ceiling and preserves the #521 transcript end to end", async () => {
+  const { readSummarizeRequest } = require("../api/request-security");
+  const atLimit = "é".repeat(2000000);
+  const incident = "界".repeat(959832) + "x".repeat(2614397 - 959832);
+  assert.equal(Buffer.byteLength(incident), 4534061);
+  const cases = [
+    [atLimit, false], [atLimit + "x", true], [incident, true],
+    [" \r\n" + "漢".repeat(1400000) + "😀e\u0301\ud800\0\r\n\t ", true],
+    ["a".repeat(2400000) + "\u0001".repeat(400000), true]
+  ];
+  let calls = 0;
+  const send = loadBackgroundForSummaryTest(async (_url, request) => {
+    const [expected, compressed] = cases[calls++];
+    assert.equal(request.headers["Content-Type"], compressed ? "application/octet-stream" : "application/json");
+    const body = compressed ? Buffer.from(request.body) : request.body;
+    assert.ok(Buffer.byteLength(body) <= 4400000);
+    const result = await readSummarizeRequest({ headers: request.headers, body });
+    assert.ok(result.ok && result.conversation === expected, "preserve all UTF-16 units across the actual wire format");
+    return Response.json({ summary: "Complete summary" });
+  });
+  for (const [text] of cases) assert.equal((await send(text)).summary, "Complete summary");
+  assert.equal(calls, cases.length);
+});
+
+test("compressed fallback keeps the original on size and network failures only", async () => {
+  const input = " \r\n" + "漢".repeat(1500000) + "x".repeat(600000) + "\r\n ";
+  for (const [response, split] of [
+    [new Response(null, { status: 415 }), true],
+    [Response.json({ code: "invalid_gzip" }, { status: 400 }), true],
+    [streamedSummaryEvents({ type: "result", data: { ok: false, status: 413, code: "request_too_large" } }), true],
+    [streamedSummaryEvents({ type: "delta", text: "partial" },
+      { type: "result", data: { ok: false, status: 413, code: "request_too_large" } }), false],
+    [Response.json({ code: "request_too_large" }, { status: 413 }), true],
+    [Response.json({ code: "summary_failed", contextLengthExceeded: true }, { status: 413 }), true],
+    [new Response(null, { status: 502 }), false],
+    [new Response(null, { status: 429 }), false],
+    [null, true]
+  ]) {
+    let calls = 0, parts = 0;
+    const send = loadBackgroundForSummaryTest(async (_url, request) => {
+      calls++;
+      assert.equal(request.headers["Content-Type"], "application/octet-stream");
+      if (!response) throw new TypeError("fetch failed");
+      return response;
+    });
+    send.stubLargeSummary(async original => {
+      assert.ok(original === input);
+      parts++;
+      return { summary: "Signed parts" };
+    });
+    assert.equal((await send(input)).ok, split);
+    assert.deepEqual([calls, parts], [1, Number(split)]);
+  }
+});
+
+test("gzip cannot bypass the 3M character cap or send after cancellation", async () => {
+  let started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const gate = new TransformStream({
+    transform() { started(); }
+  });
+  let calls = 0;
+  const send = loadBackgroundForSummaryTest(async () => { calls++; }, {
+    tabs: [{ id: 61 }], compression: class { constructor() { return gate; } }
+  });
+  let parts = 0;
+  send.stubLargeSummary(async original => {
+    assert.equal(original.length, 3000001);
+    parts++;
+    return { summary: "Multipart" };
+  });
+  assert.equal((await send("界".repeat(3000001))).summary, "Multipart");
+  const pending = send("界".repeat(1500000), null, 61);
+  await ready;
+  await send.cancel(61);
+  assert.equal((await pending).ok, false);
+  assert.deepEqual([calls, parts], [0, 1]);
+});
+
 function streamedSummaryEvents(...events) {
   return new Response(events.map(event => JSON.stringify(event) + "\n").join(""),
     { headers: { "content-type": "application/x-ndjson" } });
@@ -542,6 +622,110 @@ test("expanded ordinary summaries split once for typed body, legacy, and pre-out
   }
 });
 
+test("large pre-answer network failures switch once to exact signed parts within the original deadline", async () => {
+  const text = " \r\n" + "x".repeat(1500000) + " \r\n";
+  const deadline = Date.now() + 350000;
+  for (const fail of [
+    () => { throw new TypeError("Failed to fetch"); },
+    () => { throw new DOMException("Timed out", "TimeoutError"); },
+    () => new Response(null, { status: 504 }),
+    () => ({ ok: true, status: 200, json: async () => { throw new TypeError("network error"); } }),
+    () => streamedSummaryEvents({ type: "result", data: { ok: false, status: 502, code: "summary_failed", retryAsParts: true } })
+  ]) {
+    let ordinary = 0, parts = 0;
+    const send = loadBackgroundForSummaryTest(async (_url, request) => {
+      assert.match(request.headers.Accept, /cap-network-parts=1/);
+      ordinary++;
+      return fail();
+    });
+    send.stubLargeSummary(async (original, _id, until) => {
+      assert.ok(original === text);
+      assert.equal(until, deadline);
+      parts++;
+      return { summary: "Recovered" };
+    });
+    assert.equal((await send(text, deadline)).summary, "Recovered");
+    assert.deepEqual([ordinary, parts], [1, 1]);
+  }
+});
+
+test("a compressed single-request network failure enters bounded multipart recovery without renewing its deadline", async () => {
+  const large = require("../extension/large-transfer");
+  const { gunzipSync } = require("node:zlib");
+  const text = "界".repeat(959832) + "x".repeat(2614397 - 959832);
+  const expected = large.split(text), deadline = Date.now() + 350000;
+  let single = 0, split = 0, final = 0;
+  const requests = new Map();
+  const send = loadBackgroundForSummaryTest(async (url, request) => {
+    if (url.endsWith("/summarize")) {
+      single++;
+      assert.equal(request.headers["Content-Type"], "application/octet-stream");
+      assert.ok(JSON.parse(gunzipSync(Buffer.from(request.body)).toString("utf8")).conversation === text);
+      throw new TypeError("synthetic network failure before an answer");
+    }
+    assert.equal(url, "https://context-generator-five.vercel.app/api/large-summary");
+    const { conversation, large: meta, parts } = JSON.parse(request.body);
+    assert.equal(meta.totalChars, text.length);
+    if (meta.phase === "final") {
+      final++;
+      assert.deepEqual(parts.map(part => part.receipt), expected.map((_, i) => "proof-" + i));
+      return Response.json({ summary: "Complete combined handoff" });
+    }
+    const index = meta.index, attempt = (requests.get(index) || 0) + 1;
+    requests.set(index, attempt);
+    assert.equal(meta.offset, expected[index].offset);
+    assert.ok(conversation === expected[index].conversation);
+    if (index < 2 && attempt <= 2) throw new TypeError("synthetic part transport failure");
+    return Response.json({ summary: "Part " + index, receipt: "proof-" + index });
+  }, { largeTransfer: { ...large, summarize(options) {
+    split++;
+    assert.equal(options.deadlineAt, deadline, "ordinary recovery must not renew the transfer deadline");
+    return large.summarize(options);
+  } } });
+  const result = await send(text, deadline, null, { transferId: "4bad0000-0000-4000-8000-000000000001" });
+  assert.equal(result.summary, "Complete combined handoff");
+  assert.deepEqual([single, split, final], [1, 1, 1]);
+  assert.deepEqual([...requests.entries()].sort((a, b) => a[0] - b[0]), [[0,3],[1,3],[2,1],[3,1],[4,1],[5,1]]);
+});
+
+test("a broken large stream falls back only before nonblank text, even across resets", async () => {
+  for (const [frame, shouldSplit] of [
+    [{ type: "delta", text: "   " }, true],
+    [{ type: "delta", text: "partial" }, false],
+    [{ type: "result", data: { summary: "complete but unread EOF" } }, false]
+  ]) {
+    let parts = 0, reads = 0;
+    const send = loadBackgroundForSummaryTest(async () => ({
+      status: 200, ok: true, headers: new Headers({ "content-type": "application/x-ndjson" }),
+      body: { getReader: () => ({
+        async read() {
+          if (reads++) throw new TypeError("network error");
+          return { done: false, value: new TextEncoder().encode(JSON.stringify(frame) + "\n" +
+            (frame.type === "delta" ? '{"type":"reset"}\n' : "")) };
+        }, cancel: async () => {}, releaseLock() {}
+      }) }
+    }));
+    send.stubLargeSummary(async () => { parts++; return { summary: "Recovered" }; });
+    assert.equal((await send("x".repeat(2000001))).ok, shouldSplit);
+    assert.equal(parts, Number(shouldSplit));
+  }
+});
+
+test("the large silent timeout leaves room for parts but never extends an exhausted transfer", async () => {
+  for (const remaining of [360000, 200000]) {
+    let now = Date.now(), parts = 0;
+    class Clock extends Date { static now() { return now; } }
+    const send = loadBackgroundForSummaryTest(async () => {
+      now += 180001;
+      throw new TypeError("fetch failed");
+    }, { clock: Clock });
+    send.stubLargeSummary(async () => { parts++; return { summary: "Recovered" }; });
+    const result = await send("x".repeat(2000001), now + remaining);
+    assert.equal(parts, remaining === 360000 ? 1 : 0);
+    if (!parts) assert.equal(result.diagnostics.error_code, "summary_timeout");
+  }
+});
+
 test("expanded ordinary failures never split on untyped errors, after output, or take a body-read retry", async () => {
   const text = "x".repeat(2000001);
   for (const [kind, respond] of [
@@ -555,7 +739,8 @@ test("expanded ordinary failures never split on untyped errors, after output, or
       { type: "delta", text: "Partial provider output" }, { type: "reset" },
       { type: "result", data: { ok: false, status: 413, code: "summary_failed", contextLengthExceeded: true } }
     )],
-    ["interrupted body", () => ({ ok: true, status: 200, json: async () => { throw new TypeError("network error"); } })]
+    ["malformed body", () => new Response("broken json")],
+    ["quota despite retry flag", () => Response.json({ code: "rate_limited", retryAsParts: true }, { status: 429 })]
   ]) {
     let ordinary = 0, parts = 0;
     const send = loadBackgroundForSummaryTest(async () => { ordinary++; return respond(); });

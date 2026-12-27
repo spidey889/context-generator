@@ -13,7 +13,20 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - The legacy multipart worker now holds qualifying failed parts when their loss would exceed the existing quarter limit, and may make at most two additional one-shot requests after seeing a valid sibling.
 - Recovery requires at least the existing 75-second provider budget before the original part deadline. Completed receipts are reused; HTTP/provider errors, timeouts, interrupted bodies, rate limits, final retries, the larger-than-4M policy and raw-text limit remain unchanged.
 - An offline replay with the reported character/byte shape and failure timing through the actual worker and signed handler now preserves all seven accepted parts and reaches a complete merge; an outage with no successful sibling issues no third requests.
+- The exact earlier 2.614M-character / 4.534MB case also enters the same bounded recovery after a compressed single-request failure, without renewing its original deadline.
 - The underlying live network failure remains unidentified. This mitigates the verified fail-fast behavior without authorizing extra provider routes, a longer deadline or changes to persistent telemetry.
+
+### Recover silent single-request failures before any answer
+
+- A large single upload could fail before the first reply and leave only local recovery. Waiting for the full 320-second backend timeout also left too little time to split.
+- Above 1M through 3M, retry the original transcript as signed parts on a transport failure or pre-answer timeout while time remains. Preserve the original deadline. A reset cannot erase evidence of a partial answer.
+- Require all provider routes to fail for transport reasons before the backend suggests splitting. Keep older workers, generic failures, rate limits, authentication errors and cancellations on their existing paths.
+
+### Compress oversized summary uploads through 3M characters (#526)
+
+- The 2,614,397-character example in #521 took 4,534,061 bytes and required six parallel parts. The original network failure remains unexplained.
+- Use gzip for oversized text or JSON only. Bound both decompression and the final provider request separately. Keep the existing plain JSON limits and use signed parts when compression is unavailable or capacity is insufficient.
+- Exact round-trip tests cover the incident size, Unicode and formatting, damaged gzip and excessive expansion. Isolated Brave sent a 3M-character fixture to the local backend in one request and pasted one test summary. Vercel preview unpacked the synthetic #521 upload. OpenRouter refused its token count and TokenHarbor returned HTTP 413. The first preview returned 502 instead of allowing parts, so compressed requests now recognize this combination before any answer is exposed.
 
 
 ### Restore working copy controls after extension reload
