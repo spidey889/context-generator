@@ -13,7 +13,7 @@ const {
   isAllowedExtensionOrigin,
   isValidPreflightRequest,
   isTrustedExtensionRequest,
-  validateSummarizeRequest,
+  validateSummarizeRequest, readSummarizeRequest,
   consumeRateLimit,
   acquireRequestSlot,
   resetRequestSecurityForTests
@@ -21,6 +21,23 @@ const {
 
 const CHROME_ORIGIN = `chrome-extension://${"a".repeat(32)}`;
 const FIREFOX_ORIGIN = "moz-extension://4f6cd370-29a4-4ea1-bf5d-548f5f79f112";
+
+test("gzip rejects corrupt, invalid, over-limit and unnecessary uploads before provider work", async () => {
+  const { gzipSync } = require("node:zlib");
+  const decode = body => readSummarizeRequest({ headers: { "content-type": "application/octet-stream" }, body });
+  const text = "界".repeat(1400000);
+  const good = gzipSync(JSON.stringify({ conversation: text }));
+  const corrupt = Buffer.from(good);
+  corrupt[corrupt.length - 8] ^= 1; // gzip CRC
+  for (const data of [good.subarray(0, -1), corrupt, gzipSync(Buffer.from([0xff]))])
+    assert.equal((await decode(data)).code, "invalid_gzip");
+  assert.equal((await decode(Buffer.alloc(MAX_REQUEST_BYTES + 1))).status, 413);
+  assert.equal((await decode(gzipSync("x".repeat(8000001)))).status, 413);
+  assert.equal((await decode(gzipSync(JSON.stringify({ conversation: "a".repeat(3000001) })))).status, 413);
+  assert.equal((await decode(gzipSync(JSON.stringify({ conversation: text, telemetry: {} })))).status, 400);
+  assert.equal((await decode(gzipSync(" ".repeat(4400000) + JSON.stringify({ conversation: "x".repeat(2000001) })))).status, 400);
+  assert.ok((await decode(good)).conversation === text, "all rejected inputs release the decode slot");
+});
 
 test("Firefox: CORS accepts Chrome and Firefox extension schemes and never reflects ordinary web origins", () => {
   assert.equal(isAllowedExtensionOrigin(CHROME_ORIGIN), true);

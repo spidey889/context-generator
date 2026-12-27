@@ -13,7 +13,7 @@ const source = fs.readFileSync(path.join(__dirname, "..", "extension", "user-not
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "extension", "manifest.json"), "utf8"));
 const compiledBackground = new vm.Script(source, { filename: "extension/background.js" });
 
-function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], injectionError = false, bootstrapHooks = null, cssCalls = [], cssError = false, onMessage = () => {}, clock = Date, progressMessages = [], importScripts, consent = null } = {}) {
+function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], injectionError = false, bootstrapHooks = null, cssCalls = [], cssError = false, onMessage = () => {}, clock = Date, progressMessages = [], importScripts, consent = null, compression = globalThis.CompressionStream } = {}) {
   let messageListener = null;
   let tabRemovedListener;
   const closedTabs = new Set();
@@ -21,7 +21,7 @@ function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], i
   const sandbox = {
     AbortController,
     TextDecoder,
-    TextEncoder,
+    TextEncoder, Blob, Response, CompressionStream: compression,
     Date: clock,
     ...(importScripts ? { importScripts, CapLargeTransfer: {}, CapRemoteControls: { create: () => null, disabled: () => false } } : {}),
     URL,
@@ -453,7 +453,7 @@ test("summary worker rejects oversized JSON before fetch and admits a full Unico
   assert.equal(calls, 1);
 });
 
-test("worker sends up to 3M once without trimming the newly eligible input or changing larger routing", async () => {
+test("a worker without gzip sends up to 3M once without trimming the newly eligible input or changing larger routing", async () => {
   const routes = [];
   let expected;
   const send = loadBackgroundForSummaryTest(async (_url, request) => {
@@ -462,7 +462,7 @@ test("worker sends up to 3M once without trimming the newly eligible input or ch
     assert.equal(payload.conversation === expected, true, "send the complete verified transcript");
     routes.push(["single", payload.conversation.length]);
     return Response.json({ summary: "Ordinary summary" });
-  });
+  }, { compression: null });
   send.stubLargeSummary(async text => {
     assert.equal(text === expected, true, "the splitter also receives the complete original");
     routes.push(["parts", text.length]);
@@ -508,6 +508,85 @@ test("2-3M single requests split before fetch when the wrapped provider body exc
   assert.deepEqual(bodySizes, [Buffer.byteLength(JSON.stringify({ conversation: fits }))]);
   assert.ok(bodySizes[0] < 4400000);
   assert.deepEqual(splitInputs, [over.length, escapedOver.length]);
+});
+
+test("gzip starts only above the byte ceiling and preserves the #521 transcript end to end", async () => {
+  const { readSummarizeRequest } = require("../api/request-security");
+  const atLimit = "é".repeat(2000000);
+  const incident = "界".repeat(959832) + "x".repeat(2614397 - 959832);
+  assert.equal(Buffer.byteLength(incident), 4534061);
+  const cases = [
+    [atLimit, false], [atLimit + "x", true], [incident, true],
+    [" \r\n" + "漢".repeat(1400000) + "😀e\u0301\ud800\0\r\n\t ", true],
+    ["a".repeat(2400000) + "\u0001".repeat(400000), true]
+  ];
+  let calls = 0;
+  const send = loadBackgroundForSummaryTest(async (_url, request) => {
+    const [expected, compressed] = cases[calls++];
+    assert.equal(request.headers["Content-Type"], compressed ? "application/octet-stream" : "application/json");
+    const body = compressed ? Buffer.from(request.body) : request.body;
+    assert.ok(Buffer.byteLength(body) <= 4400000);
+    const result = await readSummarizeRequest({ headers: request.headers, body });
+    assert.ok(result.ok && result.conversation === expected, "preserve all UTF-16 units across the actual wire format");
+    return Response.json({ summary: "Complete summary" });
+  });
+  for (const [text] of cases) assert.equal((await send(text)).summary, "Complete summary");
+  assert.equal(calls, cases.length);
+});
+
+test("compressed capacity fallback keeps the original and never repeats ambiguous failures", async () => {
+  const input = " \r\n" + "漢".repeat(1500000) + "x".repeat(600000) + "\r\n ";
+  for (const [response, split] of [
+    [new Response(null, { status: 415 }), true],
+    [Response.json({ code: "invalid_gzip" }, { status: 400 }), true],
+    [streamedSummaryEvents({ type: "result", data: { ok: false, status: 413, code: "request_too_large" } }), true],
+    [streamedSummaryEvents({ type: "delta", text: "partial" },
+      { type: "result", data: { ok: false, status: 413, code: "request_too_large" } }), false],
+    [Response.json({ code: "request_too_large" }, { status: 413 }), true],
+    [Response.json({ code: "summary_failed", contextLengthExceeded: true }, { status: 413 }), true],
+    [new Response(null, { status: 502 }), false],
+    [new Response(null, { status: 429 }), false],
+    [null, false]
+  ]) {
+    let calls = 0, parts = 0;
+    const send = loadBackgroundForSummaryTest(async (_url, request) => {
+      calls++;
+      assert.equal(request.headers["Content-Type"], "application/octet-stream");
+      if (!response) throw new TypeError("fetch failed");
+      return response;
+    });
+    send.stubLargeSummary(async original => {
+      assert.ok(original === input);
+      parts++;
+      return { summary: "Signed parts" };
+    });
+    assert.equal((await send(input)).ok, split);
+    assert.deepEqual([calls, parts], [1, Number(split)]);
+  }
+});
+
+test("gzip cannot bypass the 3M character cap or send after cancellation", async () => {
+  let started;
+  const ready = new Promise(resolve => { started = resolve; });
+  const gate = new TransformStream({
+    transform() { started(); }
+  });
+  let calls = 0;
+  const send = loadBackgroundForSummaryTest(async () => { calls++; }, {
+    tabs: [{ id: 61 }], compression: class { constructor() { return gate; } }
+  });
+  let parts = 0;
+  send.stubLargeSummary(async original => {
+    assert.equal(original.length, 3000001);
+    parts++;
+    return { summary: "Multipart" };
+  });
+  assert.equal((await send("界".repeat(3000001))).summary, "Multipart");
+  const pending = send("界".repeat(1500000), null, 61);
+  await ready;
+  await send.cancel(61);
+  assert.equal((await pending).ok, false);
+  assert.deepEqual([calls, parts], [0, 1]);
 });
 
 function streamedSummaryEvents(...events) {

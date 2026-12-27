@@ -39,7 +39,7 @@ function telemetry(character_count) {
     extension_version: "1.4.45", character_count, status: "started", last_stage: "summary_request_started", failure_reason: null
   };
 }
-async function post(conversation, context = telemetry(conversation.length), accept = "application/x-ndjson") {
+async function post(conversation, context = telemetry(conversation.length), accept = "application/x-ndjson", compressed = false) {
   const res = Object.assign(new EventEmitter(), {
     statusCode: 200, headers: {}, chunks: [],
     setHeader(name, value) { this.headers[name.toLowerCase()] = value; },
@@ -49,9 +49,10 @@ async function post(conversation, context = telemetry(conversation.length), acce
     json(payload) { this.payload = payload; this.end(); }
   });
   const body = JSON.stringify({ conversation, ...(context ? { telemetry: context } : {}) });
-  await handler({ method: "POST", body, headers: {
-    origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "content-type": "application/json",
-    accept, "content-length": String(Buffer.byteLength(body))
+  const upload = compressed ? require("node:zlib").gzipSync(body) : body;
+  await handler({ method: "POST", body: upload, headers: {
+    origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "content-type": compressed ? "application/octet-stream" : "application/json",
+    accept, "content-length": String(Buffer.byteLength(upload))
   } }, res);
   const frames = res.chunks.flatMap(chunk => chunk.trim().split("\n").filter(Boolean).map(JSON.parse));
   return { status: res.statusCode, frames, result: res.payload || frames.at(-1)?.data };
@@ -62,6 +63,33 @@ function sse(wire) { return new Response(wire, { headers: { "content-type": "tex
 function success(text = answer) { return sse(delta(text, "stop") + "data: [DONE]\n\n"); }
 const contextError = { code: "context_length_exceeded", message: "Maximum context length exceeded" };
 function capacityRefusal() { return Response.json({ error: contextError }, { status: 413 }); }
+
+test("gzip preserves the complete model prompt, proof and independent provider byte ceiling", async t => {
+  configure(t);
+  const text = "\r\n " + 'const 消息 = "😀";\r\n'.repeat(143000) + "漢".repeat(200000) + "\ud800\t ";
+  assert.ok(text.length <= 3000000 && Buffer.byteLength(text) > 4000000);
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async (_url, options) => {
+    calls++;
+    assert.ok(Buffer.byteLength(options.body) <= summaryLimits.COMPRESSED_PROVIDER_MAX_BYTES);
+    const prompt = JSON.parse(JSON.parse(options.body).messages[1].content);
+    assert.ok(prompt.conversation === text);
+    assert.equal(prompt.telemetry, undefined);
+    return success();
+  });
+  const sent = await post(text, telemetry(text.length), undefined, true);
+  assert.equal(sent.status, 200);
+  assert.ok(sent.result.summaryProof);
+  assert.equal(calls, 1);
+  const tooBig = "界".repeat(2000000) + '"'.repeat(750000);
+  assert.ok(Buffer.byteLength(JSON.stringify({ conversation: tooBig })) < summaryLimits.MAX_INFLATED_REQUEST_BYTES);
+  const rejected = await post(tooBig, null, undefined, true);
+  // Streaming starts with HTTP 200. The terminal frame carries the refusal.
+  assert.equal(rejected.result.status, 413);
+  assert.equal(rejected.result.code, "request_too_large");
+  assert.equal(rejected.result.summaryProof, undefined);
+  assert.equal(calls, 1);
+});
 
 test("a flat 3M transcript makes one pinned free provider request and keeps the ordinary proof", async t => {
   configure(t);

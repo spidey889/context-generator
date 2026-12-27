@@ -2,7 +2,7 @@ const {
   LEGACY_MAX_CONVERSATION_CHARS,
   MAX_CONVERSATION_CHARS,
   MAX_CONVERSATION_BYTES,
-  MAX_REQUEST_BYTES
+  MAX_REQUEST_BYTES, MAX_INFLATED_REQUEST_BYTES, GZIP_CONTENT_TYPE
 } = require("../extension/summary-request-limits");
 // MAX_REQUEST_BYTES is a separate wire-size bound: JSON escaping can exceed it
 // even within the character limit. The worker checks before sending as well.
@@ -89,7 +89,30 @@ function isTrustedExtensionRequest(req) {
   return originMayBeSuppressedByExtensionRuntime && clientMarker === CLIENT_HEADER_VALUE;
 }
 
-function validateSummarizeRequest(req) {
+const gunzip = require("node:util").promisify(require("node:zlib").gunzip);
+
+async function readSummarizeRequest(req) {
+  if (getHeader(req, "content-type").toLowerCase() !== GZIP_CONTENT_TYPE) return validateSummarizeRequest(req);
+  // Vercel exposes octet-stream as a Buffer. Never rely on Content-Length
+  // or gzip's caller-controlled size footer to bound allocation.
+  if (Number(getHeader(req, "content-length")) > MAX_REQUEST_BYTES || req.body?.length > MAX_REQUEST_BYTES)
+    return invalid(413, "request_too_large", "Compressed upload is too large");
+  if (!Buffer.isBuffer(req.body)) return invalid(415, "unsupported_content_type", "Expected a binary upload");
+  const release = acquireRequestSlot();
+  if (!release) return invalid(503, "service_busy", "Summary service is busy");
+  try {
+    const raw = await gunzip(req.body, { maxOutputLength: MAX_INFLATED_REQUEST_BYTES });
+    const json = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+    return validateSummarizeRequest({ headers: { "content-type": "application/json" }, body: json }, true);
+  } catch (error) {
+    if (error.code === "ERR_BUFFER_TOO_LARGE") return invalid(413, "request_too_large", "Expanded upload is too large");
+    return invalid(400, "invalid_gzip", "Invalid compressed summary request");
+  } finally {
+    release();
+  }
+}
+
+function validateSummarizeRequest(req, compressed = false) {
   const contentType = getHeader(req, "content-type").toLowerCase();
   if (!/^application\/json(?:\s*;|$)/i.test(contentType)) {
     return invalid(415, "unsupported_content_type", "Content-Type must be application/json");
@@ -100,7 +123,7 @@ function validateSummarizeRequest(req) {
     return invalid(413, "request_too_large", "Request payload is too large");
   }
 
-  const parsed = parseBoundedJsonBody(req, MAX_REQUEST_BYTES, "Request payload");
+  const parsed = parseBoundedJsonBody(req, compressed ? MAX_INFLATED_REQUEST_BYTES : MAX_REQUEST_BYTES, "Request payload");
   if (!parsed.ok) return parsed;
   const { body, requestBytes } = parsed;
 
@@ -152,11 +175,17 @@ function validateSummarizeRequest(req) {
       `Conversation exceeds the supported ${maxChars.toLocaleString("en-US")} character limit`
     );
   }
-  if (Buffer.byteLength(conversation, "utf8") > MAX_CONVERSATION_BYTES) {
+  const byteHeavy = Buffer.byteLength(conversation, "utf8") > MAX_CONVERSATION_BYTES;
+  if (compressed) {
+    // Whitespace padding on an otherwise small JSON document must not
+    // grant the expanded provider budget.
+    if (conversation.length <= 1000000 || (!byteHeavy && Buffer.byteLength(JSON.stringify(body)) <= MAX_REQUEST_BYTES))
+      return invalid(400, "invalid_schema", "Compression requires an oversized transcript");
+  } else if (byteHeavy) {
     return invalid(413, "conversation_too_large", "Conversation exceeds the supported encoded size");
   }
 
-  return { ok: true, conversation, requestBytes, ...(structured ? { messages: body.messages, platform: body.platform } : {}), ...(telemetry ? { telemetry } : {}) };
+  return { ok: true, conversation, requestBytes, ...(compressed ? { compressed } : {}), ...(structured ? { messages: body.messages, platform: body.platform } : {}), ...(telemetry ? { telemetry } : {}) };
 }
 
 function consumeRateLimit(req, now = Date.now()) {
@@ -258,6 +287,7 @@ module.exports = {
   isAllowedExtensionOrigin,
   isTrustedExtensionRequest,
   validateSummarizeRequest,
+  readSummarizeRequest,
   consumeRateLimit,
   acquireRequestSlot,
   resetRequestSecurityForTests

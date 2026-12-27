@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-27
 
+### Compress oversized summary uploads through 3M characters (#526)
+
+- The 2,614,397-character example in #521 took 4,534,061 bytes and required six parallel parts. The original network failure remains unexplained.
+- Use gzip for oversized text or JSON only. Bound both decompression and the final provider request separately. Keep the existing plain JSON limits and use signed parts when compression is unavailable or capacity is insufficient.
+- Exact round-trip tests cover the incident size, Unicode and formatting, damaged gzip and excessive expansion. Isolated Brave sent a 3M-character fixture to the local backend in one request and pasted one test summary. Live provider capacity is unverified.
+
 
 ### Restore working copy controls after extension reload
 
