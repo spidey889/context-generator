@@ -39,6 +39,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - Retain the exact live ChatGPT and DeepSeek native markers for both paths, reject nested user-like content in an assistant turn and retain distinct repeated messages in the count.
 - Regression fixtures exercise all five platforms, preserved short and identical sends, native wrappers, and structurally duplicated ChatGPT turns. This addresses a proven discovery mismatch, not a proven explanation for the last live Brave failure. The separate observer lifecycle and worker-delivery investigation is unchanged.
 
+### Keep the first saved chat's observer across delayed route hydration
+
+- A verified local-transfer test still reported zero after two follow-ups. Local and AI carry parity passed separately; this investigation focuses only on the URL transition.
+- The first route's 15-second hint could expire before its saved page rendered two or more user turns. Observation also retired if follow-ups appeared on the landing page before its first saved URL, or an abandoned router navigation reserved the wrong pathname.
+- Keep trusted first-party Send evidence for two minutes in the same destination document, including a verified Send during paste. Discard aborted navigation intents and permit the one saved route to hydrate before or after follow-ups.
+- Preserve strict unrelated-chat, history and document-departure guards. Unexplained populated history still fails closed. Do not resume an old observation in a replacement document.
+- Regression coverage uses the actual paste receiver and shared user-bubble finder, both native platforms, real-looking optimistic and saved wrappers, repeated sends, aborted navigation and negative route cases. A local read-only phase/observed/worker-accepted diagnostic assists the next live test. No content, route IDs or new server fields are recorded. These are verified failure paths, not proof of the precise cause of the last live zero.
+
 ## 2026-12-26
 
 ### Optional reasons for low summary ratings

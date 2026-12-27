@@ -996,8 +996,11 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
     hooks.resizeObservers = resizeObservers;
     hooks.window = window;
     hooks.document = document;
-    hooks.navigate = (pathname) => {
-      navigationListeners.forEach(listener => listener({ destination: { url: `https://${hostname}${pathname}` } }));
+    hooks.dispatchNavigation = (pathname, event = {}) => {
+      navigationListeners.forEach(listener => listener({ destination: { url: `https://${hostname}${pathname}` }, ...event }));
+    };
+    hooks.navigate = (pathname, event = {}) => {
+      hooks.dispatchNavigation(pathname, event);
       window.location.pathname = pathname;
     };
     hooks.popstate = (pathname) => {
@@ -10589,6 +10592,156 @@ clockTest("follow-up counter keeps counting after delayed first route and same-c
     elements.push(turn());
     t.mock.timers.tick(600);
     assert.deepEqual(counts, expected, scenario + ": do not count a different saved chat");
+    hooks.dispatchReload();
+  }
+});
+
+
+clockTest("route promotion preserves trusted delayed and batched turns through the real paste receiver", async t => {
+  for (const [hostname, destination, saved] of [["chatgpt.com", "chatgpt", "/c/created"],
+    ["chat.deepseek.com", "deepseek", "/a/chat/s/created"]]) {
+    for (const mode of ["batched", "painted", "multiple landing"]) {
+      const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+      const elements = [editor], counts = [];
+      const hooks = loadPlatformContent(elements, hostname, { runtimeSendMessage: async m => {
+        if (m.type === "REPORT_FOLLOW_UP_COUNT") counts.push(m.count);
+        return { ok: true };
+      } });
+      installRecoveryDialogDom(hooks);
+      const paste = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+        type: "PASTE_CONTEXT", text: "Synthetic carry", destination, transferId: "delayed-first-chat"
+      }, {}, resolve));
+      assert.equal(paste.ok, true, mode);
+      await new Promise(setImmediate);
+      const tick = async ms => { t.mock.timers.tick(ms); await new Promise(setImmediate); };
+      const turn = savedRoute => elements.push(new FakeElement({ attrs: { class: destination === "chatgpt"
+        ? (savedRoute ? "group/user-message" : "bg-user-message text-user-message") : "ds-message d29f3d7d" } }));
+      hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
+      editor.value = "";
+      if (mode !== "batched") { turn(false); await tick(600); }
+      if (mode === "multiple landing") { turn(false); await tick(600); }
+      // A trusted Send is followed by a late saved route and batch hydration.
+      await tick(70000);
+      hooks.navigate(saved);
+      elements.splice(1);
+      // The saved page initially has no wrappers; the observer must wait.
+      await tick(600);
+      turn(true); turn(true); turn(true); await tick(600);
+      assert.equal(counts.at(-1), 2, hostname + " " + mode);
+      turn(true); await tick(600);
+      assert.equal(counts.at(-1), 3, hostname + " " + mode);
+      assert.deepEqual({ ...hooks.window.__contextGeneratorFollowUpStatus() }, {
+        build: hooks.window.__contextGeneratorFollowUpStatus().build,
+        phase: "observing_saved", observed: 3, workerAccepted: 3
+      });
+      hooks.navigate(saved + "-unrelated"); turn(true); await tick(600);
+      assert.equal(counts.at(-1), 3, "never follow a second saved chat");
+      assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, "left_chat");
+      hooks.dispatchReload();
+    }
+  }
+});
+
+clockTest("route promotion discards abandoned navigation and preserves the real first chat", async t => {
+  const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+  const elements = [editor], counts = [];
+  const hooks = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: async m => {
+    if (m.type === "REPORT_FOLLOW_UP_COUNT") counts.push(m.count);
+    return { ok: true };
+  } });
+  await hooks.watchFollowUps("aborted-route");
+  hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
+  const turn = () => elements.push(new FakeElement({ attrs: { class: "bg-user-message" } }));
+  turn(); t.mock.timers.tick(600);
+  assert.deepEqual(counts, [0]);
+  const controller = new AbortController();
+  hooks.dispatchNavigation("/c/abandoned", { signal: controller.signal });
+  controller.abort();
+  hooks.navigate("/c/created");
+  turn(); t.mock.timers.tick(600);
+  assert.deepEqual(counts, [0, 1]);
+  hooks.popstate("/c/other"); turn(); t.mock.timers.tick(600);
+  assert.deepEqual(counts, [0, 1]);
+  hooks.dispatchReload();
+});
+
+clockTest("route promotion preserves verified Send before the observer starts", async t => {
+  const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+  const elements = [editor], counts = [];
+  const hooks = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: async m => {
+    if (m.type === "REPORT_FOLLOW_UP_COUNT") counts.push(m.count);
+    return { ok: true };
+  } });
+  installRecoveryDialogDom(hooks);
+  editor.onValueSet = () => setTimeout(() => {
+    hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
+    editor._value = "";
+  }, 30);
+  const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+    type: "PASTE_CONTEXT", text: "Synthetic early carry", destination: "chatgpt", transferId: "early-send"
+  }, {}, resolve));
+  assert.equal(reply.ok, true);
+  assert.equal(reply.userSent, true, "the verified paste guard saw Send before observer creation");
+  await new Promise(setImmediate);
+  t.mock.timers.tick(70000);
+  hooks.navigate("/c/created");
+  for (let n = 0; n < 3; n++) elements.push(new FakeElement({ attrs: { class: "group/user-message" } }));
+  t.mock.timers.tick(600);
+  assert.deepEqual(counts, [2]);
+  hooks.dispatchReload();
+});
+
+clockTest("route promotion requires genuine send evidence and rejects unrelated or new documents", async t => {
+  for (const mode of ["no evidence", "toolbar", "disabled Send", "expired", "sidebar", "history", "competing", "pagehide"]) {
+    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    const form = new FakeElement({ tag: "form" });
+    const button = new FakeElement({ tag: "button", attrs: { "data-testid": mode === "toolbar" ? "voice-button" : "send-button",
+      ...(mode === "disabled Send" ? { disabled: "" } : {}) } });
+    form.appendChild(editor); form.appendChild(button);
+    const elements = [editor, form, button], counts = [];
+    const hooks = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: async m => {
+      if (m.type === "REPORT_FOLLOW_UP_COUNT") counts.push(m.count);
+      return { ok: true };
+    } });
+    await hooks.watchFollowUps("guarded-route");
+    if (["toolbar", "disabled Send"].includes(mode)) hooks.dispatchDocumentEvent("click", { target: button, isTrusted: true });
+    else if (mode !== "no evidence") hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
+    t.mock.timers.tick(mode === "expired" ? 121000 : ["toolbar", "disabled Send"].includes(mode) ? 1000 : 70000);
+    if (mode === "sidebar") {
+      const link = new FakeElement({ tag: "a", attrs: { href: "/c/other" } });
+      new FakeElement({ tag: "nav" }).appendChild(link);
+      hooks.dispatchDocumentEvent("click", { target: link, isTrusted: true });
+    }
+    if (mode === "competing") hooks.dispatchNavigation("/c/other", { signal: new AbortController().signal });
+    if (mode === "pagehide") hooks.dispatchWindowEvent("pagehide", { isTrusted: true, persisted: false });
+    hooks.navigate("/c/created", mode === "history" ? { navigationType: "traverse" } : {});
+    for (let n = 0; n < 3; n++) elements.push(new FakeElement({ attrs: { class: "group/user-message" } }));
+    t.mock.timers.tick(600);
+    assert.deepEqual(counts, [], mode);
+    if (mode === "pagehide") assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, "document_left");
+    hooks.dispatchReload();
+  }
+});
+
+clockTest("route promotion recognizes only DeepSeek's owned native Send, not its upload or disabled action", async t => {
+  for (const mode of ["send", "upload", "disabled"]) {
+    const f = inlineProviderFixture("deepseek"), counts = [];
+    f.input.removeAttribute("contenteditable"); f.input.removeAttribute("role");
+    f.input.setAttribute("name", "search");
+    f.input.setAttribute("placeholder", "Message DeepSeek");
+    f.action.setAttribute("class", "ds-button ds-button--primary ds-button--filled ds-button--circle" +
+      (mode === "disabled" ? " ds-button--disabled" : ""));
+    const elements = Object.values(f);
+    const hooks = loadPlatformContent(elements, "chat.deepseek.com", { pathname: "/a/chat", runtimeSendMessage: async m => {
+      if (m.type === "REPORT_FOLLOW_UP_COUNT") counts.push(m.count);
+      return { ok: true };
+    } });
+    await hooks.watchFollowUps("deepseek-native");
+    hooks.dispatchDocumentEvent("click", { target: mode === "upload" ? f.anchor : f.action, isTrusted: true });
+    t.mock.timers.tick(70000); hooks.navigate("/a/chat/s/created");
+    for (let i = 0; i < 3; i++) elements.push(new FakeElement({ attrs: { class: "ds-message d29f3d7d" } }));
+    t.mock.timers.tick(600);
+    assert.deepEqual(counts, mode === "send" ? [2] : [], mode);
     hooks.dispatchReload();
   }
 });

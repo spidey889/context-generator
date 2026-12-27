@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-shared-message-boundaries-v370";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-first-chat-route-v371";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1144,7 +1144,7 @@
           sendResponse({ ok: true, timing: { pasteMs, ...timing }, diagnostics: diagnostics || null,
             ...(userSent ? { userSent: true } : {}) });
           // Send the paste acknowledgement before doing any optional analytics.
-          void watchFollowUps(message.transferId).catch(() => {});
+          void watchFollowUps(message.transferId, userSent === true).catch(() => {});
         })
         .catch((error) => {
           if (released) return;
@@ -1952,22 +1952,37 @@
 
   // Observe only the document that received the verified paste. Nothing ties a
   // future document to this chat safely without retaining a conversation key.
-  async function watchFollowUps(transferId) {
+  async function watchFollowUps(transferId, verifiedSend = false) {
     stopFollowUps?.();
     if (!transferId || !instanceActive) return;
     const destination = currentPlatform.id;
     const report = async (type, count) => extensionRuntime.sendMessage({ type, transferId, destination, count });
     const day = 24 * 60 * 60 * 1000;
     let expiry, probe, routeTimer, consented = false, count = null, expiresAt = Date.now() + day;
-    let path = window.location.pathname, pendingUntil = 0, nextPath = null;
+    let path = window.location.pathname, pendingUntil = 0, nextNavigation = null;
+    let phase = "checking_consent", workerAccepted = null;
+    // Isolated-world, in-memory diagnostic; do not persist the route, IDs or text.
+    window.__contextGeneratorFollowUpStatus = () => ({ build: CONTENT_SCRIPT_LOAD_ID,
+      phase, observed: count, workerAccepted });
     const chatGpt = destination === "chatgpt";
     const deepSeek = destination === "deepseek";
     const routeFirstSend = chatGpt || deepSeek;
+    // The first saved route and its rendered turns can arrive well after Send.
+    // Permit one promotion with fresh, trusted send evidence, never a subsequent chat.
+    const sendEvidenceMs = 120000;
+    let sendEvidenceUntil = verifiedSend === true ? Date.now() + sendEvidenceMs : 0;
+    const hasSendIntent = () => sendEvidenceUntil > 0 && Date.now() <= sendEvidenceUntil;
+    function pendingPath() {
+      // A cancelled router navigation does not establish the destination route.
+      if (nextNavigation?.signal?.aborted && window.location.pathname !== nextNavigation.pathname) nextNavigation = null;
+      return nextNavigation?.pathname;
+    }
     let requireLandingDepth = null;
     const landing = () => DESTINATION_LANDING_PATHS[destination].includes(path.replace(/\/+$/, "") || "/");
     const events = ["keydown", "click", "submit"];
-    if (!landing() && !hasSavedSourceConversation()) return;
-    function stop() {
+    if (!landing() && !hasSavedSourceConversation()) { phase = "unsupported_route"; return; }
+    function stop(reason = "stopped") {
+      if (stopFollowUps === stop) phase = reason?.type === "pagehide" ? "document_left" : typeof reason === "string" ? reason : "stopped";
       clearTimeout(expiry);
       clearInterval(routeTimer);
       clearTimeout(probe);
@@ -1983,37 +1998,42 @@
       // verified paste document, never from a saved chat.
       // An optimistic summary can already be recorded as zero while the
       // site is still on its landing URL, for longer than the gesture hint.
-      return landing() && (routeFirstSend ? count === null || count === 0
+      return landing() && (routeFirstSend ? hasSendIntent() || count === null || count === 0
         : count === null && Date.now() <= pendingUntil);
     }
     function onNavigate(event) {
-      if (!event.destination?.url) return;
+      if (!event.destination?.url || event.signal?.aborted) return;
       const next = new URL(event.destination.url, window.location.href);
       if (next.pathname === path) return;
+      const pending = pendingPath();
       if (event.navigationType === "traverse" || event.sourceElement?.closest?.("a[href],[role=link]")
-          || !canPromote() || (nextPath && nextPath !== next.pathname)) return stop();
-      nextPath = next.pathname;
+          || !canPromote() || (pending && pending !== next.pathname)) return stop("left_chat");
+      nextNavigation = { pathname: next.pathname, signal: event.signal };
     }
     function onPopState(event) {
       // Router state can change without switching conversations. Some SPA
       // routers also dispatch a synthetic popstate for the first saved URL.
       if (window.location.pathname === path) return;
       if (routeFirstSend && event.isTrusted === false && current()) return;
-      stop();
+      stop("left_chat");
     }
     function current() {
       if (!instanceActive || stopFollowUps !== stop || Date.now() >= expiresAt) return false;
+      const pending = pendingPath();
       if (window.location.pathname === path) return true;
       // Only the new conversation created by the initial send may replace the landing route.
-      if (canPromote() && hasSavedSourceConversation() && (!nextPath || nextPath === window.location.pathname)) {
-        // After the gesture hint expires, a first saved route must show the
-        // same rendered depth as this landing conversation (or its single
-        // first turn if nothing was painted yet). Do not credit old history.
-        requireLandingDepth = routeFirstSend && Date.now() > pendingUntil ? (count ?? 0) + 1 : null;
+      if (canPromote() && hasSavedSourceConversation() && (!pending || pending === window.location.pathname)) {
+        // With fresh send evidence, the first saved render may contain multiple
+        // new turns. Otherwise require the exact landing depth (or initial turn).
+        // No evidence means a populated unrelated chat must not be credited.
+        requireLandingDepth = routeFirstSend && !hasSendIntent() && Date.now() > pendingUntil ? (count ?? 0) + 1 : null;
         path = window.location.pathname;
+        nextNavigation = null;
+        sendEvidenceUntil = 0;
+        phase = requireLandingDepth === null ? "observing_saved" : "confirming_first_chat";
         return true;
       }
-      stop();
+      stop("left_chat");
       return false;
     }
     stopFollowUps = stop;
@@ -2021,13 +2041,15 @@
     addOwnedEventListener(window, "pagehide", stop);
     addOwnedEventListener(window, "popstate", onPopState);
     addOwnedEventListener(window.navigation, "navigate", onNavigate);
-    expiry = setTimeout(stop, day);
+    expiry = setTimeout(() => stop("expired"), day);
     // A modest scan observes whole authored turns even if the site changes their
     // formatting or misses a composer event. The same timer guards silent SPA routes.
     routeTimer = setInterval(check, 500);
     const consent = await report("CHECK_FOLLOW_UP_CONSENT").catch(() => null);
-    if (!consent?.ok || !current()) return stop();
+    if (!consent?.ok) return stop("consent_or_context_rejected");
+    if (!current()) return stop();
     consented = true;
+    phase = landing() ? "observing_landing" : requireLandingDepth === null ? "observing_saved" : "confirming_first_chat";
 
     // A composer gesture can give an early route hint. Only rendered turns
     // confirm a send; later gestures merely accelerate the scan.
@@ -2036,18 +2058,25 @@
       if (event.type === "keydown" && (event.key !== "Enter" || event.shiftKey
           || event.isComposing || event.keyCode === 229 || event.repeat)) return;
       if (!current()) return stop();
-      if (landing() && event.type === "click" && event.target?.closest?.("a[href],nav,aside,[role=navigation],[role=link]")) return stop();
-      const button = event.type === "click" && event.target?.closest?.("button,[role=button],input[type=submit]");
+      if (landing() && event.type === "click" && event.target?.closest?.("a[href],nav,aside,[role=navigation],[role=link]")) return stop("left_chat");
+      const button = event.type === "click" && event.target?.closest?.("button,[role='button'],input[type='submit']");
       if (event.type === "click" && (!button || button.id === BUBBLE_ID
           || button.closest("#" + DESTINATION_SHEET_ID))) return;
       const input = findPlatformInput();
       if (!input) return;
+      const deepSeekSend = deepSeek && button && button.matches(".ds-button--circle")
+        && !isDisabled(button) && !button.matches(".ds-button--disabled")
+        && findProviderInlineToolbar(input)?.nativeSend === button;
       if (button) {
         const surface = input.closest("form") || findComposerSurfaceElement(input);
-        if (!surface?.contains(button)) return;
+        if (!deepSeekSend && !surface?.contains(button)) return;
       } else if (event.type === "submit" ? event.target !== input.closest("form")
         : event.target !== input && !input.contains(event.target)) return;
-      if (count === null) pendingUntil = Date.now() + 15000;
+      // Upload, voice, disabled and unrelated controls are not first-send evidence.
+      const sendIntent = !button || (!isDisabled(button) && (button.matches("[type='submit'],[data-testid='send-button']")
+        || deepSeekSend));
+      if (count === null && (sendIntent || !routeFirstSend)) pendingUntil = Date.now() + 15000;
+      if (routeFirstSend && landing() && sendIntent) sendEvidenceUntil = Date.now() + sendEvidenceMs;
       if (consented) {
         clearTimeout(probe);
         probe = setTimeout(check, 80);
@@ -2066,8 +2095,9 @@
       } else if (!hasSavedSourceConversation()) return;
       // The first render after a late/gestureless promotion must match the
       // landing depth, not an already-populated unrelated conversation.
-      if (requireLandingDepth !== null && total !== requireLandingDepth) return stop();
+      if (requireLandingDepth !== null && total !== requireLandingDepth) return stop("unproven_first_chat");
       requireLandingDepth = null;
+      phase = landing() ? "observing_landing" : "observing_saved";
       const next = total - 1;
       // History can shrink or remount during edits, retries or virtualization.
       // Count only increased depth, not a new DOM node for an old message.
@@ -2076,16 +2106,18 @@
       if (count === null) {
         expiresAt = Date.now() + day;
         clearTimeout(expiry);
-        expiry = setTimeout(stop, day);
+        expiry = setTimeout(() => stop("expired"), day);
       }
       count = next;
       if (count >= 10 && (previous === null || previous < 10)) {
         tenthTransfer = transferId;
         maybeShowFeedback();
       }
-      report("REPORT_FOLLOW_UP_COUNT", count).then(reply => {
-        if (!reply?.ok) stop();
-      }, stop);
+      const reporting = count;
+      report("REPORT_FOLLOW_UP_COUNT", reporting).then(reply => {
+        if (!reply?.ok) stop("report_rejected");
+        else if (stopFollowUps === stop) workerAccepted = Math.max(workerAccepted ?? 0, reporting);
+      }, () => stop("report_unreachable"));
     }
     check();
   }
