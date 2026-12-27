@@ -31,6 +31,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - Preserve the observer across that first delayed route, with a rendered-depth guard against populated history, and ignore same-path router events. Different saved-chat routes and genuine history departures still stop observation.
 - The counter regression covers both failures, a synthetic first-route router event, unrelated history and the previous DeepSeek/ChatGPT cases. The isolated real receiver/worker test posts 0 after one alarm, restarts the worker, then posts 2 after the next alarm when two follow-ups arrive. Live installed-extension confirmation remains necessary.
 
+### Share structural user-turn discovery between capture and follow-up counting
+
+- Source DOM capture and the follow-up observer had independent selector lists despite using the same chat pages. A source turn with an explicit human author could be invisible to the counter; duplicate ChatGPT conversation-turn IDs without message IDs could also inflate it.
+- The source's broader role inference is useful for collecting text, but blindly using it for analytics would count UI and lose identical sends to the scraper's text deduplication.
+- Share explicit authored markers, candidate exclusion, turn identity parsing and indexed containment. The observer consumes only verified user boundaries, never the transcript or scrolling work.
+- Retain the exact live ChatGPT and DeepSeek native markers for both paths, reject nested user-like content in an assistant turn and retain distinct repeated messages in the count.
+- Regression fixtures exercise all five platforms, preserved short and identical sends, native wrappers, and structurally duplicated ChatGPT turns. This addresses a proven discovery mismatch, not a proven explanation for the last live Brave failure. The separate observer lifecycle and worker-delivery investigation is unchanged.
+
 ## 2026-12-26
 
 ### Optional reasons for low summary ratings
