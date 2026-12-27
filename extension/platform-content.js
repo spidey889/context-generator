@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-copy-reload-ownership-v372";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-provisional-chat-route-v373";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1975,13 +1975,23 @@
     const sendEvidenceMs = 120000;
     let sendEvidenceUntil = verifiedSend === true ? Date.now() + sendEvidenceMs : 0;
     const hasSendIntent = () => sendEvidenceUntil > 0 && Date.now() <= sendEvidenceUntil;
+    // ChatGPT first assigns a local optimistic UUID, then replaces it with
+    // a server UUID. Neither encoding of the local marker is a final chat.
+    // Keep this alias in memory only, tied to the original paste document.
+    const localChatId = value => chatGpt ? value.match(/^\/c\/local-chatgpt(?:%3a|:)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?$/i)?.[1].toLowerCase() : null;
+    const isCanonicalChat = value => /^\/c\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i.test(value);
+    const sameRoute = (a, b) => a === b || Boolean(localChatId(a) && localChatId(a) === localChatId(b));
+    let firstLocalChat = localChatId(path), localPromotionUntil = firstLocalChat ? Date.now() + sendEvidenceMs : 0;
     function pendingPath() {
       // A cancelled router navigation does not establish the destination route.
-      if (nextNavigation?.signal?.aborted && window.location.pathname !== nextNavigation.pathname) nextNavigation = null;
+      if (nextNavigation?.signal?.aborted && !sameRoute(window.location.pathname, nextNavigation.pathname)) nextNavigation = null;
       return nextNavigation?.pathname;
     }
     let requireLandingDepth = null;
     const landing = () => DESTINATION_LANDING_PATHS[destination].includes(path.replace(/\/+$/, "") || "/");
+    const localPending = () => Boolean(firstLocalChat && localChatId(path) === firstLocalChat);
+    const routePhase = () => landing() ? "observing_landing" : requireLandingDepth !== null ? "confirming_first_chat"
+      : localPending() ? "observing_provisional" : "observing_saved";
     const events = ["keydown", "click", "submit"];
     if (!landing() && !hasSavedSourceConversation()) { phase = "unsupported_route"; return; }
     function stop(reason = "stopped") {
@@ -1995,7 +2005,10 @@
       removeOwnedEventListener(window.navigation, "navigate", onNavigate);
       if (stopFollowUps === stop) stopFollowUps = null;
     }
-    function canPromote() {
+    function canPromote(nextPath) {
+      // A single optimistic local chat may resolve into a canonical UUID;
+      // another local UUID, a second saved chat or an expired alias never can.
+      if (localPending()) return Date.now() <= localPromotionUntil && isCanonicalChat(nextPath);
       // ChatGPT and DeepSeek can update the URL before rendered turns or a
       // recognized Send gesture. Permit one provisional promotion from our
       // verified paste document, never from a saved chat.
@@ -2007,33 +2020,46 @@
     function onNavigate(event) {
       if (!event.destination?.url || event.signal?.aborted) return;
       const next = new URL(event.destination.url, window.location.href);
-      if (next.pathname === path) return;
+      // The first URL may already have committed before the next Navigate
+      // event, even if the periodic scan has not yet run.
+      if (localChatId(window.location.pathname) && !sameRoute(window.location.pathname, path) && !current()) return;
+      if (sameRoute(next.pathname, path)) return;
       const pending = pendingPath();
       if (event.navigationType === "traverse" || event.sourceElement?.closest?.("a[href],[role=link]")
-          || !canPromote() || (pending && pending !== next.pathname)) return stop("left_chat");
+          || !canPromote(next.pathname) || (pending && !sameRoute(pending, next.pathname))) return stop("left_chat");
       nextNavigation = { pathname: next.pathname, signal: event.signal };
     }
     function onPopState(event) {
       // Router state can change without switching conversations. Some SPA
       // routers also dispatch a synthetic popstate for the first saved URL.
-      if (window.location.pathname === path) return;
+      if (sameRoute(window.location.pathname, path)) return;
       if (routeFirstSend && event.isTrusted === false && current()) return;
       stop("left_chat");
     }
     function current() {
       if (!instanceActive || stopFollowUps !== stop || Date.now() >= expiresAt) return false;
       const pending = pendingPath();
-      if (window.location.pathname === path) return true;
-      // Only the new conversation created by the initial send may replace the landing route.
-      if (canPromote() && hasSavedSourceConversation() && (!pending || pending === window.location.pathname)) {
+      const nextPath = window.location.pathname;
+      if (sameRoute(nextPath, path)) return true;
+      // Only the initial chat, including its optional local alias, may replace
+      // the landing route. All later conversation switches remain departures.
+      if (canPromote(nextPath) && hasSavedSourceConversation() && (!pending || sameRoute(pending, nextPath))) {
         // With fresh send evidence, the first saved render may contain multiple
         // new turns. Otherwise require the exact landing depth (or initial turn).
         // No evidence means a populated unrelated chat must not be credited.
         requireLandingDepth = routeFirstSend && !hasSendIntent() && Date.now() > pendingUntil ? (count ?? 0) + 1 : null;
-        path = window.location.pathname;
+        const enteringLocal = landing() && localChatId(nextPath);
+        if (enteringLocal) {
+          firstLocalChat = enteringLocal;
+          localPromotionUntil = hasSendIntent() ? sendEvidenceUntil : Date.now() + sendEvidenceMs;
+        } else {
+          firstLocalChat = null;
+          localPromotionUntil = 0;
+          sendEvidenceUntil = 0;
+        }
+        path = nextPath;
         nextNavigation = null;
-        sendEvidenceUntil = 0;
-        phase = requireLandingDepth === null ? "observing_saved" : "confirming_first_chat";
+        phase = routePhase();
         return true;
       }
       stop("left_chat");
@@ -2052,7 +2078,7 @@
     if (!consent?.ok) return stop("consent_or_context_rejected");
     if (!current()) return stop();
     consented = true;
-    phase = landing() ? "observing_landing" : requireLandingDepth === null ? "observing_saved" : "confirming_first_chat";
+    phase = routePhase();
 
     // A composer gesture can give an early route hint. Only rendered turns
     // confirm a send; later gestures merely accelerate the scan.
@@ -2061,7 +2087,7 @@
       if (event.type === "keydown" && (event.key !== "Enter" || event.shiftKey
           || event.isComposing || event.keyCode === 229 || event.repeat)) return;
       if (!current()) return stop();
-      if (landing() && event.type === "click" && event.target?.closest?.("a[href],nav,aside,[role=navigation],[role=link]")) return stop("left_chat");
+      if ((landing() || localPending()) && event.type === "click" && event.target?.closest?.("a[href],nav,aside,[role=navigation],[role=link]")) return stop("left_chat");
       const button = event.type === "click" && event.target?.closest?.("button,[role='button'],input[type='submit']");
       if (event.type === "click" && (!button || button.id === BUBBLE_ID
           || button.closest("#" + DESTINATION_SHEET_ID))) return;
@@ -2100,7 +2126,7 @@
       // landing depth, not an already-populated unrelated conversation.
       if (requireLandingDepth !== null && total !== requireLandingDepth) return stop("unproven_first_chat");
       requireLandingDepth = null;
-      phase = landing() ? "observing_landing" : "observing_saved";
+      phase = routePhase();
       const next = total - 1;
       // History can shrink or remount during edits, retries or virtualization.
       // Count only increased depth, not a new DOM node for an old message.

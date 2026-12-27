@@ -10821,3 +10821,111 @@ clockTest("route promotion recognizes only DeepSeek's owned native Send, not its
     hooks.dispatchReload();
   }
 });
+
+clockTest("ChatGPT provisional chat retains actual follow-ups through canonical UUID replacement", async t => {
+  const local = "/c/local-chatgpt%3A11111111-2222-4333-8444-555555555555";
+  const canonical = "/c/66666666-7777-4888-8999-aaaaaaaaaaaa";
+  for (const mode of ["zero first", "follow-up first", "back-to-back", "decoded alias", "polled", "synthetic popstate"]) {
+    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    const elements = [editor], counts = [];
+    const hooks = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: async m => {
+      if (m.type === "REPORT_FOLLOW_UP_COUNT") counts.push(m.count);
+      return { ok: true };
+    } });
+    installRecoveryDialogDom(hooks);
+    const paste = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+      type: "PASTE_CONTEXT", text: "Synthetic carry", destination: "chatgpt", transferId: "optimistic-first-chat"
+    }, {}, resolve));
+    assert.equal(paste.ok, true);
+    const tick = async ms => { t.mock.timers.tick(ms); await new Promise(setImmediate); };
+    await tick(0);
+    hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
+    editor.value = "";
+    const turn = text => elements.push(new FakeElement({ text, attrs: { class: "bg-user-message" } }));
+    hooks.navigate(local);
+    turn("Rendered differently");
+    if (mode !== "back-to-back") {
+      await tick(600);
+      assert.deepEqual(counts, [0], mode);
+      assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, "observing_provisional");
+    }
+    if (mode === "follow-up first") { turn("hi"); await tick(600); assert.deepEqual(counts, [0, 1]); }
+    if (mode === "decoded alias") {
+      hooks.navigate(local.replace("%3A", ":"));
+      await tick(600);
+      assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, "observing_provisional");
+    }
+    if (mode === "polled" || mode === "synthetic popstate") {
+      hooks.window.location.pathname = canonical;
+      if (mode === "synthetic popstate") hooks.dispatchWindowEvent("popstate", { isTrusted: false });
+    } else hooks.navigate(canonical, { navigationType: "replace" });
+    if (mode !== "follow-up first") turn("hi");
+    turn("hi"); // identical short messages are distinct authored turns
+    await tick(600);
+    assert.equal(counts.at(-1), 2, mode);
+    assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, "observing_saved", mode);
+    hooks.navigate("/c/bbbbbbbb-cccc-4ddd-8eee-ffffffffffff");
+    turn("unrelated"); await tick(600);
+    assert.equal(counts.at(-1), 2, mode + ": do not adopt another canonical chat");
+    assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, "left_chat");
+    hooks.dispatchReload();
+  }
+});
+
+clockTest("ChatGPT provisional alias cannot jump to an unrelated or expired conversation", async t => {
+  const local = "/c/local-chatgpt%3A11111111-2222-4333-8444-555555555555";
+  const canonical = "/c/66666666-7777-4888-8999-aaaaaaaaaaaa";
+  for (const mode of ["other local ID", "expired", "link", "sidebar", "history", "pagehide", "unproven history", "malformed canonical"]) {
+    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+    const elements = [editor], counts = [];
+    const hooks = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: async m => {
+      if (m.type === "REPORT_FOLLOW_UP_COUNT") counts.push(m.count);
+      return { ok: true };
+    } });
+    await hooks.watchFollowUps("provisional-safety");
+    if (mode !== "unproven history") hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
+    hooks.navigate(local);
+    const turn = () => elements.push(new FakeElement({ attrs: { class: "group/user-message" } }));
+    turn(); t.mock.timers.tick(600);
+    assert.deepEqual(counts, [0], mode);
+    const link = new FakeElement({ tag: "a", attrs: { href: canonical } });
+    // The minimal fixture matcher does not implement tag + attribute selectors.
+    link.matchesSingle = selector => selector === "a[href]" || FakeElement.prototype.matchesSingle.call(link, selector);
+    if (mode === "sidebar") {
+      new FakeElement({ tag: "nav" }).appendChild(link);
+      hooks.dispatchDocumentEvent("click", { target: link, isTrusted: true });
+    }
+    if (mode === "pagehide") hooks.dispatchWindowEvent("pagehide", { isTrusted: true, persisted: false });
+    if (mode === "expired") t.mock.timers.tick(120001);
+    if (mode === "unproven history") t.mock.timers.tick(16000);
+    const next = mode === "other local ID" ? local.replace("11111111", "99999999")
+      : mode === "malformed canonical" ? "/c/not-a-canonical-uuid" : canonical;
+    hooks.navigate(next, mode === "history" ? { navigationType: "traverse" } : mode === "link" ? { sourceElement: link } : {});
+    turn(); turn(); t.mock.timers.tick(600);
+    assert.deepEqual(counts, [0], mode);
+    assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, mode === "pagehide" ? "document_left"
+      : mode === "unproven history" ? "unproven_first_chat" : "left_chat", mode);
+    hooks.dispatchReload();
+  }
+});
+
+clockTest("ChatGPT provisional alias already committed when the paste observer starts", async t => {
+  const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } }), counts = [];
+  const elements = [editor];
+  const hooks = loadPlatformContent(elements, "chatgpt.com", {
+    pathname: "/c/local-chatgpt:11111111-2222-4333-8444-555555555555",
+    runtimeSendMessage: async m => {
+      if (m.type === "REPORT_FOLLOW_UP_COUNT") counts.push(m.count);
+      return { ok: true };
+    }
+  });
+  await hooks.watchFollowUps("verified-send-early-local", true);
+  elements.push(new FakeElement({ attrs: { class: "bg-user-message" } }));
+  t.mock.timers.tick(600);
+  assert.deepEqual(counts, [0]);
+  hooks.navigate("/c/66666666-7777-4888-8999-aaaaaaaaaaaa");
+  elements.push(new FakeElement({ attrs: { class: "group/user-message" } }), new FakeElement({ attrs: { class: "group/user-message" } }));
+  t.mock.timers.tick(600);
+  assert.deepEqual(counts, [0, 2]);
+  hooks.dispatchReload();
+});
