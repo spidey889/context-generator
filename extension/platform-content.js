@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-first-chat-route-v371";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-copy-reload-ownership-v372";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1436,7 +1436,7 @@
       try {
         summary = await summarizeWithBackend(conversationText, transferTrace);
       } finally {
-        if (activeTransferTrace === transferTrace) stopHandoffCountdown();
+        if (activeTransferTrace === transferTrace && ensureLiveExtensionInstance()) stopHandoffCountdown();
       }
       // Only a finished summary or complete eligible carry can begin delivery.
       checkTransferDeadline(transferTrace);
@@ -1458,7 +1458,7 @@
       // The bars keep their order, but only destination readiness gates delivery.
       if (localDirect) {
         void completeLocalHandoff(transferTrace, destinationPrepPromise).then(() => {
-          if (activeTransferTrace === transferTrace && !transferTrace.completed && isHandoffOverlayVisible())
+          if (ensureLiveExtensionInstance() && activeTransferTrace === transferTrace && !transferTrace.completed && isHandoffOverlayVisible())
             setHandoffProgress("paste", "active");
         }).catch(() => {}); // The delivery path handles preparation and cancellation errors.
       }
@@ -1541,7 +1541,9 @@
     } catch (error) {
       // Manual takeover owns the pending clipboard/cancellation feedback. Late
       // delivery replies must not dismiss it or finish this attempt twice.
-      if (transferTrace.manualCopy) return;
+      // A late worker rejection can arrive before the old world has observed
+      // invalidation through a timer. Do not mount recovery over the new world.
+      if (!ensureLiveExtensionInstance() || transferTrace.manualCopy) return;
       if (confirmedPaste && error?.code === "conversation_changed" && transferTrace.sourceChatChanged
           && activeTransferTrace === transferTrace && !transferTrace.completed && !transferTrace.cancelled && !transferTrace.expired) {
         // A positive destination acknowledgement belongs to A. Save that result;
@@ -1812,6 +1814,7 @@
   }
 
   function checkTransferDeadline(trace) {
+    if (!ensureLiveExtensionInstance()) throw createTransferCancelledError();
     if (remoteFeatureDisabled("transfers", currentPlatform.id, trace?.destinationId)) throw remoteDisabledError();
     if (trace?.cancelled) throw createTransferCancelledError();
     if (trace?.expired || (trace?.deadlineAt && Date.now() >= trace.deadlineAt)) {
@@ -2297,6 +2300,7 @@
   }
 
   function showHandoffCopyAction(trace, text) {
+    if (!ensureLiveExtensionInstance()) return;
     const button = document.getElementById("context-generator-handoff-copy");
     if (!button) return;
     const recovery = { transferId: trace.id, destination: trace.destinationId };
@@ -2305,7 +2309,7 @@
     button.disabled = false;
     button.textContent = "Copy instead";
     button.onclick = async () => {
-      if (activeTransferTrace !== trace || trace.completed || trace.cancelled || trace.expired) return;
+      if (!ensureLiveExtensionInstance() || !button.isConnected || activeTransferTrace !== trace || trace.completed || trace.cancelled || trace.expired) return;
       try { checkTransferDeadline(trace); } catch { return; }
       stopPendingSourceCopy(trace);
       trace.manualCopy = true;
@@ -2328,7 +2332,7 @@
       // describes the stop, not whether the clipboard write succeeded.
       const stopping = waitForHandoffAction(stopHandoffDelivery(trace).then(reply => { stopConfirmed = reply?.ok === true; }));
       const copied = await waitForHandoffAction(copying);
-      if (!instanceActive || activeTransferTrace !== trace || trace.completed) return;
+      if (!ensureLiveExtensionInstance() || activeTransferTrace !== trace || trace.completed) return;
       let sourceChanged = false;
       try { trace.sourceGuard?.check(); } catch { sourceChanged = true; }
       const checkpoint = copyState === "pending" ? "copy_unconfirmed" : copied ? "copy_succeeded" : "copy_failed";
@@ -11661,6 +11665,7 @@
   }
 
   function showErrorOverlay(error, copiedContext = null) {
+    if (!ensureLiveExtensionInstance()) return;
     closeFeedbackReasons?.();
     const userNotice = copiedContext?.userNotice === true;
     const copyConfirmed = copiedContext?.copyConfirmed === true;
@@ -12125,6 +12130,7 @@
 
   function showFallbackModal(text, destinationName, isBackup = false, pasteUnconfirmed = false, draftPresent = false,
     { destinationCopy = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false, destinationClosed = false } = {}) {
+    if (!ensureLiveExtensionInstance()) return false;
     // A new destination recovery owns the carry. A pending Copy again from an
     // older notice must not reopen its text over this dialog after rejection.
     const copyNotice = document.getElementById("context-generator-error-overlay");
@@ -12134,10 +12140,10 @@
     const copyBackground = draftPresent ? "#e2daef" : "linear-gradient(180deg,#f5f5f5,#d8d8d8)";
     const copyColor = draftPresent ? "#24202d" : "#111114";
     let modal = document.getElementById("context-generator-fallback-modal");
-    // Rebuild only when the purpose changes so its protected palette, listeners
-    // and copy-button reset state all belong to the same dialog variant.
-    if (modal?.dataset.variant && modal.dataset.variant !== variant) {
-      modal.contextGeneratorClose?.();
+    // A reload can leave shared DOM with a valid ID but no live copy listener.
+    // Reuse only a dialog wired in this world and for this purpose.
+    if (modal?.dataset.variant && (typeof modal.contextGeneratorClose !== "function" || modal.dataset.variant !== variant)) {
+      modal.contextGeneratorClose?.({ restoreFocus: false });
       modal.remove();
       modal = null;
     }

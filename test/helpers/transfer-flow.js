@@ -28,6 +28,7 @@ const code = new vm.Script(
   + sliceBetween("  function getConversationCandidateSelector(", "  function getConversationTurns(")
   + sliceBetween("  function remoteFeatureDisabled(", "  function removeRemoteDisabledOrb(")
   + sliceBetween("  function updateTransferDiagnostics(", "  function markCaptureDone(")
+  + sliceBetween("  function ensureLiveExtensionInstance(", "  function setTimeout(")
   + sliceBetween("  function checkTransferDeadline(", "  function createTransferTrace(")
   + sliceBetween("  function hasSavedSourceConversation()", "  function showFastCaptureFallbackMessage(")
   + "\nglobalThis.start = startDestinationTransfer;",
@@ -48,6 +49,7 @@ function loadTransferFlow({ document, currentPlatform, ...overrides } = {}) {
     DESTINATION_SHEET_EXIT_MS: 0, NO_CONVERSATION_ERROR_MESSAGE: "No conversation",
     activeTransferTrace: null, activeCopyNotice: null, isRunning: false, runningResetTimer: null,
     pickerJsonCapture: null, pendingJsonCapture: Promise.resolve(), instanceActive: true,
+    extensionRuntime: { id: "fixture" }, teardownContextGeneratorInstance() { context.instanceActive = false; },
     chatGptDebugSequence: 0,
     document: { getElementById: () => null, querySelectorAll: () => [], ...document },
     currentPlatform: { id: "chatgpt", ...currentPlatform },

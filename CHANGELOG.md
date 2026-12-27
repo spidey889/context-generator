@@ -6,6 +6,15 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-27
 
+
+### Restore working copy controls after extension reload
+
+- A late transfer reply could mount a Copy Context dialog after the replacement extension had already cleaned the page.
+- The visible DOM survives across isolated extension worlds, but the old click handlers do not belong to the replacement. Reusing that dialog left its Copy button dead.
+- Live ownership now gates late worker continuations and Copy instead. Recovery recreates orphaned controls before presenting the current carry.
+- Regression fixtures reproduce the late reply and confirm that a fresh copy writes the new carry once, without replaying a paste or touching the old carry.
+- This does not restore an interrupted transfer or persist any text. The reported Windows Brave session was not accessed.
+
 ### Count follow-ups from user turns, not exact text
 
 - A successful transfer followed by real messages could leave the follow-up total NULL, keeping the first-transfer feedback prompt from appearing.
