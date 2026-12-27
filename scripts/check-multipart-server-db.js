@@ -9,7 +9,7 @@ exports.checkMultipartServer = async function (db, sql) {
   const ctx={attempt_id:aid,install_id:install,attempted_at:"2026-12-25T00:00:00.000Z", source_platform:"deepseek",destination_platform:"deepseek",
     extension_version:"40.0.4",status:"started",last_stage:"summary_request_started",failure_reason:null,character_count:3495099};
   const start={request_id:"12345333-1111-4000-8000-000000000003",phase:"part",part_index:0,part_total:7,rank:1,
-    elapsed_ms:0,openrouter_dispatched:false,primary_dispatched:false,backup_dispatched:false,client_try:1};
+    elapsed_ms:0,openrouter_dispatched:false,primary_dispatched:false,backup_dispatched:false,client_try:3};
   const dispatch={...start,rank:2,elapsed_ms:5,primary_dispatched:true};
   const end={...dispatch,rank:3,elapsed_ms:39,outcome:"disconnected"};
   const write=(e,c=ctx)=>db.query("select public.record_multipart_checkpoint($1::jsonb,$2::jsonb)",[e,c]);
@@ -21,7 +21,7 @@ exports.checkMultipartServer = async function (db, sql) {
   for(const role of ["anon","authenticated"]) {
     assert.equal(await scalar("select has_function_privilege($1,'public.record_multipart_checkpoint(jsonb,jsonb)','execute')",[role]),false); n++;
   }
-  for(const extra of [{text:"PRIVATE"}, {rank:2}, {phase:null}, {request_id:"not-a-uuid"},{client_try:3},{part_total:0},{part_index:7},{elapsed_ms:1.3},{outcome:"PRIVATE"},{status:200},{backup_dispatched:"true"}]) {
+  for(const extra of [{text:"PRIVATE"}, {rank:2}, {phase:null}, {request_id:"not-a-uuid"},{client_try:4},{part_total:0},{part_index:7},{elapsed_ms:1.3},{outcome:"PRIVATE"},{status:200},{backup_dispatched:"true"}]) {
     const x={...start,...extra};assert.equal(contract.validate(x),null);
     assert.equal(await scalar("select public.is_valid_multipart_checkpoint($1::jsonb)",[x]),false);n+=2;
   }

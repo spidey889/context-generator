@@ -127,8 +127,8 @@ test("the private Edge writer accepts failure logs but rejects spoofed or expand
     attempted_at:"2026-12-25T00:00:00.000Z",source_platform:"deepseek",destination_platform:"deepseek",status:"started",
     extension_version:"40.0.4",failure_reason:null,last_stage:"summary_request_started",character_count:3495099 };
   const checkpoint = { request_id:"11111111-2222-4333-8444-777777777777",phase:"part",part_index:0,part_total:7,rank:1,elapsed_ms:0,
-    openrouter_dispatched:false,primary_dispatched:false,backup_dispatched:false };
-  for (const body of [{kind:"multipart_checkpoint",event:checkpoint}, {kind:"multipart_checkpoint",event:{...checkpoint,raw:"PRIVATE"},context},
+    openrouter_dispatched:false,primary_dispatched:false,backup_dispatched:false,client_try:3 };
+  for (const body of [{kind:"multipart_checkpoint",event:checkpoint}, {kind:"multipart_checkpoint",event:{...checkpoint,raw:"PRIVATE"},context}, {kind:"multipart_checkpoint",event:{...checkpoint,client_try:4},context},
     {...context,diagnostics:{version:1,multipart_server:[checkpoint]}}])
     assert.equal((await send(body)).status,400);
   assert.equal((await send({kind:"multipart_checkpoint",event:checkpoint,context},"wrong")).status,401);

@@ -115,7 +115,7 @@
   // without accepting a response excerpt, raw exception, header, ID or URL.
   const summaryResponseFailureSchema = {
     part_index: { type: "number", max: 16 }, part_total: { type: "number", min: 2, max: 16 },
-    summary_phase: { type: "string", values: ["part","final"] }, request_attempt: { type: "number", min: 1, max: 2 },
+    summary_phase: { type: "string", values: ["part","final"] }, request_attempt: { type: "number", min: 1, max: 3 },
     attempt: { type: "number", min: 1, max: 2 },
     phase: { type: "string", values: ["request", "response_headers", "response_body", "stream_read", "stream_utf8_decode", "stream_json_parse",
       "stream_event_validation", "stream_completion_validation", "near_end_callback", "summary_validation", "summary_confirmation", "unknown"] },

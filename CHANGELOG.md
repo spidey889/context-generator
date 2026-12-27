@@ -10,7 +10,8 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 - A failed browser fetch can have no HTTP status. Older two-sample failure records did not identify the actual part or retry.
 - For consented multipart transfers, keep independent server receipts, provider dispatch flags, and outcomes in the existing transfer diagnostics. No request body, raw error, credential, user ID or URL is added to those snapshots.
-- Browser failure samples distinguish their sample position from the actual part and try. Older workers still work without supplying the try number.
+- Browser failure samples distinguish their sample position from the actual part and try (1–3). Older workers still work without supplying the try number.
+- Vercel `waitUntil` is registered before the first receipt so the final database snapshot remains scheduled even after the response closes. The summary does not wait for checkpoint writes.
 - A missing server receipt is unknown, not proof of a network failure. Dispatch is not proof the provider accepted an upload.
 - Apply the additive DB migration and deploy Edge, then relay, before distributing the extension. This does not retry or fix the historical transport failure.
 

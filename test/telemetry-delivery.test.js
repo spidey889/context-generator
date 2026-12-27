@@ -511,7 +511,7 @@ for (const recovered of [true, false]) clockTest(`browser response failures surv
 clockTest("large fetch failure survives local recovery, stale source reports and worker restart without source acknowledgement", async t => {
   t.mock.timers.setTime(NOW);
   const background = worker(url => {
-    if (url.endsWith("/api/large-summary")) throw new TypeError("PRIVATE_CONNECTION_ERROR https://PRIVATE/file.txt");
+    if (new URL(url).pathname === "/api/large-summary") throw new TypeError("PRIVATE_CONNECTION_ERROR https://PRIVATE/file.txt");
     return rejection(503, "temporary_unavailable");
   }, profile(), () => Date.now());
   await background.settled(); await background.ack(event());

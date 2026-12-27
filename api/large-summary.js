@@ -1,3 +1,4 @@
+const { waitUntil } = require("@vercel/functions");
 const { applyCorsHeaders, isValidPreflightRequest, isTrustedExtensionRequest, acquireRequestSlot } = require("./request-security");
 const { getHeader } = require("./request-validation");
 const protocol = require("./large-summary-protocol");
@@ -113,16 +114,25 @@ async function handler(req, res) {
   // Only a fully validated, opted-in request can generate an independent receipt.
   const rawTry = req.query?.cc_try;
   const event = { request_id: failures.requestId, phase: validation.large.phase, part_index: validation.large.index ?? validation.large.total,
-    part_total: validation.large.total, ...(rawTry === "1" || rawTry === "2" ? { client_try: Number(rawTry) } : {}),
+    part_total: validation.large.total, ...(["1", "2", "3"].includes(rawTry) ? { client_try: Number(rawTry) } : {}),
     rank: 0, openrouter_dispatched: false, primary_dispatched: false, backup_dispatched: false };
   const mark = changes => {
     if (!validation.telemetry) return;
     Object.assign(event, changes, { elapsed_ms: Math.min(360000, Math.max(0, Date.now() - started)), rank: event.rank + 1 });
     failures.checkpoint({ ...event });
   };
-  let logicalStatus, timedOut = false, disconnected = false;
+  let logicalStatus, timedOut = false, disconnected = false, finishCheckpoints;
   const trace = {
-    accept() { mark({}); },
+    accept() {
+      if (!validation.telemetry) return;
+      // Register the entire bounded checkpoint lifecycle before the first write,
+      // provider dispatch or response. Raw Node/Vercel handlers can finish their
+      // response before their returned promise settles.
+      const lifetime = new Promise(resolve => { finishCheckpoints = resolve; });
+      try { waitUntil(lifetime); }
+      catch { console.warn("cap_context_provider_failure_log", { reason: "checkpoint_lifecycle_unavailable" }); }
+      mark({});
+    },
     dispatch(provider, slot) {
       const field = provider === "openrouter" ? "openrouter_dispatched" : slot === "backup" ? "backup_dispatched" : "primary_dispatched";
       if (!event[field]) mark({ [field]: true });
@@ -136,9 +146,10 @@ async function handler(req, res) {
     const broken = disconnected || req.aborted || (res.destroyed && !res.writableEnded);
     if (event.rank) mark({ outcome: broken ? "disconnected" : timedOut ? "deadline" : logicalStatus === 200 ? "ok"
       : logicalStatus >= 400 && logicalStatus < 500 ? "rejected" : "failed", ...(logicalStatus ? { status: logicalStatus } : {}) });
-    // The response has already been sent. Keep the invocation alive just long
-    // enough for the bounded background telemetry writes; no provider work waits.
-    await failures.flushCheckpoints();
+    // The earlier waitUntil registration preserves this final write after the
+    // response (or disconnect). Do not wait for the checkpoint sink in the
+    // request handler. All writes retain their existing five-second bound.
+    if (finishCheckpoints) failures.flushCheckpoints().then(finishCheckpoints, finishCheckpoints);
   }
 }
 

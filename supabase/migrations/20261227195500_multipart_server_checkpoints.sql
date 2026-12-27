@@ -18,7 +18,7 @@ begin
     if jsonb_typeof(e->k) <> 'number' then return false; end if;
     n := (e->>k)::numeric;
     if n <> trunc(n) or n < (case k when 'part_total' then 2 when 'rank' then 1 when 'client_try' then 1 when 'status' then 100 else 0 end)
-      or n > (case k when 'rank' then 5 when 'elapsed_ms' then 360000 when 'client_try' then 2 when 'status' then 599 else 16 end) then return false; end if;
+      or n > (case k when 'rank' then 5 when 'elapsed_ms' then 360000 when 'client_try' then 3 when 'status' then 599 else 16 end) then return false; end if;
   end loop;
   if ((e->>'phase')='part' and (e->>'part_index')::numeric >= (e->>'part_total')::numeric)
     or ((e->>'phase')='final' and (e->>'part_index')::numeric <> (e->>'part_total')::numeric)
@@ -66,7 +66,7 @@ $patch$);
   s := pg_get_functiondef('public.is_valid_client_transfer_diagnostics(jsonb,integer)'::regprocedure);
   rules := substring(s from $pat$summary_response_rules constant jsonb := '([^']+)'::jsonb$pat$);
   if rules is null then raise exception 'Unexpected response failure contract'; end if;
-  execute replace(s,quote_literal(rules),quote_literal((rules::jsonb || '{"part_index":{"type":"number","max":16},"part_total":{"type":"number","min":2,"max":16},"request_attempt":{"type":"number","min":1,"max":2},"summary_phase":{"type":"string","values":["part","final"]}}'::jsonb)::text));
+  execute replace(s,quote_literal(rules),quote_literal((rules::jsonb || '{"part_index":{"type":"number","max":16},"part_total":{"type":"number","min":2,"max":16},"request_attempt":{"type":"number","min":1,"max":3},"summary_phase":{"type":"string","values":["part","final"]}}'::jsonb)::text));
 end;
 $migration$;
 
