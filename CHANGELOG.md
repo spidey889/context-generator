@@ -48,6 +48,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - Retain the exact live ChatGPT and DeepSeek native markers for both paths, reject nested user-like content in an assistant turn and retain distinct repeated messages in the count.
 - Regression fixtures exercise all five platforms, preserved short and identical sends, native wrappers, and structurally duplicated ChatGPT turns. This addresses a proven discovery mismatch, not a proven explanation for the last live Brave failure. The separate observer lifecycle and worker-delivery investigation is unchanged.
 
+### Deliver follow-up totals promptly after transient transport failures
+
+- A live Claude transfer showed worker-accepted two while Supabase was still zero. The correct total and identity remained durable with a per-count retry deadline. Vercel had no matching requests during early failed attempts; the later scheduled retry reached the relay and SQL and stored two. This was delivery latency, not another bubble-count or route bug.
+- The old count retry path waited at least five minutes even for a transient fetch failure. Use the existing 30-second retry base with bounded, durable exponential failure progression; retain the longer configuration policy, server Retry-After and expiry/capacity limits.
+- Preserve backoff when a greater total supersedes a failed in-flight request for the same scoped identity. Record only the numeric total, deadline, bounded failure progression, fixed failure category and safe HTTP status in local diagnostics. Ratings, terminal ordering, initial count batching, consent, API and database contracts remain unchanged.
+
 ### Count only actual authored Claude user bubbles
 
 - A reported Claude count was one higher than expected. The explicit role set treated every test ID containing user-message as a User turn, although the destination safeguards already distinguish a helper from an authored boundary.

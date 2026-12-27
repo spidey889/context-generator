@@ -1334,6 +1334,9 @@ async function compactTelemetryOutbox(entries) {
     const revision = { deliveryId: entry.deliveryId, payload, queuedAt,
       ...((payload.follow_up_count !== undefined || payload.rating !== undefined) && Number.isFinite(entry.countRetryAt)
         ? { countRetryAt: Math.min(entry.countRetryAt, Date.now() + TELEMETRY_RETRY_MAX_MS) } : {}),
+      ...(payload.follow_up_count !== undefined && Number.isFinite(entry.countRetryAt)
+        && Number.isInteger(entry.countRetryFailures) && entry.countRetryFailures >= 1 && entry.countRetryFailures <= 12
+        ? { countRetryFailures: entry.countRetryFailures } : {}),
       ...(entry.deliveryScope !== undefined ? { deliveryScope: scope } : {}) };
     const previousIndex = retained.findIndex(item => sameReport(item.payload, payload)
       && storedTelemetryScope(item) === scope);
@@ -1344,6 +1347,12 @@ async function compactTelemetryOutbox(entries) {
       const deliveryScope = revision.deliveryScope ?? previous.deliveryScope;
       retained[previousIndex] = {
         ...revision, ...(deliveryScope ? { deliveryScope } : {}),
+        // A newer/higher count revision must not erase a prior transport
+        // backoff. Same scoped identity only; ratings keep their own policy.
+        ...(payload.follow_up_count !== undefined && (Number.isFinite(previous.countRetryAt) || Number.isFinite(revision.countRetryAt))
+          ? { countRetryAt: Math.max(previous.countRetryAt ?? 0, revision.countRetryAt ?? 0),
+            countRetryFailures: Math.max(previous.countRetryFailures ?? (Number.isFinite(previous.countRetryAt) ? 1 : 0),
+              revision.countRetryFailures ?? (Number.isFinite(revision.countRetryAt) ? 1 : 0)) } : {}),
         payload: mergeTelemetryPayloads(previous.payload, payload), queuedAt: Math.min(previous.queuedAt, queuedAt)
       };
     } else retained.push(revision);
@@ -1376,6 +1385,7 @@ async function appendTelemetryOutbox(payload, feedbackState = "done") {
     payload: mergedPayload,
     queuedAt: previous?.queuedAt ?? Date.now(),
     ...(previous?.countRetryAt ? { countRetryAt: previous.countRetryAt } : {}),
+    ...(previous?.countRetryFailures ? { countRetryFailures: previous.countRetryFailures } : {}),
     ...(TELEMETRY_DELIVERY_SCOPE ? { deliveryScope: TELEMETRY_DELIVERY_SCOPE } : {})
   };
   if (previousIndex === -1) outbox.push(entry);
@@ -1429,11 +1439,36 @@ async function flushTelemetryOutbox() {
       if (next.payload.follow_up_count !== undefined || next.payload.rating !== undefined) {
         await enqueueTelemetryWork(async () => {
           const entries = await readTelemetryOutbox();
-          const entry = entries.find(item => item.deliveryId === next.deliveryId && telemetryEntryIsCurrent(item));
-          if (!entry) return; // A newer total already superseded the failed one.
-          entry.countRetryAt = Date.now() + Math.max(TELEMETRY_CONFIG_RETRY_BASE_MS, result.retryAfterMs || 0);
+          let entry = entries.find(item => item.deliveryId === next.deliveryId && telemetryEntryIsCurrent(item));
+          // A failed request can be superseded while it is in flight. Apply
+          // its backoff to the newer numeric total for the SAME identity;
+          // do not replay the old value or ignore a server Retry-After.
+          if (!entry && next.payload.follow_up_count !== undefined) {
+            entry = entries.find(item => telemetryEntryIsCurrent(item) && sameReport(item.payload, next.payload)
+              && samePayloadIdentity(item.payload, next.payload) && item.payload.follow_up_count >= next.payload.follow_up_count);
+          }
+          if (!entry) return;
+          if (next.payload.follow_up_count !== undefined) {
+            // Legacy entries with a pending retry already failed at least once.
+            const failures = Math.min(12, (entry.countRetryFailures ?? (Number.isFinite(entry.countRetryAt) ? 1 : 0)) + 1);
+            const base = result.kind === "configuration" ? TELEMETRY_CONFIG_RETRY_BASE_MS : TELEMETRY_RETRY_BASE_MS;
+            const exponential = Math.min(TELEMETRY_RETRY_MAX_MS, base * 2 ** (failures - 1));
+            const delay = Math.min(TELEMETRY_RETRY_MAX_MS, Math.max(base,
+              Math.round(exponential * (0.75 + Math.random() * 0.5)), result.retryAfterMs || 0));
+            entry.countRetryAt = Math.max(entry.countRetryAt ?? 0, Date.now() + delay);
+            entry.countRetryFailures = failures;
+          } else {
+            // Rating delivery and its existing rollback/configuration delay
+            // are independent of the count retry policy.
+            entry.countRetryAt = Date.now() + Math.max(TELEMETRY_CONFIG_RETRY_BASE_MS, result.retryAfterMs || 0);
+          }
           await chrome.storage.local.set({ [TELEMETRY_OUTBOX_STORAGE_KEY]: entries });
           await chrome.alarms.create(FOLLOW_UP_RETRY_ALARM, { when: entry.countRetryAt });
+          if (next.payload.follow_up_count !== undefined) {
+            // Schedule the durable retry before optional, bounded diagnostics.
+            await recordTelemetryDiagnostic("count_retry", next.payload, { ...result,
+              countRetryAt: entry.countRetryAt, countRetryFailures: entry.countRetryFailures }).catch(() => {});
+          }
         });
         continue;
       }
@@ -1604,6 +1639,15 @@ async function recordTelemetryDiagnostic(reason, payload, result = {}) {
     at: new Date().toISOString(), reason,
     ...(isUuid(payload?.attempt_id) ? { attemptId: payload.attempt_id } : {}),
     ...(TELEMETRY_STATUSES.has(payload?.status) ? { status: payload.status } : {}),
+    ...(Number.isInteger(payload?.follow_up_count) && payload.follow_up_count >= 0
+      && payload.follow_up_count <= TELEMETRY_MAX_CHARACTER_COUNT ? { followUpCount: payload.follow_up_count } : {}),
+    ...(reason === "count_retry" && Number.isFinite(result.countRetryAt) &&
+      Number.isInteger(result.countRetryFailures) && result.countRetryFailures >= 1 && result.countRetryFailures <= 12 ? {
+      retryAt: new Date(result.countRetryAt).toISOString(), retryFailures: result.countRetryFailures,
+      retryKind: result.kind === "configuration" ? "configuration" : "transient",
+      failureKind: Number.isInteger(result.status) && result.status >= 100 && result.status <= 599
+        ? "http" : result.failureKind === "timeout" ? "timeout" : "transport"
+    } : {}),
     ...(TELEMETRY_STAGES.has(payload?.last_stage) ? { lastStage: payload.last_stage } : {}),
     ...(TELEMETRY_FAILURE_REASONS.has(payload?.failure_reason) ? { failureReason: payload.failure_reason } : {}),
     ...(typeof payload?.summary_proof === "string" && /^[0-9a-f]{64}$/.test(payload.summary_proof) ? { summaryConfirmed: true } : {}),
@@ -1637,7 +1681,8 @@ async function deliverTelemetryPayload(payload) {
   if (!await hasTelemetryConsent()) return { kind: "suppressed" };
   const controller = new AbortController();
   activeTelemetryRequests.add(controller);
-  const timeout = setTimeout(() => controller.abort(), TELEMETRY_REQUEST_TIMEOUT_MS);
+  let timedOut = false;
+  const timeout = setTimeout(() => { timedOut = true; controller.abort(); }, TELEMETRY_REQUEST_TIMEOUT_MS);
 
   try {
     const candidate = payload.status === "succeeded" && (await chrome.storage.local.get(FEEDBACK_KEY))[FEEDBACK_KEY];
@@ -1682,7 +1727,9 @@ async function deliverTelemetryPayload(payload) {
       status, retryAfterMs: Math.min(TELEMETRY_RETRY_MAX_MS, retryAfterMs)
     };
   } catch {
-    return { kind: "retry" };
+    // Fixed category only: a network exception is not a server rejection,
+    // and its raw text may contain sensitive request or browser details.
+    return { kind: "retry", failureKind: timedOut ? "timeout" : "transport" };
   } finally {
     activeTelemetryRequests.delete(controller);
     clearTimeout(timeout);
