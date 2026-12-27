@@ -15,6 +15,7 @@ function loadBackgroundForTransferTest({
   updateError = false,
   tabUpdateImpl,
   windowUpdateImpl,
+  windowGetImpl,
   tabGetImpl,
   sendMessageImpl,
   createTabImpl,
@@ -31,7 +32,7 @@ function loadBackgroundForTransferTest({
 } = {}) {
   let messageListener = null;
   let toolbarClickListener = null;
-  let tabRemovedListener, tabUpdatedListener;
+  let tabRemovedListener, tabUpdatedListener, tabActivatedListener, windowFocusChangedListener;
   const lifecycle = {};
   const closedTabs = new Set();
   let nextCreatedTabId = firstCreatedTabId;
@@ -99,6 +100,7 @@ function loadBackgroundForTransferTest({
       tabs: {
         onRemoved: { addListener: listener => { tabRemovedListener = listener; } },
         onUpdated: { addListener: listener => { tabUpdatedListener = listener; } },
+        onActivated: { addListener: listener => { tabActivatedListener = listener; } },
         create: async (options) => {
           const tab = { id: nextCreatedTabId++, active: options.active, url: options.url, windowId: options.windowId ?? 1, status: "complete" };
           operations.created.push({ options, tab });
@@ -128,7 +130,11 @@ function loadBackgroundForTransferTest({
           return tabUpdateImpl ? tabUpdateImpl(tabId, options) : { id: tabId, windowId: 1 };
         }
       },
-      windows: { update: async (...args) => windowUpdateImpl ? windowUpdateImpl(...args) : ({}) }
+      windows: {
+        update: async (...args) => windowUpdateImpl ? windowUpdateImpl(...args) : ({}),
+        get: async (id) => windowGetImpl ? windowGetImpl(id) : ({ focused: false }),
+        onFocusChanged: { addListener: listener => { windowFocusChangedListener = listener; } }
+      }
     }
   };
 
@@ -152,6 +158,8 @@ function loadBackgroundForTransferTest({
     closeTab(tabId, notify = true) { closedTabs.add(tabId); return notify ? tabRemovedListener(tabId) : undefined; },
     changeTabUrl(tabId, url) { return tabUpdatedListener(tabId, { url }); },
     reloadTab(tabId) { return tabUpdatedListener(tabId, { status: "loading" }); },
+    activateTab(tabId, windowId) { tabActivatedListener?.({ tabId, windowId }); },
+    focusWindow(windowId) { windowFocusChangedListener?.(windowId); },
     prepare(destination, senderTab = null, deadlineAt = null, transferId = "transfer-test") {
       return new Promise(resolve => messageListener(
         { type: "PREPARE_DESTINATION", destination, deadlineAt, transferId },

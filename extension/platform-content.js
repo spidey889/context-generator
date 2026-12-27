@@ -1012,7 +1012,17 @@
       let owns = false;
       if (_sender?.id === extensionRuntime.id && instanceActive && trace && trace.id === message.transferId
           && trace.pendingSourceCopy?.pending && !trace.completed) {
-        try { checkTransferDeadline(trace); owns = true; } catch { /* No longer owned. */ }
+        try {
+          checkTransferDeadline(trace);
+          const offer = trace.pendingSourceCopy;
+          const box = document.getElementById("context-generator-fallback-modal");
+          // A closed or copied source offer is an explicit decision. Do not
+          // switch tabs on that user's behalf after a failed background paste.
+          owns = message.forUnconfirmedReveal !== true || (!trace.manualCopy && !offer.stale
+            && document.visibilityState === "visible"
+            && (!offer.offered || (box?.contextGeneratorRecovery?.transferId === trace.id
+              && !box.contextGeneratorDestinationCopy && !box.contextGeneratorCopyOwner?.copyPending)));
+        } catch { /* No longer owned. */ }
       }
       sendResponse({ ownsSourceChat: owns });
       return false;

@@ -10994,3 +10994,119 @@ clockTest("Claude numeric counter rejects broad first helper and accepts actual 
   assert.deepEqual(counts, [0, 2], "exact roles, distinct same-text turns, and nested/ID deduplication");
   hooks.dispatchReload();
 });
+
+for (const scenario of ["chatgpt focused", "deepseek background", "receiver gone", "tab switch and return",
+  "window switch and return", "target navigates and returns", "source dismisses copy", "source changes chat"]) {
+  clockTest("lost native paste replies preserve owned destination and copy paths: " + scenario, async () => {
+    const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+      "      runContextFlow, scrapeConversationText,"));
+    const transcript = "Synthetic source conversation. ".repeat(450);
+    const carry = "The exact prepared summary.\nSecond line.";
+    const platform = scenario === "chatgpt focused" ? "chatgpt" : "deepseek";
+    const sourceTab = { id: 7, url: "https://claude.ai/chat/source", windowId: 1, active: true };
+    const sourceSender = { id: "cap-context-test", frameId: 0, url: sourceTab.url, tab: sourceTab };
+    let source, destination, tab, workerReply, pasted = 0;
+    const gate = Promise.withResolvers();
+    const received = Promise.withResolvers();
+    const copied = [];
+    const worker = loadBackgroundForTransferTest({
+      sourceTab, useRealTimers: true,
+      windowGetImpl: () => ({ focused: true }),
+      tabUpdateImpl: id => {
+        assert.equal(id, tab.id, scenario);
+        sourceTab.active = false;
+        tab.active = true;
+        source.setVisibility("hidden");
+        destination.setVisibility("visible");
+        return tab;
+      },
+      sendMessageImpl: (id, message) => {
+        if (message.type === "PASTE_CONTEXT") {
+          if (scenario !== "receiver gone") {
+            destination.runtimeMessageListeners[0](message, { id: "cap-context-test" }, () => {});
+          }
+          received.resolve();
+          return gate.promise;
+        }
+        if (message.type === "CHECK_SOURCE_CHAT_OWNER") {
+          return new Promise(resolve => source.runtimeMessageListeners[0](message, { id: "cap-context-test" }, resolve));
+        }
+        if (message.type === "CANCEL_TRANSFER" && id === tab?.id && scenario !== "receiver gone") {
+          return new Promise(resolve => destination.runtimeMessageListeners[0](message, { id: "cap-context-test" }, resolve));
+        }
+        return { ok: true };
+      }
+    });
+    source = loadPlatformContent([], "claude.ai", {
+      initialScript, pathname: "/chat/source", visibilityState: "visible",
+      clipboardWrite: async value => copied.push(value),
+      runtimeSendMessage: async message => {
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return { ok: true, summary: carry };
+        if (message.type === "TRANSFER_TO_DESTINATION") return workerReply = await worker.request(message, sourceSender);
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(source);
+    source.document.querySelector = () => null;
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} };
+    source.registerElementId("context-generator-overlay", overlay);
+    destination = loadPlatformContent([], platform === "chatgpt" ? "chatgpt.com" : "chat.deepseek.com",
+      { visibilityState: "hidden", clipboardWrite: async value => copied.push(value) });
+    destination.document.execCommand = () => { pasted++; return true; };
+    const backup = registerPasteBackupNotice(destination);
+    installRecoveryDialogDom(destination);
+    const trace = source.beginTransferAttempt(platform, "destination tile");
+    const prepared = await worker.prepare(platform, sourceTab, trace.deadlineAt, trace.id);
+    tab = worker.operations.created[0].tab;
+    source.markCaptureDone(trace, transcript);
+    const flow = source.runContextFlow(platform, Promise.resolve(prepared), transcript, trace);
+    try {
+      await received.promise;
+      await source.delay(11000);
+      if (scenario === "tab switch and return") {
+        worker.activateTab(88, 1);
+        worker.activateTab(sourceTab.id, 1);
+      }
+      if (scenario === "window switch and return") {
+        worker.focusWindow(2);
+        worker.focusWindow(1);
+      }
+      if (scenario === "target navigates and returns") {
+        worker.changeTabUrl(tab.id, "https://chat.deepseek.com/a/chat/s/other");
+        worker.changeTabUrl(tab.id, tab.url);
+      }
+      if (scenario === "source dismisses copy")
+        source.document.getElementById("context-generator-fallback-dismiss").click();
+      if (scenario === "source changes chat") {
+        source.navigate("/chat/other");
+        source.navigate("/chat/source");
+        worker.changeTabUrl(sourceTab.id, "https://claude.ai/chat/other");
+        worker.changeTabUrl(sourceTab.id, sourceTab.url);
+      }
+      gate.reject(new Error("The message port closed before a response was received."));
+      await flow;
+      const revealed = ["chatgpt focused", "deepseek background", "receiver gone"].includes(scenario);
+      assert.equal(worker.operations.updated.length, revealed ? 1 : 0, scenario);
+      assert.equal(worker.operations.created.length, 1, scenario);
+      assert.equal(worker.operations.sent.filter(x => x.message.type === "PASTE_CONTEXT").length, 1, scenario);
+      assert.equal(pasted, 0, "No automatic write after loss");
+      if (scenario !== "source changes chat") {
+        assert.equal(workerReply.code, "paste_unconfirmed", scenario);
+        assert.equal(workerReply.diagnostics.error_code, "message_reply_missing", scenario);
+      }
+      if (revealed && scenario !== "receiver gone") {
+        assert.equal(typeof backup["copy-again"].onclick, "function", scenario);
+        await backup["copy-again"].onclick();
+        assert.deepEqual(copied, [carry], scenario);
+      }
+      const box = source.document.getElementById("context-generator-fallback-text");
+      if (["source dismisses copy", "source changes chat"].includes(scenario))
+        assert.equal(source.document.getElementById("context-generator-fallback-modal"), null, scenario);
+      else assert.equal(box.value, carry, "Preserve source recovery: " + scenario);
+    } finally {
+      source.teardownContextGeneratorInstance();
+      destination.teardownContextGeneratorInstance();
+    }
+  });
+}
