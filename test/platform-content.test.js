@@ -4704,6 +4704,7 @@ test("large local recovery offers the full transcript before destination waits a
     const context = vm.createContext({
       MIN_BACKEND_CONVERSATION_CHARS: 10000, activeTransferTrace: trace, instanceActive: true,
       currentPlatform: { id: "chatgpt" }, remoteFeatureDisabled: () => false,
+      ensureLiveExtensionInstance: () => true,
       startTransferTelemetry() {}, checkTransferDeadline: attempt => attempt.sourceGuard?.check(),
       isHandoffOverlayVisible: () => true,
       summarizeWithBackend: hooks.summarizeWithBackend, stopHandoffCountdown() {}, setHandoffProgress() {},
@@ -7463,6 +7464,81 @@ function showDestinationPasteRecovery(hooks, transferId = "recovery-attempt", te
   assert.equal(hooks.document.getElementById("context-generator-fallback-title").textContent, "Pasting failed");
   return hooks.document.getElementById("context-generator-fallback-copy");
 }
+
+clockTest("a paste reply from before extension reload cannot cover the replacement page with dead copy controls", async () => {
+  const initialScript = compilePlatformContent(PLATFORM_CONTENT_SOURCE.replace("      scrapeConversationText,",
+    "      runContextFlow, scrapeConversationText,"));
+  const transcript = "Synthetic source context. ".repeat(500);
+  for (const outcome of ["rejection", "success", "queued click"]) {
+    const paste = Promise.withResolvers(), entered = Promise.withResolvers();
+    const messages = [], clipboard = [];
+    const oldWorld = loadPlatformContent([], "claude.ai", { initialScript, visibilityState: "hidden", pathname: "/chat/source",
+      clipboardWrite: async text => clipboard.push(text), runtimeSendMessage: message => {
+        messages.push(message.type);
+        if (message.type === "SUMMARIZE_WITH_BACKEND") return Promise.resolve({ ok: true, summary: "Old summary" });
+        if (message.type === "TRANSFER_TO_DESTINATION") { entered.resolve(); return paste.promise; }
+        return Promise.resolve({ ok: true });
+      } });
+    installRecoveryDialogDom(oldWorld);
+    const overlay = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    overlay.classList = { remove() {} };
+    oldWorld.registerElementId("context-generator-overlay", overlay);
+    const oldCopy = oldWorld.document.createElement("button");
+    oldCopy.id = "context-generator-handoff-copy";
+    const trace = oldWorld.beginTransferAttempt("grok", "destination tile");
+    oldWorld.markCaptureDone(trace, transcript);
+    const flow = oldWorld.runContextFlow("grok", Promise.resolve({ tabId: 41 }), transcript, trace);
+    await entered.promise;
+    const queuedOldClick = oldCopy.onclick;
+
+    // The replacement content world can already have mounted its UI before the
+    // invalidated world's async response or a previously queued click runs.
+    oldWorld.invalidateRuntime();
+    const replacement = new FakeElement({ attrs: { "aria-hidden": "false" } });
+    replacement.style.display = "flex";
+    replacement.classList = { remove() {} };
+    oldWorld.registerElementId("context-generator-overlay", replacement);
+    if (outcome === "queued click") await queuedOldClick();
+    if (outcome === "success") paste.resolve({ ok: true, timing: { tabId: 41 } });
+    else paste.reject(new Error("Extension context invalidated"));
+    await flow;
+    assert.ok(!oldWorld.document.getElementById("context-generator-fallback-modal"),
+      "The invalidated content world must not resurrect a dead Copy Context button.");
+    assert.equal(replacement.getAttribute("aria-hidden"), "false", "The old reply must not dismiss the replacement handoff.");
+    assert.deepEqual(clipboard, [], "A click on an invalidated old button must not copy its old carry.");
+    assert.equal(messages.includes("CANCEL_TRANSFER"), false);
+  }
+});
+
+clockTest("recovery recreates orphaned copy controls after extension reload", async () => {
+  const clipboard = [];
+  const hooks = loadPlatformContent([], "chatgpt.com", { clipboardWrite: async text => clipboard.push(text) });
+  installRecoveryDialogDom(hooks);
+  // DOM nodes are shared across worlds, but their JS handlers and owner
+  // properties are not. A stale dialog can have a valid ID and variant.
+  const oldModal = hooks.document.createElement("div");
+  oldModal.id = "context-generator-fallback-modal";
+  oldModal.dataset.variant = "default";
+  const oldButton = hooks.document.createElement("button");
+  oldButton.id = "context-generator-fallback-copy";
+  const oldTextarea = hooks.document.createElement("textarea");
+  oldTextarea.id = "context-generator-fallback-text";
+  for (const part of ["title", "desc"]) {
+    const node = hooks.document.createElement("div");
+    node.id = "context-generator-fallback-" + part;
+    oldModal.appendChild(node);
+  }
+  oldModal.appendChild(oldTextarea);
+  oldModal.appendChild(oldButton);
+  hooks.document.body.appendChild(oldModal);
+
+  const copy = showDestinationPasteRecovery(hooks, "new-recovery", "New transfer summary");
+  copy.click();
+  await new Promise(setImmediate);
+  assert.deepEqual(clipboard, ["New transfer summary"]);
+  assert.ok(copy !== oldButton, "A fresh recovery must not reuse a button from another extension world.");
+  assert.equal(oldModal.isConnected, false);
+});
 
 clockTest("destination recovery retires the full dialog before copying in a different chat or after cancellation", async () => {
   const observations = [];
@@ -10853,4 +10929,3 @@ clockTest("ChatGPT provisional alias already committed when the paste observer s
   assert.deepEqual(counts, [0, 2]);
   hooks.dispatchReload();
 });
-
