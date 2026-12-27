@@ -226,8 +226,29 @@ chrome.tabs.onRemoved?.addListener((tabId) => {
   return recordUserCancelledTransfersForTab(tabId).catch(() => {});
 });
 
+// A failed background paste may reveal its already-open tab only while the
+// user has stayed on the source. Remember a switch even if they come back.
+chrome.tabs.onActivated?.addListener(({ tabId, windowId }) => {
+  for (const operation of transferOperations.values()) {
+    const reveal = operation.pasteCheckpoint?.failureReveal;
+    if (reveal && (windowId !== reveal.windowId || tabId !== operation.sourceTabId)) reveal.departed = true;
+  }
+});
+chrome.windows?.onFocusChanged?.addListener(windowId => {
+  for (const operation of transferOperations.values()) {
+    const reveal = operation.pasteCheckpoint?.failureReveal;
+    if (reveal && windowId !== reveal.windowId) reveal.departed = true;
+  }
+});
+
 chrome.tabs.onUpdated?.addListener((tabId, changeInfo) => {
   if (changeInfo.url || changeInfo.status === "loading") openSourceRepairs.delete(tabId);
+  if (changeInfo.url) {
+    for (const operation of transferOperations.values()) {
+      const reveal = operation.pasteCheckpoint?.failureReveal;
+      if (reveal?.tabId === tabId && !sameDestinationLanding(reveal.url, changeInfo.url)) reveal.departed = true;
+    }
+  }
   if (changeInfo.url || changeInfo.status) {
     for (const operation of transferOperations.values()) {
       const landing = operation.closeOnEscape.get(tabId);
@@ -421,6 +442,7 @@ async function waitForTransferWork(work, operation) {
 async function checkDestinationTransfer(transferId, sourceTabId, destinationUrl) {
   const operation = transferOperations.get(transferId);
   checkTransferOperation(operation);
+  if (operation?.unconfirmedPasteTabId) throw createTransferCancelledError();
   // Destination work can survive a worker restart. Recheck the source rather
   // than treating a lost in-memory cancellation token as permission to paste.
   if (!Number.isInteger(sourceTabId) || (operation && operation.sourceTabId !== sourceTabId)) {
@@ -430,6 +452,7 @@ async function checkDestinationTransfer(transferId, sourceTabId, destinationUrl)
   try { source = await chrome.tabs.get(sourceTabId); }
   catch { throw createTransferCancelledError(); }
   checkTransferOperation(operation);
+  if (operation?.unconfirmedPasteTabId) throw createTransferCancelledError();
   if (operation) checkSourceChatForWrite(operation, source);
   else {
     // A restarted worker no longer knows the selected URL. Ask the original
@@ -3018,6 +3041,16 @@ async function transferToDestination(destinationId, text, preparedTabId = null, 
   } catch (error) {
     if (error.code === "paste_unconfirmed" && trace.operation?.pasteCheckpoint) {
       trace.operation.unconfirmedPasteTabId = trace.operation.pasteCheckpoint.tabId;
+      if (isLostPasteReply(trace, error)) {
+        // A lost reply may leave the receiver running. Revoke its automatic
+        // write guard without touching any existing draft or its Copy Summary.
+        const tabId = trace.operation.unconfirmedPasteTabId;
+        if (trace.operation.tabIds.has(tabId) && trace.operation.createdTabIds.has(tabId)) {
+          try { chrome.tabs.sendMessage(tabId, { type: "CANCEL_TRANSFER", transferId, preservePasteBackup: true },
+            { frameId: 0 }).catch(() => {}); } catch {}
+        }
+        await revealUnconfirmedBackgroundDestination(trace);
+      }
     }
     globalThis.CapTransferDiagnostics?.update(trace.diagnostics, { delivery_ms: Math.round(nowMs() - trace.startedAt) });
     if (!trace.diagnostics.error_code) globalThis.CapTransferDiagnostics?.failure(trace.diagnostics, error, "background", nowMs() - trace.startedAt);
@@ -3026,6 +3059,47 @@ async function transferToDestination(destinationId, text, preparedTabId = null, 
     recordDeliveryDiagnostics(transferId, destinationId, sourceTab, trace.diagnostics);
     throw error;
   }
+}
+
+function isLostPasteReply(trace, error) {
+  return ["message_reply_missing", "message_reply_invalid", "message_transport_failed", "message_timeout"].includes(error.diagnosticCode)
+    && ["missing", "invalid", "transport_failed", "timeout"].includes(trace.diagnostics.message_reply);
+}
+
+async function revealUnconfirmedBackgroundDestination(trace) {
+  const operation = trace.operation;
+  const checkpoint = operation?.pasteCheckpoint;
+  const reveal = checkpoint?.failureReveal;
+  // A native lost/invalid reply is not permission to re-paste. If the
+  // destination was already revealed (e.g. ChatGPT), leave it alone.
+  if (!reveal?.armed || reveal.departed || checkpoint.reloadRelease) return;
+  const deadline = Math.min(trace.deadlineAt || Infinity, Date.now() + 1000);
+  const eligible = () => transferOperations.get(operation.transferId) === operation
+    && operation.pasteCheckpoint === checkpoint && !reveal.departed
+    && operation.tabIds.has(reveal.tabId) && operation.createdTabIds.has(reveal.tabId)
+    && Date.now() < deadline && !operation.controller.signal.aborted;
+  const matches = (source, target, window) => eligible() && source?.active === true
+    && !sourceChatDeparted(operation, source) && source.windowId === reveal.windowId
+    && window?.focused === true && target?.active === false && target.windowId === reveal.windowId
+    && !target.pendingUrl && sameDestinationLanding(reveal.url, target.url);
+  const readTabs = () => Promise.all([chrome.tabs.get(operation.sourceTabId), chrome.tabs.get(reveal.tabId),
+    chrome.windows.get(reveal.windowId)]);
+  let timer;
+  try {
+    await Promise.race([(async () => {
+      if (!matches(...await readTabs())) return;
+      const reply = await sendMessageBeforeDeadline(operation.sourceTabId, {
+        type: "CHECK_SOURCE_CHAT_OWNER", transferId: operation.transferId, forUnconfirmedReveal: true
+      }, deadline, "source copy recovery", operation, { frameId: 0 });
+      if (reply?.ownsSourceChat !== true || !matches(...await readTabs())) return;
+      checkTransferOperation(operation);
+      // Do not focus a window or open another tab. Visibility reveals the
+      // existing destination's Copy Summary if its original receiver survived;
+      // otherwise the source error still leaves its own copy available.
+      await chrome.tabs.update(reveal.tabId, { active: true });
+    })(), new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, deadline - Date.now())); })]);
+  } catch { /* Optional presentation must not replace the original failure. */ }
+  finally { clearTimeout(timer); }
 }
 
 async function transferToDestinationObserved(
@@ -3767,7 +3841,14 @@ async function pasteIntoDestinationTab(
   const reloadUrl = destinationId === "deepseek" && operation?.createdTabIds.has(tabId) ? deepSeekReloadLandingUrl(currentTab) : null;
   const checkpoint = operation ? (operation.pasteCheckpoint = {
     tabId, destinationId, trace, textChars: text.length, startedAt: Date.now(), seen: new Set(), lastIndex: -1, events: [],
-    reloadUrl
+    reloadUrl,
+    // DeepSeek normally pastes inactive; a lost reply used to leave its
+    // existing destination (and pending visibility-bound backup) hidden.
+    failureReveal: !destination.focusBeforePaste && !trace?.localDirect
+      && operation.createdTabIds.has(tabId) && currentTab.active === false
+      && Number.isInteger(currentTab.windowId) && isDestinationLandingUrl(currentTab.url, destinationId)
+      && chrome.tabs.onActivated && chrome.windows?.onFocusChanged && chrome.windows.get
+      ? { tabId, url: currentTab.url, windowId: currentTab.windowId, departed: false } : null
   }) : null;
   try {
     const dispatch = () => sendMessageWhenReady(
@@ -3990,7 +4071,10 @@ async function sendMessageWhenReady(tabId, message, timeoutMs, name, trace = nul
     if (alreadyTried && beforeRetry) await beforeRetry();
     alreadyTried = true;
     try {
-      await checkTransferSource(trace?.operation);
+      const source = await checkTransferSource(trace?.operation);
+      const reveal = message.type === "PASTE_CONTEXT" && trace?.operation?.pasteCheckpoint?.failureReveal;
+      if (reveal && reveal.armed === undefined)
+        reveal.armed = source?.active === true && source.windowId === reveal.windowId && !reveal.departed;
       const response = await sendMessageBeforeDeadline(tabId, message, deadline, name, trace?.operation, null, trace);
       checkTransferOperation(trace?.operation);
       if (message.type === "PASTE_CONTEXT" && typeof response?.ok !== "boolean") {

@@ -6,6 +6,16 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-27
 
+### Keep the selected destination available after a lost paste reply (#645)
+
+- A real DeepSeek-to-ChatGPT transfer prepared its complete local carry but lost the paste reply after roughly 32 seconds of searching for an editor. The exact reason the receiver disappeared remains unknown.
+- Do not replay after an uncertain acknowledgement. Stop remaining automatic writing in the owned destination while preserving its existing Copy Summary and any draft.
+- ChatGPT and other already-revealed destinations stay selected. A lost reply from a normally background DeepSeek paste may reveal the exact existing tab, allowing its pending copy notice to appear.
+- Require unchanged source and destination, source ownership, source tab selection, the same focused window, and the original deadline. A tab/window switch, changed destination, cancellation or dismissed source copy prevents a late reveal.
+- Source Copy Context remains available unless the user explicitly dismissed it or left the original chat. A missing receiver cannot restore its destination notice; no new tab or replacement write is attempted.
+- Eight synthetic worker-to-content scenarios verify the recovery and the no-focus cases; the original incident's live browser was not reproduced. Required CI retains the regression cases.
+
+
 ### Preserve healthy multipart work after interrupted request dispatch (#521)
 
 - On a 3.49M-unit transfer, two part requests exhausted their normal retry with a pre-header fetch failure; the worker then cancelled five concurrent siblings and could only offer the full transcript for manual copy.
