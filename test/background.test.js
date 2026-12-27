@@ -534,7 +534,7 @@ test("gzip starts only above the byte ceiling and preserves the #521 transcript 
   assert.equal(calls, cases.length);
 });
 
-test("compressed capacity fallback keeps the original and never repeats ambiguous failures", async () => {
+test("compressed fallback keeps the original on size and network failures only", async () => {
   const input = " \r\n" + "漢".repeat(1500000) + "x".repeat(600000) + "\r\n ";
   for (const [response, split] of [
     [new Response(null, { status: 415 }), true],
@@ -546,7 +546,7 @@ test("compressed capacity fallback keeps the original and never repeats ambiguou
     [Response.json({ code: "summary_failed", contextLengthExceeded: true }, { status: 413 }), true],
     [new Response(null, { status: 502 }), false],
     [new Response(null, { status: 429 }), false],
-    [null, false]
+    [null, true]
   ]) {
     let calls = 0, parts = 0;
     const send = loadBackgroundForSummaryTest(async (_url, request) => {
@@ -621,6 +621,71 @@ test("expanded ordinary summaries split once for typed body, legacy, and pre-out
   }
 });
 
+test("large pre-answer network failures switch once to exact signed parts within the original deadline", async () => {
+  const text = " \r\n" + "x".repeat(1500000) + " \r\n";
+  const deadline = Date.now() + 350000;
+  for (const fail of [
+    () => { throw new TypeError("Failed to fetch"); },
+    () => { throw new DOMException("Timed out", "TimeoutError"); },
+    () => new Response(null, { status: 504 }),
+    () => ({ ok: true, status: 200, json: async () => { throw new TypeError("network error"); } }),
+    () => streamedSummaryEvents({ type: "result", data: { ok: false, status: 502, code: "summary_failed", retryAsParts: true } })
+  ]) {
+    let ordinary = 0, parts = 0;
+    const send = loadBackgroundForSummaryTest(async (_url, request) => {
+      assert.match(request.headers.Accept, /cap-network-parts=1/);
+      ordinary++;
+      return fail();
+    });
+    send.stubLargeSummary(async (original, _id, until) => {
+      assert.ok(original === text);
+      assert.equal(until, deadline);
+      parts++;
+      return { summary: "Recovered" };
+    });
+    assert.equal((await send(text, deadline)).summary, "Recovered");
+    assert.deepEqual([ordinary, parts], [1, 1]);
+  }
+});
+
+test("a broken large stream falls back only before nonblank text, even across resets", async () => {
+  for (const [frame, shouldSplit] of [
+    [{ type: "delta", text: "   " }, true],
+    [{ type: "delta", text: "partial" }, false],
+    [{ type: "result", data: { summary: "complete but unread EOF" } }, false]
+  ]) {
+    let parts = 0, reads = 0;
+    const send = loadBackgroundForSummaryTest(async () => ({
+      status: 200, ok: true, headers: new Headers({ "content-type": "application/x-ndjson" }),
+      body: { getReader: () => ({
+        async read() {
+          if (reads++) throw new TypeError("network error");
+          return { done: false, value: new TextEncoder().encode(JSON.stringify(frame) + "\n" +
+            (frame.type === "delta" ? '{"type":"reset"}\n' : "")) };
+        }, cancel: async () => {}, releaseLock() {}
+      }) }
+    }));
+    send.stubLargeSummary(async () => { parts++; return { summary: "Recovered" }; });
+    assert.equal((await send("x".repeat(2000001))).ok, shouldSplit);
+    assert.equal(parts, Number(shouldSplit));
+  }
+});
+
+test("the large silent timeout leaves room for parts but never extends an exhausted transfer", async () => {
+  for (const remaining of [360000, 200000]) {
+    let now = Date.now(), parts = 0;
+    class Clock extends Date { static now() { return now; } }
+    const send = loadBackgroundForSummaryTest(async () => {
+      now += 180001;
+      throw new TypeError("fetch failed");
+    }, { clock: Clock });
+    send.stubLargeSummary(async () => { parts++; return { summary: "Recovered" }; });
+    const result = await send("x".repeat(2000001), now + remaining);
+    assert.equal(parts, remaining === 360000 ? 1 : 0);
+    if (!parts) assert.equal(result.diagnostics.error_code, "summary_timeout");
+  }
+});
+
 test("expanded ordinary failures never split on untyped errors, after output, or take a body-read retry", async () => {
   const text = "x".repeat(2000001);
   for (const [kind, respond] of [
@@ -634,7 +699,8 @@ test("expanded ordinary failures never split on untyped errors, after output, or
       { type: "delta", text: "Partial provider output" }, { type: "reset" },
       { type: "result", data: { ok: false, status: 413, code: "summary_failed", contextLengthExceeded: true } }
     )],
-    ["interrupted body", () => ({ ok: true, status: 200, json: async () => { throw new TypeError("network error"); } })]
+    ["malformed body", () => new Response("broken json")],
+    ["quota despite retry flag", () => Response.json({ code: "rate_limited", retryAsParts: true }, { status: 429 })]
   ]) {
     let ordinary = 0, parts = 0;
     const send = loadBackgroundForSummaryTest(async () => { ordinary++; return respond(); });
