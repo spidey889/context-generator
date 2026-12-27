@@ -17,6 +17,13 @@ const code = new vm.Script(
   + source.match(/  const DOM_CAPTURE_MIN_ALLOWANCE_MS = .+;/)[0] + "\n"
   + source.match(/  const DOM_CAPTURE_MAX_ALLOWANCE_MS = .+;/)[0] + "\n"
   + source.match(/  const MAX_PICKER_PREFETCH_CANDIDATES = .+;/)[0] + "\n"
+  + source.match(/  const PASTE_STABILITY_MS = .+;/)[0] + "\n"
+  + source.match(/  const CHATGPT_PASTE_RETRY_TIMEOUT_MS = .+;/)[0] + "\n"
+  + source.match(/  const CHATGPT_PASTE_VERIFY_TIMEOUT_MS = .+;/)[0] + "\n"
+  + sliceBetween("  const AUTHORED_TURN_ROLE_SELECTOR = ", "  const PROMPT_SUGGESTION_SELECTOR = ")
+  + sliceBetween("  const PLATFORMS = {", "  const currentPlatform = getCurrentPlatform();")
+  + "\nObject.assign(currentPlatform, PLATFORMS[currentPlatform.id], { ...currentPlatform });\n"
+  + sliceBetween("  const userTurnRoleSelectors = ", "  const authoredTurnBoundarySelector = ")
   + sliceBetween("  const GENERIC_CONVERSATION_SELECTORS = [", "  const FALLBACK_CONVERSATION_ROOT_SELECTORS = [")
   + sliceBetween("  function getConversationCandidateSelector(", "  function getConversationTurns(")
   + sliceBetween("  function remoteFeatureDisabled(", "  function removeRemoteDisabledOrb(")
@@ -43,7 +50,7 @@ function loadTransferFlow({ document, currentPlatform, ...overrides } = {}) {
     pickerJsonCapture: null, pendingJsonCapture: Promise.resolve(), instanceActive: true,
     chatGptDebugSequence: 0,
     document: { getElementById: () => null, querySelectorAll: () => [], ...document },
-    currentPlatform: { conversationSelectors: [], ...currentPlatform },
+    currentPlatform: { id: "chatgpt", ...currentPlatform },
     startHandoffCapturePresentation() {},
     getConversationTurns: () => [],
     isSourceReplyInProgress: () => false,
