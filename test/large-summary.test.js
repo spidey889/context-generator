@@ -745,7 +745,8 @@ test("strict rejection durably logs the original part or final step exactly once
   const observations = [];
   setup(t, async (url, options) => {
     if (url === "https://edge.invalid/failures") {
-      observations.push(JSON.parse(options.body).event);
+      const envelope = JSON.parse(options.body);
+      if (envelope.kind === "provider_failure") observations.push(envelope.event);
       return new Response(null, { status: 204 });
     }
     return new Response(JSON.stringify({ choices: [{ message: { content: usefulSummary }, finish_reason: "length" }] }),
@@ -846,4 +847,103 @@ test("only NVIDIA allows collection on both summary routes", () => {
   assert.equal(unrelated.provider.data_collection, "deny");
   assert.equal(unrelated.temperature, 0.1);
   assert.equal(shared.getConfiguredSummaryRoutes({ openrouterApiKey: "test", largeInput: true })[0].model, model);
+});
+
+
+test("validated consented multipart request records the actual provider dispatch even if the client disconnects", async t => {
+  const events = []; let started;
+  const dispatched = new Promise(r => { started=r; });
+  setup(t, async (url,options) => {
+    if (url === "https://example.invalid/telemetry") {
+      const envelope=JSON.parse(options.body);
+      if(envelope.kind==="multipart_checkpoint") events.push(envelope.event);
+      return new Response(null,{status:204});
+    }
+    started(); return new Promise((_,reject)=> options.signal.addEventListener("abort",()=>reject(options.signal.reason),{once:true}));
+  });
+  process.env.SUPABASE_TELEMETRY_FUNCTION_URL="https://example.invalid/telemetry";
+  process.env.SUPABASE_TELEMETRY_PUBLISHABLE_KEY="test-only";
+  process.env.TELEMETRY_RELAY_SECRET="test-only-012345678901234567890123456789";
+  const req=request({conversation:"PRIVATE",large:{...metadata,index:1,offset:650000},telemetry});
+  req.query={cc_try:"3",other:"PRIVATE"};
+  const res=response(),run=handler(req,res);
+  await dispatched;
+  assert.ok(events.some(e=>e.rank===1 && e.client_try===3 && e.part_index===1));
+  assert.ok(events.some(e=>e.openrouter_dispatched));
+  res.destroyed=true;res.emit("close");await run;
+  assert.equal(events.at(-1).outcome,"disconnected");
+  assert.equal(events.at(-1).primary_dispatched,false);
+  assert.equal(new Set(events.map(e=>e.request_id)).size,1);
+  assert.doesNotMatch(JSON.stringify(events),/PRIVATE|http:|https:|install_id|conversation|attempt_id/);
+  events.length=0;
+  const disabled=request({conversation:"PRIVATE",large:{...metadata,index:1,offset:650000}});
+  process.env.OPENROUTER_ENABLED="false";
+  await handler(disabled,response());assert.deepEqual(events,[]);
+});
+// Exercise the exported Node handler over a real HTTP response. Only the
+// provider/sink and Vercel's documented request context are synthetic: the
+// installed SDK itself must register an unfinished promise before any response.
+test("multipart checkpoint lifetime is registered before response and outlives a slow terminal write", { timeout: 10000 }, async t => {
+  const { createServer } = require("node:http");
+  const { once } = require("node:events");
+  const { AsyncLocalStorage } = require("node:async_hooks");
+  const actualFetch = global.fetch, context = new AsyncLocalStorage();
+  const key = Symbol.for("@vercel/request-context"), previous = globalThis[key];
+  globalThis[key] = { get: () => context.getStore() };
+  t.after(() => { if (previous === undefined) delete globalThis[key]; else globalThis[key] = previous; });
+  const registered = [], writes = [];
+  let releaseTerminal, handlerFinished = false, lifetimeSettled = false;
+  const terminalGate = new Promise(resolve => { releaseTerminal = resolve; });
+  setup(t, async (url, options) => {
+    if (url !== "https://example.invalid/telemetry") return new Response(JSON.stringify({ choices: [{ message: { content: usefulSummary }, finish_reason: "stop" }] }), { status: 200 });
+    const envelope = JSON.parse(options.body);
+    if (envelope.kind === "multipart_checkpoint") {
+      writes.push({ ...envelope.event, registered: registered.length });
+      if (envelope.event.outcome) await terminalGate;
+    }
+    return new Response(null, { status: 204 });
+  });
+  process.env.SUPABASE_TELEMETRY_FUNCTION_URL = "https://example.invalid/telemetry";
+  process.env.SUPABASE_TELEMETRY_PUBLISHABLE_KEY = "test-only";
+  process.env.TELEMETRY_RELAY_SECRET = "test-only-012345678901234567890123456789";
+  const executions = [];
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    req.body = JSON.parse(Buffer.concat(chunks));
+    req.query = Object.fromEntries(new URL(req.url, "http://localhost").searchParams);
+    res.status = function (code) { this.statusCode = code; return this; };
+    res.json = function (body) { this.setHeader("Content-Type", "application/json"); this.end(JSON.stringify(body)); return this; };
+    context.run({ waitUntil(promise) {
+      registered.push({ promise, responseStarted: res.headersSent || res.writableEnded });
+      promise.then(() => { lifetimeSettled = true; });
+    } }, () => {
+      // Just like a raw Node HTTP listener, do not await a return value before
+      // delivering its response. The request-scoped waitUntil owns the drain.
+      executions.push(handler(req, res).then(() => { handlerFinished = true; }));
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const req = request({ conversation: "synthetic input", large: metadata, telemetry });
+    const got = await actualFetch(`http://127.0.0.1:${server.address().port}/api/large-summary?cc_try=3`, {
+      method: req.method, headers: req.headers, body: JSON.stringify(req.body) });
+    assert.equal(got.status, 200);
+    assert.ok((await got.json()).summary.startsWith(usefulSummary));
+    await Promise.all(executions);
+    assert.equal(handlerFinished, true);
+    assert.equal(registered.length, 1);
+    assert.equal(registered[0].responseStarted, false);
+    assert.equal(lifetimeSettled, false);
+    assert.deepEqual(writes.map(e => [e.rank, e.registered, e.client_try]), [[1,1,3],[2,1,3],[3,1,3]]);
+    assert.equal(writes.at(-1).outcome, "ok");
+    releaseTerminal();
+    await registered[0].promise;
+    assert.equal(lifetimeSettled, true);
+  } finally {
+    releaseTerminal();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
 });

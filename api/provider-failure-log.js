@@ -1,5 +1,6 @@
 const { randomUUID } = require("node:crypto");
 const { validate } = require("../supabase/functions/_shared/provider-failure");
+const { validate: validateCheckpoint } = require("../supabase/functions/_shared/multipart-checkpoint");
 
 // Start writes immediately, overlap them with fallback work, then await them
 // before ending the response. Detached promises can be lost in serverless runs.
@@ -9,11 +10,11 @@ function createProviderFailureLog({ attemptId, telemetry, fetchImpl = (...args) 
   const key = process.env.SUPABASE_TELEMETRY_PUBLISHABLE_KEY;
   const secret = process.env.TELEMETRY_RELAY_SECRET;
   const configured = url && key && secret && Buffer.byteLength(secret, "utf8") >= 32;
-  const requestId = randomUUID(), pending = [];
+  const requestId = randomUUID(), pending = [], checkpointWrites = [];
   let configurationReported = false;
   let capacityReported = false;
   const report = reason => warn("cap_context_provider_failure_log", { reason, request_id: requestId });
-  async function deliver(event) {
+  async function deliver(kind, event) {
     const controller = new AbortController();
     const deadline = Date.now() + timeoutMs;
     let timer;
@@ -27,7 +28,7 @@ function createProviderFailureLog({ attemptId, telemetry, fetchImpl = (...args) 
           const response = await Promise.race([fetchImpl(url, { method: "POST", redirect: "error",
             signal: AbortSignal.any([controller.signal, attemptController.signal]),
             headers: { "Content-Type": "application/json", apikey: key, "X-Cap-Context-Relay": secret },
-            body: JSON.stringify({ kind: "provider_failure", event, ...(telemetry ? { context: telemetry } : {}) }) }), new Promise((_, reject) => {
+            body: JSON.stringify({ kind, event, ...(telemetry ? { context: telemetry } : {}) }) }), new Promise((_, reject) => {
             attemptTimer = setTimeout(() => { attemptController.abort(); reject(new Error("attempt_timeout")); },
               attempt === 0 ? Math.min(2000, Math.ceil(timeoutMs / 2), remainingMs) : remainingMs);
           })]);
@@ -49,6 +50,13 @@ function createProviderFailureLog({ attemptId, telemetry, fetchImpl = (...args) 
     finally { clearTimeout(timer); }
   }
   return {
+    requestId,
+    // Snapshots have their own hard bound (receipt, three dispatch flags, terminal).
+    checkpoint(event) {
+      if (!telemetry || !configured || !validateCheckpoint(event)) return;
+      if (checkpointWrites.length < 5) checkpointWrites.push(deliver("multipart_checkpoint",event));
+    },
+    async flushCheckpoints() { await Promise.allSettled(checkpointWrites); },
     record(observation) {
       // A diagnosis belongs to a real transfer. Never invent a transfer/user
       // for older callers that supplied no transfer identity.
@@ -68,7 +76,7 @@ function createProviderFailureLog({ attemptId, telemetry, fetchImpl = (...args) 
         environment: ["production", "preview", "development"].includes(process.env.VERCEL_ENV) ? process.env.VERCEL_ENV : "development",
         ...(attemptId ? { attempt_id: attemptId } : {}), occurred_at: new Date().toISOString() });
       if (!event) { report("invalid_observation"); return; }
-      pending.push(deliver(event));
+      pending.push(deliver("provider_failure",event));
     },
     async flush() { await Promise.allSettled(pending); }
   };

@@ -2246,6 +2246,8 @@ function makeSummaryResponseFailure(debug, error, attempt, requestSignal, reques
     if (Number.isFinite(value)) record[key] = Math.max(0, Math.min(2147483647, Math.round(value)));
   }
   for (const key of ["eof", "final_result"]) if (typeof debug[key] === "boolean") record[key] = debug[key];
+  if (["part","final"].includes(debug.large_phase)) Object.assign(record, { part_index: debug.part_index,
+    part_total: debug.part_count, request_attempt: debug.attempt, summary_phase: debug.large_phase });
   if (error?.summaryServiceFailure) {
     record.service_code = contract.summaryResponseFailureSchema.service_code.values.includes(error.code) ? error.code : "other";
     if (Number.isInteger(error.status) && error.status >= 100 && error.status <= 599) record.service_status = error.status;
@@ -2433,7 +2435,7 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
           const controller = new AbortController();
           const diagnostics = { version: 1, last_operation: "summary_request" };
           const debug = { attempt_id: transferId, started_at: new Date().toISOString(), phase: "request",
-            large_phase: payload.large.phase, part_index: payload.large.index, part_count: payload.large.total, attempt };
+            large_phase: payload.large.phase, part_index: payload.large.index ?? payload.large.total, part_count: payload.large.total, attempt };
           let requestSent = false, responseReceived = false, retryAfterMs = 60000;
           const onAbort = () => controller.abort(requestSignal.reason);
           requestSignal.addEventListener("abort", onAbort, { once: true });
@@ -2460,7 +2462,8 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
             const fetchedAt = nowMs();
             requestCount++;
             requestSent = true;
-            const response = await fetch(SUMMARY_BACKEND_URL.replace(/\/summarize$/, "/large-summary"), {
+            const target = SUMMARY_BACKEND_URL.replace(/\/summarize$/, "/large-summary");
+            const response = await fetch(requestTelemetry ? target + "?cc_try=" + attempt : target, {
               method: "POST", credentials: "omit", redirect: "error", signal: controller.signal,
               headers: { ...localPreviewAuthHeaders(SUMMARY_BACKEND_URL.replace(/\/summarize$/, "/large-summary")), "Content-Type": "application/json", "Accept": "application/x-ndjson",
                 "X-Cap-Context-Client": SUMMARY_CLIENT_HEADER }, body

@@ -21,5 +21,8 @@
     "test:db": "node scripts/check-verified-telemetry-db.js",
     "eval": "node scripts/run-regression-eval.js",
     "gate": "npm test && npm run test:slow && npm run test:db && npm run test:extension-smoke"
+  },
+  "dependencies": {
+    "@vercel/functions": "4.0.8"
   }
 }

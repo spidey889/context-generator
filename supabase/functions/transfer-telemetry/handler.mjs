@@ -2,6 +2,7 @@ import { validateTelemetryPayload } from "./validation.mjs";
 import { lookupNoticeUser } from "./user-notices.mjs";
 import { verifySummaryReceipt } from "../_shared/summary-proof.mjs";
 import "../_shared/provider-failure.js";
+import "../_shared/multipart-checkpoint.js";
 import "../_shared/request-location.js";
 
 const MAX_BODY_BYTES = 24576;
@@ -36,9 +37,13 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
     // extension telemetry cannot submit server-observed provider failures.
     const providerEvent = input?.kind === "provider_failure" && Object.keys(input).every(key => ["kind", "event", "context"].includes(key))
       ? globalThis.CapProviderFailure.validate(input.event) : null;
-    const providerContext = providerEvent && input.context !== undefined ? validateTelemetryPayload(input.context) : null;
-    if (providerEvent && (input.context !== undefined && (!providerContext || providerContext.status !== "started"
-      || providerContext.attempt_id !== providerEvent.attempt_id || providerContext.summary_proof !== undefined
+    const checkpoint = input?.kind === "multipart_checkpoint" && Object.keys(input).every(k => ["kind","event","context"].includes(k))
+      ? globalThis.CapMultipartCheckpoint.validate(input.event) : null;
+    const serverEvent = providerEvent || checkpoint;
+    const providerContext = serverEvent && input.context !== undefined ? validateTelemetryPayload(input.context) : null;
+    if (checkpoint && !providerContext) return failure(400, "invalid_payload");
+    if (serverEvent && (input.context !== undefined && (!providerContext || providerContext.status !== "started"
+      || (providerEvent && providerContext.attempt_id !== providerEvent.attempt_id) || providerContext.summary_proof !== undefined
       || providerContext.summary_confirmed_at !== undefined))) return failure(400, "invalid_payload");
     // Only the authenticated Vercel relay adds location. Keep the public/client
     // diagnostics validator closed so extension payloads cannot supply it.
@@ -47,8 +52,8 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
       input = { ...input, diagnostics: { ...input.diagnostics } };
       delete input.diagnostics.location;
     }
-    const payload = providerEvent ? null : validateTelemetryPayload(input);
-    if (!payload && !providerEvent) return failure(400, "invalid_payload");
+    const payload = serverEvent ? null : validateTelemetryPayload(input);
+    if (!payload && !serverEvent) return failure(400, "invalid_payload");
     if (location !== undefined) {
       const safe = globalThis.CapRequestLocation.validate(location);
       if (!payload || payload.rating !== undefined || payload.follow_up_count !== undefined || !safe) return failure(400, "invalid_payload");
@@ -83,8 +88,8 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
       }) : count !== undefined ? supabase.rpc("record_follow_up_count", {
         p_attempt_id: payload.attempt_id, p_install_id: payload.install_id,
         p_destination_platform: payload.destination_platform, p_count: count
-      }) : supabase.rpc(providerEvent ? "record_provider_failure" : "record_transfer_event", providerEvent ? {
-        p_event: providerEvent,
+      }) : supabase.rpc(checkpoint ? "record_multipart_checkpoint" : providerEvent ? "record_provider_failure" : "record_transfer_event", serverEvent ? {
+        p_event: serverEvent,
         ...(providerContext ? { p_context: providerContext } : {})
       } : {
         p_attempt_id: payload.attempt_id,
@@ -109,7 +114,7 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
         ...(payload.diagnostics ? { p_diagnostics: payload.diagnostics } : {})
       }), rpcTimeoutMs);
       if (error) {
-        if (error.code === "22023") return failure(422, providerEvent ? "invalid_payload" : "attempt_identity_mismatch");
+        if (error.code === "22023") return failure(422, serverEvent ? "invalid_payload" : "attempt_identity_mismatch");
         if (["23514", "23502", "22P02", "22007", "22008"].includes(error.code)) return failure(422, "invalid_payload");
         const configuration = ["42501", "PGRST202", "PGRST301", "PGRST302"].includes(error.code);
         report(configuration ? "database_configuration" : "database_unavailable");
