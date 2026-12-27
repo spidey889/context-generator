@@ -20,6 +20,7 @@ async function checkSummaryResponseDiagnostics(db, sql) {
   delete historicalSchema.large_summary_requests;
   delete historicalSchema.recovery_events;
   const historicalResponseSchema = structuredClone(contract.summaryResponseFailureSchema);
+  for (const key of ["part_index","part_total","request_attempt","summary_phase"]) delete historicalResponseSchema[key];
   historicalResponseSchema.phase.values = historicalResponseSchema.phase.values.filter(value => value !== "request");
   historicalResponseSchema.reason.values = historicalResponseSchema.reason.values.filter(value => value !== "fetch_failed");
   equal((await rows("select public.is_valid_transfer_diagnostics($1::jsonb) valid", [JSON.stringify(report([base]))]))[0].valid, false);

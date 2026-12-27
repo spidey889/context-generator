@@ -387,6 +387,8 @@ GROUP BY day ORDER BY day DESC;
 
 ### Privacy and Latest Run
 
+For consented multipart uploads admitted by the relay, `diagnostics.multipart_server` holds a bounded server-owned snapshot per HTTP invocation: part, optional browser try, dispatch flags, elapsed time and terminal status/outcome. Dispatch means the relay initiated a provider request, not that the provider received it. The server write travels independently of the browser response. The Node relay registers its full trace lifecycle with Vercel `waitUntil` before the first receipt; the final snapshot can finish after the response, within the existing invocation deadline and five-second delivery bound. Missing snapshots are unknown (no consent, validation/admission rejection, logging unavailable or no relay receipt). Older clients have no browser try; do not infer it. Browser failure samples keep their original sample ordinal and separately record actual part and retry. See #521.
+
 Persist only allowlisted metadata in telemetry. Never add transcript or summary text, filenames, raw URLs, account data, IPs, credentials, upstream bodies or arbitrary error strings. Keep [provider diagnostics](api/provider-failure-log.js) separate from user content.
 
 [Latest Run](analysis/index.html) uses the [extension bridge](extension/analysis-bridge.js) in the same browser profile. The local receipt is replaced by the next transfer. Its raw transcript expires after 24 hours and may be absent earlier if storage is full. The receipt does not retain the generated summary. Missing local text cannot establish that capture failed.

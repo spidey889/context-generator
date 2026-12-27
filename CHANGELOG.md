@@ -14,7 +14,17 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - Recovery requires at least the existing 75-second provider budget before the original part deadline. Completed receipts are reused; HTTP/provider errors, timeouts, interrupted bodies, rate limits, final retries, the larger-than-4M policy and raw-text limit remain unchanged.
 - An offline replay with the reported character/byte shape and failure timing through the actual worker and signed handler now preserves all seven accepted parts and reaches a complete merge; an outage with no successful sibling issues no third requests.
 - The exact earlier 2.614M-character / 4.534MB case also enters the same bounded recovery after a compressed single-request failure, without renewing its original deadline.
+- With the independent server checkpoint route, both successful third attempts are labeled as try 3 in the actual HTTP query and the server-owned terminal observation.
 - The underlying live network failure remains unidentified. This mitigates the verified fail-fast behavior without authorizing extra provider routes, a longer deadline or changes to persistent telemetry.
+
+### Trace missing multipart replies (#521)
+
+- A failed browser fetch can have no HTTP status. Older two-sample failure records did not identify the actual part or retry.
+- For consented multipart transfers, keep independent server receipts, provider dispatch flags, and outcomes in the existing transfer diagnostics. No request body, raw error, credential, user ID or URL is added to those snapshots.
+- Browser failure samples distinguish their sample position from the actual part and try (1–3). Older workers still work without supplying the try number.
+- Vercel `waitUntil` is registered before the first receipt so the final database snapshot remains scheduled even after the response closes. The summary does not wait for checkpoint writes.
+- A missing server receipt is unknown, not proof of a network failure. Dispatch is not proof the provider accepted an upload.
+- Apply the additive DB migration and deploy Edge, then relay, before distributing the extension. This does not retry or fix the historical transport failure.
 
 ### Recover silent single-request failures before any answer
 

@@ -280,7 +280,7 @@ test("large requests use the verified input count when the optional telemetry sn
 test("background uses only the separate endpoint and persists only a complete final receipt", async () => {
   const requests = [];
   const state = backgroundFixture(async (url, options) => {
-    assert.equal(url, "https://context-generator-five.vercel.app/api/large-summary");
+    assert.equal(url, "https://context-generator-five.vercel.app/api/large-summary?cc_try=1");
     assert.equal(options.credentials, "omit"); assert.equal(options.redirect, "error");
     const payload = JSON.parse(options.body); requests.push(payload);
     assert.equal(payload.telemetry.character_count, 2000001);
@@ -373,6 +373,9 @@ clockTest("large fetch failures retain safe dispatch evidence before local recov
     assert.equal(record.error_type, "TypeError");
     assert.equal(record.http_status, undefined);
     assert.equal(record.aborted, false);
+    assert.equal(record.summary_phase, "part");
+    assert.equal(record.request_attempt, 1);
+    assert.ok(record.part_index >= 0 && record.part_index < record.part_total);
     return true;
   });
   assert.equal(state.checkpoints.filter(report => report.diagnostics.summary_response_failures).length, 2,
@@ -748,12 +751,23 @@ clockTest("incident #521: recover only two exhausted transport parts and finish 
     const handler = require("../api/large-summary"), protocol = require("../api/large-summary-protocol");
     const { resetRequestSecurityForTests } = require("../api/request-security");
     const { EventEmitter } = require("node:events");
+    const { AsyncLocalStorage } = require("node:async_hooks");
+    const checkpointContract = require("../supabase/functions/_shared/multipart-checkpoint");
+    const lifecycle = new AsyncLocalStorage(), lifetimes = [], checkpointEvents = [];
+    const contextKey = Symbol.for("@vercel/request-context"), oldContext = globalThis[contextKey];
+    globalThis[contextKey] = { get: () => lifecycle.getStore() };
+    t.after(() => {
+      if (oldContext === undefined) delete globalThis[contextKey]; else globalThis[contextKey] = oldContext;
+    });
     const originalEnv = { ...process.env }, secret = "offline-audit-signing-secret-minimum-length";
     Object.assign(process.env, {
       TELEMETRY_SIGNING_KEY: secret, OPENROUTER_API_KEY: "offline-fixture", OPENROUTER_ENABLED: "true",
-      LARGE_SUMMARY_ENABLED: "true", TOKENHARBOR_ENABLED: "false"
+      LARGE_SUMMARY_ENABLED: "true", TOKENHARBOR_ENABLED: "false",
+      SUPABASE_TELEMETRY_FUNCTION_URL: "https://edge.invalid/telemetry",
+      SUPABASE_TELEMETRY_PUBLISHABLE_KEY: "synthetic-only",
+      TELEMETRY_RELAY_SECRET: "synthetic-relay-secret-at-least-32-bytes"
     });
-    for (const key of ["TOKENHARBOR_API_KEY", "TOKENHARBOR_BACKUP_API_KEY", "SUPABASE_TELEMETRY_FUNCTION_URL"])
+    for (const key of ["TOKENHARBOR_API_KEY", "TOKENHARBOR_BACKUP_API_KEY"])
       delete process.env[key];
     handler.__test.resetRateLimit(); resetRequestSecurityForTests();
     t.after(() => {
@@ -771,7 +785,17 @@ clockTest("incident #521: recover only two exhausted transport parts and finish 
       if (signal.aborted) stop();
     });
     t.mock.method(globalThis, "fetch", async (url, options) => {
-      assert.equal(new URL(url).hostname, "openrouter.ai", "Only the synthetic provider is reachable.");
+      if (url === "https://edge.invalid/telemetry") {
+        const envelope = JSON.parse(options.body);
+        assert.equal(envelope.context.attempt_id, transferId);
+        assert.equal(envelope.context.character_count, input.length);
+        if (envelope.kind === "multipart_checkpoint") {
+          assert.ok(checkpointContract.validate(envelope.event));
+          checkpointEvents.push(envelope.event);
+        } else assert.equal(envelope.kind, "provider_failure");
+        return new Response(null, { status: 204 });
+      }
+      assert.equal(new URL(url).hostname, "openrouter.ai", "Only the synthetic provider or telemetry sink is reachable.");
       const payload = JSON.parse(options.body);
       providerSizes.push(Buffer.byteLength(options.body));
       const text = JSON.parse(payload.messages[1].content).conversation;
@@ -782,13 +806,16 @@ clockTest("incident #521: recover only two exhausted transport parts and finish 
       }] });
     });
     const state = backgroundFixture(async (url, options) => {
-      assert.equal(url, "https://context-generator-five.vercel.app/api/large-summary");
+      const target = new URL(url);
+      assert.equal(target.origin + target.pathname, "https://context-generator-five.vercel.app/api/large-summary");
+      const clientTry = Number(target.searchParams.get("cc_try"));
       const payload = JSON.parse(options.body), bytes = Buffer.byteLength(options.body);
       requests.push({ phase: payload.large.phase, index: payload.large.index ?? payload.large.total,
-        bytes, at: Date.now() });
+        bytes, at: Date.now(), clientTry });
       if (payload.large.phase === "part") {
         const index = payload.large.index, tries = (attempts.get(index) || 0) + 1;
         attempts.set(index, tries);
+        assert.equal(clientTry, tries, "The HTTP query identifies the actual part attempt, including recovery.");
         if (index < 2 && tries < 3) {
           await wait(tries === 1 ? (index ? 1564 : 1301) : (index ? 39131 : 21355), options.signal);
           throw new TypeError("SYNTHETIC_FETCH_FAILURE");
@@ -797,7 +824,7 @@ clockTest("incident #521: recover only two exhausted transport parts and finish 
       }
       const headers = { ...options.headers, origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "content-length": String(bytes), "x-forwarded-for": "203.0.113.8" };
-      const req = { method: "POST", body: options.body, headers };
+      const req = { method: "POST", body: options.body, headers, query: Object.fromEntries(target.searchParams) };
       assert.equal(protocol.validateRequest(req).ok, true);
       const res = Object.assign(new EventEmitter(), {
         statusCode: 200, headers: {}, chunks: [], writableEnded: false, destroyed: false,
@@ -808,7 +835,7 @@ clockTest("incident #521: recover only two exhausted transport parts and finish 
         end(chunk) { if (chunk) this.chunks.push(chunk); this.writableEnded = true; },
         json(body) { this.end(JSON.stringify(body)); this.headers["content-type"] = "application/json"; return this; }
       });
-      await handler(req, res);
+      await lifecycle.run({ waitUntil: promise => lifetimes.push(promise) }, () => handler(req, res));
       return new Response(res.chunks.join(""), { status: res.statusCode, headers: res.headers });
     });
     state.sandbox.getPreparedSummaryTelemetry = () => ({
@@ -821,6 +848,16 @@ clockTest("incident #521: recover only two exhausted transport parts and finish 
     assert.deepEqual([...attempts.entries()].sort((a, b) => a[0] - b[0]), [[0,3],[1,3],[2,1],[3,1],[4,1],[5,1],[6,1]]);
     assert.ok(requests.filter(r => r.phase === "part" && r.index < 2).slice(-2).every(r => r.at >= started + 60000));
     assert.equal(requests.at(-1).phase, "final");
+    assert.equal(requests.at(-1).clientTry, 1);
+    await Promise.all(lifetimes);
+    assert.equal(lifetimes.length, 8, "Only admitted requests register a server checkpoint lifetime.");
+    const terminal = checkpointEvents.filter(event => event.outcome).sort((a,b) => a.part_index - b.part_index);
+    assert.deepEqual(terminal.map(event => [event.phase, event.part_index, event.client_try]), [
+      ["part",0,3], ["part",1,3], ["part",2,1], ["part",3,1], ["part",4,1], ["part",5,1], ["part",6,1], ["final",7,1]
+    ]);
+    assert.ok(terminal.every(event => event.openrouter_dispatched && event.status === 200 && event.outcome === "ok"));
+    assert.equal(new Set(terminal.map(event => event.request_id)).size, 8);
+    assert.doesNotMatch(JSON.stringify(checkpointEvents), /Synthetic|conversation|proof-|https:\/\//);
     assert.ok(requests.every(r => r.bytes <= 3000000));
     assert.ok(providerSizes.every(n => n <= 3800000));
     for (const part of large.split(input)) assert.ok(parts.has(part.conversation));
@@ -829,8 +866,11 @@ clockTest("incident #521: recover only two exhausted transport parts and finish 
     assert.equal(state.queued.length, 1, "Only the signed final summary proof is queued.");
     assert.match(result.summary, /Synthetic accepted design/);
     assert.ok(state.checkpoints.at(-1).diagnostics.large_summary_requests.every(record => record.stage === "completed"));
-    assert.equal(state.checkpoints.filter(report => report.diagnostics.summary_response_failures).at(-1)
-      .diagnostics.summary_response_failures.length, 2);
+    const failureSamples = state.checkpoints.filter(report => report.diagnostics.summary_response_failures).at(-1)
+      .diagnostics.summary_response_failures;
+    assert.equal(failureSamples.length, 2);
+    assert.deepEqual(Array.from(failureSamples, sample => [sample.attempt, sample.part_index, sample.request_attempt, sample.summary_phase]),
+      [[1,0,1,"part"],[2,1,1,"part"]]);
   });
 
 clockTest("one exhausted pre-header transport part retains the exact existing raw fallback", { tickMs: 100 }, async () => {
