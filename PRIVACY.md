@@ -28,6 +28,7 @@ This Privacy Policy explains how Cap Context ("we", "our", or "us") handles user
 
 - **User Cancellation**: If a source or destination transfer tab is closed while a transfer is active, telemetry may classify the attempt as `user_cancelled`. This records only the safe category and last pipeline stage, not what the user was doing or any conversation content.
 
+- **Large-transfer diagnostics**: With telemetry enabled, the backend can save which numbered part and retry it received, whether it started a provider request (including primary or backup), and its timing and outcome. A random ID identifies one server request, not a person. These checkpoints do not contain chat text, keys, full URLs or raw errors.
 - **Coarse Location Diagnostics**: With transfer telemetry enabled, the backend records Vercel's country and region codes and city name inside the existing transfer diagnostics, using `unknown` when unavailable. These approximate request hints share transfer retention and are not verified physical locations. No IP address, latitude or longitude is stored in this observation.
 
 ## Data Retention and Security

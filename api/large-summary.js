@@ -107,6 +107,42 @@ async function handler(req, res) {
   if (!isTrustedExtensionRequest(req)) return res.status(403).json({ code: "client_not_allowed", error: "Request is not from a supported Cap Context client" });
   const validation = protocol.validateRequest(req);
   if (!validation.ok) return res.status(validation.status).json({ code: validation.code, error: validation.error });
+  const providerLog = createLargeProviderLog(validation);
+  const { failures } = providerLog, started = Date.now();
+  // Do not treat a response created by the relay as one received by the browser.
+  // Only a fully validated, opted-in request can generate an independent receipt.
+  const rawTry = req.query?.cc_try;
+  const event = { request_id: failures.requestId, phase: validation.large.phase, part_index: validation.large.index ?? validation.large.total,
+    part_total: validation.large.total, ...(rawTry === "1" || rawTry === "2" ? { client_try: Number(rawTry) } : {}),
+    rank: 0, openrouter_dispatched: false, primary_dispatched: false, backup_dispatched: false };
+  const mark = changes => {
+    if (!validation.telemetry) return;
+    Object.assign(event, changes, { elapsed_ms: Math.min(360000, Math.max(0, Date.now() - started)), rank: event.rank + 1 });
+    failures.checkpoint({ ...event });
+  };
+  let logicalStatus, timedOut = false, disconnected = false;
+  const trace = {
+    accept() { mark({}); },
+    dispatch(provider, slot) {
+      const field = provider === "openrouter" ? "openrouter_dispatched" : slot === "backup" ? "backup_dispatched" : "primary_dispatched";
+      if (!event[field]) mark({ [field]: true });
+    },
+    status(code) { logicalStatus = code; return code; },
+    deadline() { timedOut = true; },
+    closed() { disconnected = true; }
+  };
+  try { return await handleValidated(req, res, validation, providerLog, trace); }
+  finally {
+    const broken = disconnected || req.aborted || (res.destroyed && !res.writableEnded);
+    if (event.rank) mark({ outcome: broken ? "disconnected" : timedOut ? "deadline" : logicalStatus === 200 ? "ok"
+      : logicalStatus >= 400 && logicalStatus < 500 ? "rejected" : "failed", ...(logicalStatus ? { status: logicalStatus } : {}) });
+    // The response has already been sent. Keep the invocation alive just long
+    // enough for the bounded background telemetry writes; no provider work waits.
+    await failures.flushCheckpoints();
+  }
+}
+
+async function handleValidated(req, res, validation, providerLog, trace) {
   const secret = process.env.TELEMETRY_SIGNING_KEY;
   const apiKey = process.env.OPENROUTER_API_KEY?.trim();
   const { credentials, retryAfterMs: cooldownMs } = tokenHarborCredentials();
@@ -115,8 +151,8 @@ async function handler(req, res) {
     ...(process.env.TOKENHARBOR_ENABLED !== "false" && credentials.length ? [{ provider: BACKUP_PROVIDER, model: BACKUP_MODEL, credentials }] : [])
   ];
   if (process.env.LARGE_SUMMARY_ENABLED === "false" || !protocol.validSecret(secret))
-    return res.status(503).json({ code: "summary_unavailable", error: "Large summary service is unavailable" });
-  const { failures, providerFailures, recordFailure, recordSkip } = createLargeProviderLog(validation);
+    return res.status(trace.status(503)).json({ code: "summary_unavailable", error: "Large summary service is unavailable" });
+  const { failures, providerFailures, recordFailure, recordSkip } = providerLog;
   const tracking = { summary_phase: validation.large.phase,
     part_index: validation.large.index ?? validation.large.total, part_total: validation.large.total };
   const recordUnavailable = () => {
@@ -131,17 +167,19 @@ async function handler(req, res) {
   const rateLimited = (target, retryAfterMs) => {
     // Streaming clients already received HTTP 200. Carry the wait in the result too.
     if (!res.headersSent) res.setHeader("Retry-After", String(Math.ceil(retryAfterMs / 1000)));
-    return target.send(429, { code: "rate_limited", error: "Summary provider is busy", retryAfterMs, providerFailures });
+    return target.send(trace.status(429), { code: "rate_limited", error: "Summary provider is busy", retryAfterMs, providerFailures });
   };
   if (!routes.length) {
     recordUnavailable();
     await failures.flush();
     if (cooldownMs !== null) return rateLimited(createLongSummaryResponse(res), cooldownMs);
-    return res.status(503).json({ code: "summary_unavailable", error: "Large summary service is unavailable", providerFailures });
+    return res.status(trace.status(503)).json({ code: "summary_unavailable", error: "Large summary service is unavailable", providerFailures });
   }
-  if (!consumeRateLimit(req)) { res.setHeader("Retry-After", "60"); return res.status(429).json({ code: "rate_limited", error: "Please retry later" }); }
+  if (!consumeRateLimit(req)) { res.setHeader("Retry-After", "60"); return res.status(trace.status(429)).json({ code: "rate_limited", error: "Please retry later" }); }
+  // Only requests admitted by the existing rate limiter may create receipts.
+  trace.accept();
   const part = validation.large.phase === "part";
-  if (!part && !protocol.verifyParts(validation, secret)) return res.status(400).json({ code: "invalid_parts", error: "Conversation parts could not be verified" });
+  if (!part && !protocol.verifyParts(validation, secret)) return res.status(trace.status(400)).json({ code: "invalid_parts", error: "Conversation parts could not be verified" });
   const conversation = part ? validation.conversation : finalConversation(validation.parts);
   // Compact intermediate summaries still represent an original chat above 1M.
   // Preserve its largest output allowance when combining; a short last part
@@ -156,14 +194,14 @@ async function handler(req, res) {
   // protocol. Keep the separate merge bound and both wire checks intact.
   if ((!part && conversation.length > 1000000) || Buffer.byteLength(conversation, "utf8") > protocol.MAX_WIRE_BYTES
     || routes.some(route => providerBodyBytes(conversation, profile, route.provider, route.model) > SINGLE_PROVIDER_MAX_BYTES))
-    return res.status(413).json({ code: "request_too_large", error: "Conversation part needs a smaller encoded size" });
+    return res.status(trace.status(413)).json({ code: "request_too_large", error: "Conversation part needs a smaller encoded size" });
   const releaseSlot = acquireRequestSlot({ large: true });
-  if (!releaseSlot) return res.status(503).json({ code: "service_busy", error: "Summary service is busy" });
+  if (!releaseSlot) return res.status(trace.status(503)).json({ code: "service_busy", error: "Summary service is busy" });
   const controller = new AbortController(), startedAt = Date.now();
-  const onClose = () => { if (!res.writableEnded) controller.abort(); };
+  const onClose = () => { if (!res.writableEnded) { trace.closed(); controller.abort(); } };
   res.once?.("close", onClose);
   if (res.destroyed || req.aborted) controller.abort();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => { trace.deadline(); controller.abort(); }, REQUEST_TIMEOUT_MS);
   const channel = createLongSummaryResponse(res, { stream: getHeader(req, "accept").includes("application/x-ndjson") });
   try {
     recordUnavailable();
@@ -223,7 +261,7 @@ async function handler(req, res) {
                   inputChars: conversation.length, routeIndex: index + 1, ...(credential.keySlot ? { keySlot: credential.keySlot } : {}),
                   ...(trackKeys ? { trackKeyAttempt: tracking } : {}),
                   // Control-only acknowledgement must precede any model wait.
-                  onDelta() {}, onStart: channel.reset, onProviderFailure: recordFailure,
+                  onDelta() {}, onStart: () => { channel.reset?.(); trace.dispatch(route.provider.id, credential.keySlot); }, onProviderFailure: recordFailure,
                   rejectResult: candidate => strictResultFailure(candidate, route) } });
               signal.throwIfAborted();
               // The first accepted result owns the race now, not a later
@@ -272,7 +310,7 @@ async function handler(req, res) {
       if (part && validation.large.totalChars > 4000000 && errors.length === routes.length
           && errors.length === modelsTried.length && errors.every(e => e?.upstream_message === "Context length exceeded."
             && [null, 400, 413, 422].includes(e.providerStatus))) {
-        return channel.send(413, { code: "summary_failed", contextLengthExceeded: true,
+        return channel.send(trace.status(413), { code: "summary_failed", contextLengthExceeded: true,
           error: "Conversation part exceeds model context", providerFailures });
       }
       if (errors.length && errors.every(e => [401, 402, 403, 429].includes(e?.providerStatus))) {
@@ -292,7 +330,7 @@ async function handler(req, res) {
     controller.signal.throwIfAborted();
     if (retryAfterMs !== undefined) return rateLimited(channel, retryAfterMs);
     if (Date.now() - startedAt >= REQUEST_TIMEOUT_MS || !result) {
-      return channel.send(502, { code: "summary_failed", error: "Conversation part could not be summarized", providerFailures });
+      return channel.send(trace.status(502), { code: "summary_failed", error: "Conversation part could not be summarized", providerFailures });
     }
     const timing = { ...result, summary: undefined, modelsTried, providerFailures,
       openrouterModelsTried: modelsTried.filter(model => model === MODEL),
@@ -313,9 +351,9 @@ async function handler(req, res) {
     }
     await failures.flush();
     controller.signal.throwIfAborted();
-    return channel.send(200, response);
+    return channel.send(trace.status(200), response);
   } catch {
-    if (!res.destroyed && !res.writableEnded) return channel.send(controller.signal.aborted ? 504 : 502,
+    if (!res.destroyed && !res.writableEnded) return channel.send(trace.status(controller.signal.aborted ? 504 : 502),
       { code: controller.signal.aborted ? "summary_timeout" : "summary_failed", error: "Large conversation could not be summarized", providerFailures });
   } finally {
     clearTimeout(timer);

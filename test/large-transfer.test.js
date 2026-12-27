@@ -279,7 +279,7 @@ test("large requests use the verified input count when the optional telemetry sn
 test("background uses only the separate endpoint and persists only a complete final receipt", async () => {
   const requests = [];
   const state = backgroundFixture(async (url, options) => {
-    assert.equal(url, "https://context-generator-five.vercel.app/api/large-summary");
+    assert.equal(url, "https://context-generator-five.vercel.app/api/large-summary?cc_try=1");
     assert.equal(options.credentials, "omit"); assert.equal(options.redirect, "error");
     const payload = JSON.parse(options.body); requests.push(payload);
     assert.equal(payload.telemetry.character_count, 2000001);
@@ -372,6 +372,9 @@ clockTest("large fetch failures retain safe dispatch evidence before local recov
     assert.equal(record.error_type, "TypeError");
     assert.equal(record.http_status, undefined);
     assert.equal(record.aborted, false);
+    assert.equal(record.summary_phase, "part");
+    assert.equal(record.request_attempt, 1);
+    assert.ok(record.part_index >= 0 && record.part_index < record.part_total);
     return true;
   });
   assert.equal(state.checkpoints.filter(report => report.diagnostics.summary_response_failures).length, 2,

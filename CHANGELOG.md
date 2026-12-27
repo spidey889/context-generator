@@ -6,6 +6,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-27
 
+### Trace missing multipart replies (#521)
+
+- A failed browser fetch can have no HTTP status. Older two-sample failure records did not identify the actual part or retry.
+- For consented multipart transfers, keep independent server receipts, provider dispatch flags, and outcomes in the existing transfer diagnostics. No request body, raw error, credential, user ID or URL is added to those snapshots.
+- Browser failure samples distinguish their sample position from the actual part and try. Older workers still work without supplying the try number.
+- A missing server receipt is unknown, not proof of a network failure. Dispatch is not proof the provider accepted an upload.
+- Apply the additive DB migration and deploy Edge, then relay, before distributing the extension. This does not retry or fix the historical transport failure.
+
 ### Recover silent single-request failures before any answer
 
 - A large single upload could fail before the first reply and leave only local recovery. Waiting for the full 320-second backend timeout also left too little time to split.

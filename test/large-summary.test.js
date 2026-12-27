@@ -745,7 +745,8 @@ test("strict rejection durably logs the original part or final step exactly once
   const observations = [];
   setup(t, async (url, options) => {
     if (url === "https://edge.invalid/failures") {
-      observations.push(JSON.parse(options.body).event);
+      const envelope = JSON.parse(options.body);
+      if (envelope.kind === "provider_failure") observations.push(envelope.event);
       return new Response(null, { status: 204 });
     }
     return new Response(JSON.stringify({ choices: [{ message: { content: usefulSummary }, finish_reason: "length" }] }),
@@ -846,4 +847,36 @@ test("only NVIDIA allows collection on both summary routes", () => {
   assert.equal(unrelated.provider.data_collection, "deny");
   assert.equal(unrelated.temperature, 0.1);
   assert.equal(shared.getConfiguredSummaryRoutes({ openrouterApiKey: "test", largeInput: true })[0].model, model);
+});
+
+
+test("validated consented multipart request records the actual provider dispatch even if the client disconnects", async t => {
+  const events = []; let started;
+  const dispatched = new Promise(r => { started=r; });
+  setup(t, async (url,options) => {
+    if (url === "https://example.invalid/telemetry") {
+      const envelope=JSON.parse(options.body);
+      if(envelope.kind==="multipart_checkpoint") events.push(envelope.event);
+      return new Response(null,{status:204});
+    }
+    started(); return new Promise((_,reject)=> options.signal.addEventListener("abort",()=>reject(options.signal.reason),{once:true}));
+  });
+  process.env.SUPABASE_TELEMETRY_FUNCTION_URL="https://example.invalid/telemetry";
+  process.env.SUPABASE_TELEMETRY_PUBLISHABLE_KEY="test-only";
+  process.env.TELEMETRY_RELAY_SECRET="test-only-012345678901234567890123456789";
+  const req=request({conversation:"PRIVATE",large:{...metadata,index:1,offset:650000},telemetry});
+  req.query={cc_try:"2",other:"PRIVATE"};
+  const res=response(),run=handler(req,res);
+  await dispatched;
+  assert.ok(events.some(e=>e.rank===1 && e.client_try===2 && e.part_index===1));
+  assert.ok(events.some(e=>e.openrouter_dispatched));
+  res.destroyed=true;res.emit("close");await run;
+  assert.equal(events.at(-1).outcome,"disconnected");
+  assert.equal(events.at(-1).primary_dispatched,false);
+  assert.equal(new Set(events.map(e=>e.request_id)).size,1);
+  assert.doesNotMatch(JSON.stringify(events),/PRIVATE|http:|https:|install_id|conversation|attempt_id/);
+  events.length=0;
+  const disabled=request({conversation:"PRIVATE",large:{...metadata,index:1,offset:650000}});
+  process.env.OPENROUTER_ENABLED="false";
+  await handler(disabled,response());assert.deepEqual(events,[]);
 });
