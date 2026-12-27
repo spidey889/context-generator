@@ -10154,6 +10154,102 @@ clockTest("follow-up totals count rendered turns after successful paste without 
   assert.deepEqual(counts, [0, 10], "a different conversation never increases the count");
 });
 
+clockTest("source capture and follow-up observation share explicit user boundaries on all five platforms", async t => {
+  for (const [hostname, pathname] of [["claude.ai", "/chat/test"], ["chatgpt.com", "/c/test"],
+    ["gemini.google.com", "/app/test"], ["grok.com", "/c/test"], ["chat.deepseek.com", "/a/chat/s/test"]]) {
+    const elements = [], counts = [];
+    const hooks = loadPlatformContent(elements, hostname, {
+      pathname, runtimeSendMessage: msg => {
+        if (msg.type === "REPORT_FOLLOW_UP_COUNT") counts.push(msg.count);
+        return { ok: true };
+      }
+    });
+    const turn = (text, attrs = { "data-message-author-role": "human" }) => {
+      const el = new FakeElement({ tag: "article", text, attrs });
+      elements.push(el);
+      return el;
+    };
+    await hooks.watchFollowUps("shared-boundaries");
+    turn("Synthetic transferred summary");
+    assert.match(hooks.scrapeConversationText(), /User: Synthetic transferred summary/, hostname);
+    t.mock.timers.tick(600);
+    assert.deepEqual(counts, [0], hostname);
+
+    // The observer must neither read the text nor merge identical sends.
+    let reads = 0;
+    const watchReads = el => {
+      for (const key of ["textContent", "innerText"]) {
+        const value = el[key];
+        Object.defineProperty(el, key, { get() { reads++; return value; } });
+      }
+    };
+    const one = turn("hi");
+    const nested = turn("hi", { "data-role": "user" });
+    one.appendChild(nested);
+    const answer = turn("An assistant reply", { "data-role": "assistant" });
+    const fakeUser = turn("Not a user turn", { "data-role": "user" });
+    answer.appendChild(fakeUser);
+    turn("Suggestion", { "data-role": "user", class: "prompt-suggestion" });
+    const button = new FakeElement({ tag: "button", text: "Edit", attrs: { "data-testid": "user-message" } });
+    elements.push(button);
+    elements.forEach(watchReads);
+    t.mock.timers.tick(600);
+    assert.deepEqual(counts, [0, 1], hostname);
+    watchReads(turn("hi", { "data-test-id": "user-message" }));
+    t.mock.timers.tick(600);
+    assert.deepEqual(counts, [0, 1, 2], hostname);
+    assert.equal(reads, 0, hostname);
+    hooks.dispatchReload();
+  }
+});
+
+clockTest("ChatGPT conversation-turn identities deduplicate the same user bubble in capture and observation", async t => {
+  const elements = [], counts = [];
+  const hooks = loadPlatformContent(elements, "chatgpt.com", {
+    pathname: "/c/shared-identities",
+    runtimeSendMessage: msg => {
+      if (msg.type === "REPORT_FOLLOW_UP_COUNT") counts.push(msg.count);
+      return { ok: true };
+    }
+  });
+  const turn = (text, id) => {
+    const el = new FakeElement({ tag: "article", text, attrs: {
+      "data-message-author-role": "user", "data-testid": "conversation-turn-" + id
+    } });
+    elements.push(el);
+    return el;
+  };
+  await hooks.watchFollowUps("shared-identities");
+  turn("Synthetic summary", 1);
+  turn("Synthetic summary", 1);
+  assert.equal((hooks.scrapeConversationText().match(/User:/g) || []).length, 1);
+  t.mock.timers.tick(600);
+  assert.deepEqual(counts, [0]);
+  turn("hi", 2); turn("hi", 2);
+  t.mock.timers.tick(600);
+  assert.deepEqual(counts, [0, 1]);
+  turn("hi", 3);
+  assert.equal((hooks.scrapeConversationText().match(/User:/g) || []).length, 3);
+  t.mock.timers.tick(600);
+  assert.deepEqual(counts, [0, 1, 2]);
+  hooks.dispatchReload();
+});
+
+test("DOM capture recognizes the live native user boundaries already used for follow-up counts", () => {
+  for (const [hostname, userClass, assistantClass] of [
+    ["chatgpt.com", "group/user-message", "group/assistant-message"],
+    ["chat.deepseek.com", "ds-message d29f3d7d", "ds-message ds-assistant-message-main-content"]
+  ]) {
+    const user = new FakeElement({ text: "Synthetic native user turn", attrs: { class: userClass } });
+    const answer = new FakeElement({ text: "Synthetic native assistant reply", attrs: { class: assistantClass } });
+    const hooks = loadPlatformContent([user, answer], hostname);
+    const captured = hooks.scrapeConversationText();
+    assert.match(captured, /User: Synthetic native user turn/, hostname);
+    assert.equal((captured.match(/User:/g) || []).length, 1, hostname);
+    hooks.dispatchReload();
+  }
+});
+
 test("follow-up totals recognize ChatGPT's live exact user-message wrappers once per turn", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
   const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });

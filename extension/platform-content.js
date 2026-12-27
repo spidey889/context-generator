@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-followup-route-lifecycle-v368";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-shared-message-boundaries-v370";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -528,6 +528,26 @@
   if (!currentPlatform) {
     return;
   }
+
+  // One set of explicit message markers for source capture and destination counts.
+  // These must identify a turn or its contents, not a chat-wide or decorative wrapper.
+  const userTurnRoleSelectors = [...currentPlatform.userRoleSelectors,
+    "[data-testid='user-message' i]", "[data-test-id='user-message' i]",
+    "[class~='user-message']", "[class~='human-message']",
+    ...({
+      chatgpt: ["[class~='group/user-message']", "[class~='bg-user-message']"],
+      deepseek: [".ds-message.d29f3d7d"]
+    }[currentPlatform.id] || [])];
+  const assistantTurnRoleSelectors = [...currentPlatform.assistantRoleSelectors,
+    "[data-testid='assistant-message' i]", "[data-test-id='assistant-message' i]",
+    "[class~='assistant-message']", "[class~='model-message']",
+    ...({
+      chatgpt: ["[class~='group/assistant-message']"],
+      deepseek: [".ds-assistant-message-main-content"]
+    }[currentPlatform.id] || [])];
+  const explicitConversationCandidateSelector = [
+    AUTHORED_TURN_ROLE_SELECTOR, ...userTurnRoleSelectors, ...assistantTurnRoleSelectors
+  ].join(",");
 
   const authoredTurnBoundarySelector = [AUTHORED_TURN_ROLE_SELECTOR, {
     gemini: "user-query, model-response",
@@ -2009,31 +2029,6 @@
     if (!consent?.ok || !current()) return stop();
     consented = true;
 
-    // Keep only role/turn boundaries and a numeric high-water mark, never the
-    // summary, draft or sent text. Nested wrappers or duplicate message IDs
-    // must not count twice.
-    // ChatGPT's landing-page send paints only the bubble; the saved chat wraps
-    // that same message later. Match whole class tokens, never substrings.
-    // DeepSeek's current user and assistant wrappers both have ds-message;
-    // only the user wrapper has the exact d29f3d7d class, with no role attribute.
-    const nativeUserTurn = chatGpt ? "[class~='group/user-message'],[class~='bg-user-message']"
-      : deepSeek ? ".ds-message.d29f3d7d" : null;
-    const selector = [...currentPlatform.userRoleSelectors, "[data-role='human']", "[data-role='user']",
-      "[data-message-author-role='user']", "[data-testid='user-message']", ...(nativeUserTurn ? [nativeUserTurn] : [])].join(",");
-    function userTurnCount() {
-      const ids = new Set();
-      return Array.from(document.querySelectorAll(selector)).filter(el => {
-        if (!el.matches(selector) || el.parentElement?.closest(selector)
-            || el.closest("nav,aside,form,[contenteditable=true]")
-            || (!(nativeUserTurn && el.matches(nativeUserTurn)) && getConversationRole(el) !== "User") || !isVisible(el)) return false;
-        const id = el.closest("[data-message-id]")?.getAttribute("data-message-id");
-        if (!id) return true;
-        if (ids.has(id)) return false;
-        ids.add(id);
-        return true;
-      }).length;
-    }
-
     // A composer gesture can give an early route hint. Only rendered turns
     // confirm a send; later gestures merely accelerate the scan.
     function onAction(event) {
@@ -2062,7 +2057,8 @@
       if (!current()) return stop();
       // Wait for permission before reading even the message boundaries.
       if (!consented || document.visibilityState === "hidden") return;
-      const total = userTurnCount();
+      // Read only shared authored boundaries, not capture's text/scroll fallback.
+      const total = getAuthoredUserTurnCount();
       if (total === 0) return;
       if (landing()) {
         if (total === 1 && count === null) pendingUntil = Date.now() + 15000;
@@ -5865,21 +5861,55 @@
   }
 
   function getConversationCandidateSelector() {
-    return [...new Set([...currentPlatform.conversationSelectors, ...GENERIC_CONVERSATION_SELECTORS])].join(",");
+    return [...new Set([explicitConversationCandidateSelector, ...currentPlatform.conversationSelectors,
+      ...GENERIC_CONVERSATION_SELECTORS])].join(",");
   }
 
   function isOutsideConversation(element) {
     return Boolean(element.closest("nav, header, footer, aside, menu"));
   }
 
+  // The same structural discovery and role parser feed both features. Only the
+  // scraper may use broad candidate/ancestor guesses and extract rendered text.
+  function discoverConversationCandidates({ authoredOnly = false, platformInput = null } = {}) {
+    const selector = authoredOnly ? explicitConversationCandidateSelector : getConversationCandidateSelector();
+    const candidates = [];
+    for (const element of document.querySelectorAll(selector)) {
+      if (!isConversationCandidateElement(element, platformInput)) continue;
+      if (authoredOnly && (!element.matches(selector) ||
+          element.closest("form,[contenteditable='true'],[contenteditable='plaintext-only'],[contenteditable=''],[role='textbox'],[aria-hidden='true'],[data-context-generator-owned='true'],[data-message-author-role='system' i],[data-role='system' i]"))) continue;
+      const role = authoredOnly ? getExplicitConversationRole(element) : getConversationRole(element);
+      if (!role) continue;
+      candidates.push(authoredOnly
+        ? { element, role, ids: getConversationTurnIds(element) }
+        : { element, role, sourceId: getConversationTurnSourceId(element) });
+    }
+    return candidates;
+  }
+
+  function getAuthoredUserTurnCount() {
+    const candidates = discoverConversationCandidates({ authoredOnly: true });
+    const containment = buildConversationCandidateContainmentMap(candidates);
+    const boundaries = new Set(candidates);
+    const seen = new Set();
+    let count = 0;
+    for (const candidate of candidates) {
+      // An explicit message owns its nested fragments. In particular an
+      // assistant's rendered content cannot manufacture a second user turn.
+      if (candidate.role !== "User" || containment.selectedAncestor(candidate, boundaries)) continue;
+      const identifiers = [candidate, ...containment.getDescendants(candidate)]
+        .filter(turn => turn.role === candidate.role).flatMap(turn => turn.ids);
+      const duplicate = identifiers.some(id => seen.has(id));
+      identifiers.forEach(id => seen.add(id));
+      if (!duplicate) count++;
+    }
+    return count;
+  }
+
   function getConversationTurns({ includeShort = false, destinationHistory = false, renderedSource = false } = {}) {
     const candidates = [];
-    const platformInput = findPlatformInput();
 
-    document.querySelectorAll(getConversationCandidateSelector()).forEach((element) => {
-      if (!isConversationCandidateElement(element, platformInput)) return;
-
-      const role = getConversationRole(element);
+    discoverConversationCandidates({ platformInput: findPlatformInput() }).forEach(({ element, role, sourceId }) => {
       let text = attachCapturedPastedContent(element, role, getCleanVisibleText(element, null, renderedSource, destinationHistory));
       if (!text || (!includeShort && !destinationHistory && text.length < 2)) return;
       if (text.length < 3 && (includeShort || destinationHistory)) {
@@ -5901,7 +5931,6 @@
         role,
         text
       };
-      const sourceId = getConversationTurnSourceId(element);
       if (sourceId) candidate.sourceId = sourceId;
       if (destinationHistory && hasIdentifiedDestinationTurn(element)) candidate.identifiedDestinationTurn = true;
       candidates.push(candidate);
@@ -6039,16 +6068,23 @@
     return text;
   }
 
-  function getConversationTurnSourceId(element) {
-    if (currentPlatform.id !== "chatgpt") return "";
-
-    const turnBoundary = element?.closest?.(CHATGPT_CONVERSATION_TURN_SELECTOR);
-    const testId = cleanText(turnBoundary?.getAttribute?.("data-testid") || "");
-    if (testId) return `testid:${testId.toLowerCase()}`;
-
+  function getConversationTurnIds(element) {
+    const ids = [];
+    if (currentPlatform.id === "chatgpt") {
+      const turnBoundary = element?.closest?.(CHATGPT_CONVERSATION_TURN_SELECTOR);
+      const testId = cleanText(turnBoundary?.getAttribute?.("data-testid") || "");
+      if (testId) ids.push(`testid:${testId.toLowerCase()}`);
+    }
     const messageBoundary = element?.closest?.("[data-message-id]");
     const messageId = cleanText(messageBoundary?.getAttribute?.("data-message-id") || "");
-    return messageId ? `message:${messageId}` : "";
+    if (messageId) ids.push(`message:${messageId}`);
+    return ids;
+  }
+
+  function getConversationTurnSourceId(element) {
+    // Keep the source scraper's established identity rules on non-ChatGPT
+    // platforms; counting also accepts explicit message IDs there.
+    return currentPlatform.id === "chatgpt" ? getConversationTurnIds(element)[0] || "" : "";
   }
 
   function buildConversationCandidateContainmentMap(candidates) {
@@ -6201,20 +6237,26 @@
     return true;
   }
 
+  function getExplicitConversationRole(node) {
+    const authorRole = cleanText(node.getAttribute?.("data-message-author-role") || "").toLowerCase();
+    const dataRole = cleanText(node.getAttribute?.("data-role") || "").toLowerCase();
+    if (["user", "human"].includes(authorRole) || ["user", "human"].includes(dataRole)) return "User";
+    if (["assistant", "model", "bot"].includes(authorRole) || ["assistant", "model", "bot"].includes(dataRole)) {
+      return currentPlatform.name;
+    }
+
+    if (matchesAnyConversationRoleSelector(node, userTurnRoleSelectors)) return "User";
+    if (matchesAnyConversationRoleSelector(node, assistantTurnRoleSelectors)) return currentPlatform.name;
+    return null;
+  }
+
   function getConversationRole(element) {
     let node = element;
     let depth = 0;
 
     while (node && depth < 8) {
-      const authorRole = cleanText(node.getAttribute?.("data-message-author-role") || "").toLowerCase();
-      const dataRole = cleanText(node.getAttribute?.("data-role") || "").toLowerCase();
-      if (["user", "human"].includes(authorRole) || ["user", "human"].includes(dataRole)) return "User";
-      if (["assistant", "model", "bot"].includes(authorRole) || ["assistant", "model", "bot"].includes(dataRole)) {
-        return currentPlatform.name;
-      }
-
-      if (matchesAnyConversationRoleSelector(node, currentPlatform.userRoleSelectors)) return "User";
-      if (matchesAnyConversationRoleSelector(node, currentPlatform.assistantRoleSelectors)) return currentPlatform.name;
+      const role = getExplicitConversationRole(node);
+      if (role) return role;
 
       const semanticLabel = [
         node.getAttribute?.("data-testid"),
