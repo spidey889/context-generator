@@ -2307,3 +2307,175 @@ test("a pre-rating relay or Edge cannot discard a pending rating during rollback
     assert.deepEqual(shared.local[OUTBOX], []);
   }
 });
+
+test("accepted follow-up count retries transient delivery after 30 seconds without losing its terminal identity", async () => {
+  const shared = profile({ [INSTALL]: id(999) }), sent = [], rows = new Map();
+  let failOnce = true;
+  const bg = worker(async (_, options) => {
+    const p = JSON.parse(options.body); sent.push(p);
+    if (p.status) rows.set(p.attempt_id, { status: p.status, count: null });
+    if (p.follow_up_count !== undefined) {
+      if (p.follow_up_count === 2 && failOnce) { failOnce = false; throw new Error("PRIVATE_TRANSPORT_ERROR"); }
+      const row = rows.get(p.attempt_id);
+      assert.equal(row?.status, "succeeded");
+      row.count = Math.max(row.count ?? -1, p.follow_up_count);
+    }
+    return success();
+  }, shared);
+  await bg.settled();
+  const report = n => new Promise(resolve => bg.listeners.message({
+    type: "REPORT_FOLLOW_UP_COUNT", transferId: id(1), count: n, destination: "claude"
+  }, { id: "fixture-extension", frameId: 0, tab: { id: 5, url: "https://claude.ai/chat/synthetic" } }, resolve));
+  await bg.ack(event(2, { sourcePlatform: "claude", destinationPlatform: "claude", characterCount: 154,
+    status: "failed", lastStage: "paste_started", failureReason: "user_cancelled" }));
+  await bg.settled();
+  assert.equal((await report(0)).ok, true);
+  await bg.ack(event(1, { sourcePlatform: "claude", destinationPlatform: "claude", characterCount: 154,
+    status: "succeeded", lastStage: "completed", reportedModel: "local-direct" }));
+  await bg.settled();
+  assert.equal(rows.get(id(1)).count, 0);
+  assert.equal((await report(1)).ok, true);
+  assert.equal((await report(2)).ok, true);
+  bg.clock.now = NOW + 60000;
+  bg.listeners.alarm({ name: "flush-transfer-counts" });
+  await bg.settled();
+  assert.equal(rows.get(id(1)).count, 0);
+  assert.equal(rows.get(id(2)).count, null, "failed attempt with same size stays separate");
+  const entry = shared.local[OUTBOX][0], due = bg.clock.now + 30000;
+  assert.equal(entry.payload.follow_up_count, 2);
+  assert.equal(entry.countRetryAt, due);
+  assert.equal(entry.countRetryFailures, 1);
+  const retry = shared.local[DIAGNOSTICS].recent.at(-1);
+  assert.deepEqual({ reason: retry.reason, attemptId: retry.attemptId, count: retry.followUpCount,
+    failure: retry.failureKind, kind: retry.retryKind, failures: retry.retryFailures, retryAt: retry.retryAt }, {
+    reason: "count_retry", attemptId: id(1), count: 2, failure: "transport", kind: "transient",
+    failures: 1, retryAt: new Date(due).toISOString()
+  });
+  assert.doesNotMatch(JSON.stringify(shared.local[DIAGNOSTICS]), /PRIVATE_TRANSPORT_ERROR/);
+  const numeric = () => sent.filter(p => p.follow_up_count !== undefined).map(p => p.follow_up_count);
+  bg.clock.now = due - 1;
+  bg.listeners.alarm({ name: "retry-transfer-counts" });
+  await bg.settled();
+  assert.deepEqual(numeric(), [0, 2], "do not try the count before its deadline");
+  bg.clock.now = due;
+  bg.listeners.alarm({ name: "retry-transfer-counts" });
+  await bg.settled();
+  assert.deepEqual(numeric(), [0, 2, 2]);
+  assert.equal(rows.get(id(1)).count, 2);
+  assert.deepEqual(shared.local[OUTBOX], []);
+  assert.equal(shared.local[DIAGNOSTICS].lastDelivery.followUpCount, 2);
+  bg.listeners.alarm({ name: "retry-transfer-counts" });
+  await bg.settled();
+  assert.deepEqual(numeric(), [0, 2, 2], "late alarm does not duplicate a confirmed delivery");
+});
+
+test("a newer count honors an older in-flight Retry-After and durable failure progression without blocking other transfers", async () => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const shared = profile({ [INSTALL]: id(999) }), sent = [];
+  const first = worker(async (_, options) => {
+    const p = JSON.parse(options.body); sent.push(p);
+    if (p.follow_up_count === 1) { started.resolve(); return release.promise; }
+    return success();
+  }, shared);
+  await first.settled();
+  await first.ack(event(1, { status: "succeeded", lastStage: "completed" }));
+  await first.settled();
+  const submit = (bg, n) => new Promise(resolve => bg.listeners.message({
+    type: "REPORT_FOLLOW_UP_COUNT", transferId: id(1), count: n, destination: "chatgpt"
+  }, { id: "fixture-extension", frameId: 0, tab: { id: 5, url: "https://chatgpt.com/c/synthetic" } }, resolve));
+  assert.equal((await submit(first, 1)).ok, true);
+  first.listeners.alarm({ name: "flush-transfer-counts" });
+  await started.promise;
+  const oldDeliveryId = shared.local[OUTBOX][0].deliveryId;
+  assert.equal((await submit(first, 2)).ok, true);
+  assert.notEqual(shared.local[OUTBOX][0].deliveryId, oldDeliveryId);
+  release.resolve(rejection(429, "telemetry_rate_limited", "90"));
+  await first.settled();
+  const counts = () => sent.filter(p => p.follow_up_count !== undefined).map(p => p.follow_up_count);
+  assert.deepEqual(counts(), [1]);
+  assert.equal(shared.local[OUTBOX][0].payload.follow_up_count, 2);
+  assert.equal(shared.local[OUTBOX][0].countRetryAt, NOW + 90000);
+  assert.equal(shared.local[OUTBOX][0].countRetryFailures, 1);
+  assert.equal(shared.local[DIAGNOSTICS].recent.at(-1).httpStatus, 429);
+  assert.equal(shared.local[DIAGNOSTICS].recent.at(-1).failureKind, "http");
+  const second = worker(async (_, options) => {
+    const p = JSON.parse(options.body); sent.push(p);
+    return p.follow_up_count !== undefined ? rejection(503, "telemetry_upstream_unavailable") : success();
+  }, shared, NOW + 1000);
+  await second.settled();
+  await second.ack(event(3, { status: "succeeded", lastStage: "completed" }));
+  await second.settled();
+  assert.equal(sent.at(-1).attempt_id, id(3), "isolated count backoff must not hold a terminal report");
+  assert.deepEqual(counts(), [1]);
+  assert.equal((await submit(second, 1)).ok, true, "an older total cannot lower the buffered count");
+  assert.equal(shared.local[OUTBOX][0].payload.follow_up_count, 2);
+  assert.equal(shared.local[OUTBOX][0].countRetryAt, NOW + 90000);
+  second.clock.now = NOW + 90000;
+  second.listeners.alarm({ name: "retry-transfer-counts" });
+  await second.settled();
+  assert.deepEqual(counts(), [1, 2]);
+  const retry = shared.local[OUTBOX][0];
+  assert.equal(retry.countRetryFailures, 2);
+  assert.equal(retry.countRetryAt, NOW + 150000, "second transient failure waits 60 seconds");
+  assert.equal(shared.local[DIAGNOSTICS].retry, undefined, "no global retry throttle");
+  const third = worker(async (_, options) => { sent.push(JSON.parse(options.body)); return success(); },
+    shared, retry.countRetryAt - 1);
+  await third.settled();
+  assert.deepEqual(counts(), [1, 2]);
+  third.clock.now = retry.countRetryAt;
+  third.listeners.alarm({ name: "retry-transfer-counts" });
+  await third.settled();
+  assert.deepEqual(counts(), [1, 2, 2]);
+  assert.deepEqual(shared.local[OUTBOX], []);
+});
+
+test("count retry retains backoff when compacting newer revisions, caps progression, and keeps configurations at least five minutes", async () => {
+  const count = n => ({ attempt_id: id(1), install_id: id(999), destination_platform: "claude", follow_up_count: n });
+  const shared = profile({ [INSTALL]: id(999), [OUTBOX]: [
+    { deliveryId: id(31), payload: count(1), queuedAt: NOW, countRetryAt: NOW + 12000, countRetryFailures: 12 },
+    { deliveryId: id(32), payload: count(2), queuedAt: NOW + 1000 }
+  ] });
+  const sent = [];
+  const first = worker(async (_, options) => { sent.push(JSON.parse(options.body)); return rejection(503, "telemetry_upstream_unavailable"); }, shared);
+  await first.settled();
+  assert.deepEqual(sent, []);
+  assert.equal(shared.local[OUTBOX][0].payload.follow_up_count, 2);
+  assert.equal(shared.local[OUTBOX][0].countRetryAt, NOW + 12000);
+  assert.equal(shared.local[OUTBOX][0].countRetryFailures, 12);
+  first.clock.now = NOW + 12000;
+  first.listeners.alarm({ name: "retry-transfer-counts" });
+  await first.settled();
+  assert.equal(shared.local[OUTBOX][0].countRetryFailures, 12);
+  assert.equal(shared.local[OUTBOX][0].countRetryAt, NOW + 12000 + 3600000);
+  for (const retryAfter of [null, "420"]) {
+    const bg = worker(async () => rejection(403, "client_not_allowed", retryAfter), profile({ [INSTALL]: id(999) }));
+    await bg.settled();
+    bg.evaluate("Math.random = () => 0");
+    await bg.evaluate("appendTelemetryOutbox(" + JSON.stringify(count(2)) + ")");
+    bg.listeners.alarm({ name: "flush-transfer-counts" });
+    await bg.settled();
+    assert.equal(bg.shared.local[OUTBOX][0].countRetryAt, NOW + (retryAfter ? 420000 : 300000));
+    const diagnostic = bg.shared.local[DIAGNOSTICS].recent.at(-1);
+    assert.equal(diagnostic.retryKind, "configuration");
+    assert.equal(diagnostic.failureKind, "http");
+    assert.equal(diagnostic.httpStatus, 403);
+  }
+});
+
+clockTest("a count timeout records only a fixed local failure category and uses transient retry timing", async () => {
+  const count = { attempt_id: id(1), install_id: id(999), destination_platform: "claude", follow_up_count: 2 };
+  const shared = profile({ [INSTALL]: id(999), [OUTBOX]: [{ deliveryId: id(31), payload: count, queuedAt: Date.now() }] });
+  const bg = worker(async (_, options) => new Promise((_, reject) => {
+    options.signal.addEventListener("abort", () => reject(new Error("PRIVATE_TIMEOUT_DETAILS")), { once: true });
+  }), shared, () => Date.now());
+  await bg.settled();
+  const diagnostic = shared.local[DIAGNOSTICS].recent.at(-1), entry = shared.local[OUTBOX][0];
+  assert.equal(diagnostic.reason, "count_retry");
+  assert.equal(diagnostic.failureKind, "timeout");
+  assert.equal(diagnostic.retryKind, "transient");
+  assert.equal(diagnostic.followUpCount, 2);
+  assert.equal(diagnostic.httpStatus, undefined);
+  assert.equal(entry.countRetryFailures, 1);
+  assert.equal(entry.countRetryAt - Date.parse(diagnostic.at), 30000);
+  assert.doesNotMatch(JSON.stringify(shared.local[DIAGNOSTICS]), /PRIVATE_TIMEOUT_DETAILS/);
+});
