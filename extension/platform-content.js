@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-provisional-chat-route-v373";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-27-claude-authored-counter-v374";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -538,6 +538,12 @@
       chatgpt: ["[class~='group/user-message']", "[class~='bg-user-message']"],
       deepseek: [".ds-message.d29f3d7d"]
     }[currentPlatform.id] || [])];
+  // Claude's source scraper also uses broad test IDs to recover legacy
+  // content and pasted cards. A user-message-helper/actions sibling is not
+  // itself an authored turn. Only the numeric observer needs this strict set.
+  const authoredUserTurnRoleSelectors = currentPlatform.id === "claude"
+    ? userTurnRoleSelectors.filter(selector => selector !== "[data-testid*='user-message' i]")
+    : userTurnRoleSelectors;
   const assistantTurnRoleSelectors = [...currentPlatform.assistantRoleSelectors,
     "[data-testid='assistant-message' i]", "[data-test-id='assistant-message' i]",
     "[class~='assistant-message']", "[class~='model-message']",
@@ -546,7 +552,7 @@
       deepseek: [".ds-assistant-message-main-content"]
     }[currentPlatform.id] || [])];
   const explicitConversationCandidateSelector = [
-    AUTHORED_TURN_ROLE_SELECTOR, ...userTurnRoleSelectors, ...assistantTurnRoleSelectors
+    AUTHORED_TURN_ROLE_SELECTOR, ...authoredUserTurnRoleSelectors, ...assistantTurnRoleSelectors
   ].join(",");
 
   const authoredTurnBoundarySelector = [AUTHORED_TURN_ROLE_SELECTOR, {
@@ -5940,7 +5946,7 @@
       if (!isConversationCandidateElement(element, platformInput)) continue;
       if (authoredOnly && (!element.matches(selector) ||
           element.closest("form,[contenteditable='true'],[contenteditable='plaintext-only'],[contenteditable=''],[role='textbox'],[aria-hidden='true'],[data-context-generator-owned='true'],[data-message-author-role='system' i],[data-role='system' i]"))) continue;
-      const role = authoredOnly ? getExplicitConversationRole(element) : getConversationRole(element);
+      const role = authoredOnly ? getExplicitConversationRole(element, true) : getConversationRole(element);
       if (!role) continue;
       candidates.push(authoredOnly
         ? { element, role, ids: getConversationTurnIds(element) }
@@ -6299,7 +6305,7 @@
     return true;
   }
 
-  function getExplicitConversationRole(node) {
+  function getExplicitConversationRole(node, authoredOnly = false) {
     const authorRole = cleanText(node.getAttribute?.("data-message-author-role") || "").toLowerCase();
     const dataRole = cleanText(node.getAttribute?.("data-role") || "").toLowerCase();
     if (["user", "human"].includes(authorRole) || ["user", "human"].includes(dataRole)) return "User";
@@ -6307,7 +6313,7 @@
       return currentPlatform.name;
     }
 
-    if (matchesAnyConversationRoleSelector(node, userTurnRoleSelectors)) return "User";
+    if (matchesAnyConversationRoleSelector(node, authoredOnly ? authoredUserTurnRoleSelectors : userTurnRoleSelectors)) return "User";
     if (matchesAnyConversationRoleSelector(node, assistantTurnRoleSelectors)) return currentPlatform.name;
     return null;
   }

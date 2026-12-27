@@ -48,6 +48,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - Retain the exact live ChatGPT and DeepSeek native markers for both paths, reject nested user-like content in an assistant turn and retain distinct repeated messages in the count.
 - Regression fixtures exercise all five platforms, preserved short and identical sends, native wrappers, and structurally duplicated ChatGPT turns. This addresses a proven discovery mismatch, not a proven explanation for the last live Brave failure. The separate observer lifecycle and worker-delivery investigation is unchanged.
 
+### Count only actual authored Claude user bubbles
+
+- A reported Claude count was one higher than expected. The explicit role set treated every test ID containing user-message as a User turn, although the destination safeguards already distinguish a helper from an authored boundary.
+- A regression through the real paste receiver reproduces a count of three after two follow-ups when a visible helper sibling is present. Removing it cannot lower the existing high-water count.
+- Require an exact user boundary or explicit user/human role for Claude's numeric observer. Keep the broader source capture and pasted-card fallback, native assistant boundaries, nested/ID deduplication and separate identical messages unchanged. The precise live DOM trigger remains to be confirmed.
+
 ### Preserve ChatGPT's optimistic local chat until its canonical route
 
 - A live transfer screenshot showed a ChatGPT local-chat UUID immediately after Send. The saved-route regex accepted that as final, so its later canonical UUID looked like an unrelated chat and stopped counting.
