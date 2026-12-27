@@ -39,6 +39,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 - Retain the exact live ChatGPT and DeepSeek native markers for both paths, reject nested user-like content in an assistant turn and retain distinct repeated messages in the count.
 - Regression fixtures exercise all five platforms, preserved short and identical sends, native wrappers, and structurally duplicated ChatGPT turns. This addresses a proven discovery mismatch, not a proven explanation for the last live Brave failure. The separate observer lifecycle and worker-delivery investigation is unchanged.
 
+### Preserve ChatGPT's optimistic local chat until its canonical route
+
+- A live transfer screenshot showed a ChatGPT local-chat UUID immediately after Send. The saved-route regex accepted that as final, so its later canonical UUID looked like an unrelated chat and stopped counting.
+- Reproduce the full landing → optimistic local-chat UUID → canonical UUID sequence through the paste receiver. Preserve the original observer for one bounded replacement, including follow-ups already rendered on the local route and a second router event before the next scan.
+- Both encoded and decoded spellings of the same local UUID are one identity. Another local UUID, expired promotion, explicit sidebar/history departure or a second canonical chat still stops observation. No chat ID or message text is persisted or sent.
+
 ### Keep the first saved chat's observer across delayed route hydration
 
 - A verified local-transfer test still reported zero after two follow-ups. Local and AI carry parity passed separately; this investigation focuses only on the URL transition.
