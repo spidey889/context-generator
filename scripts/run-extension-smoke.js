@@ -8,7 +8,7 @@ const { spawn } = require("node:child_process");
 const { fixtures: networkFixtures, rpcFrame } = require("../test/network-json-fixtures");
 const { createTelemetrySmokeFixture } = require("./telemetry-smoke-fixture");
 const { saveSmokeFailure } = require("./smoke-failure-artifacts");
-const { validateSummarizeRequest } = require("../api/request-security");
+const { readSummarizeRequest, validateSummarizeRequest } = require("../api/request-security");
 
 const REPO_ROOT = path.resolve(__dirname, "..");
 const SOURCE_SENTINEL = "SMOKE_USER_SENTINEL: preserve the deployment checklist.";
@@ -99,6 +99,7 @@ const CHATGPT_PASTE_OVERSIZE_SMOKE = CHATGPT_FAILURE_SMOKE === "paste-oversize";
 // and 1M cases preserve Unicode; the 3M ordinary route uses byte-safe filler.
 const LARGE_CHAT_SMOKE_CHARS = Number(process.env.CAP_CONTEXT_LARGE_CHAT_SMOKE || 0);
 const SINGLE_3M_SMOKE = LARGE_CHAT_SMOKE_CHARS === 3000000;
+const COMPRESSED_SMOKE = SINGLE_3M_SMOKE && process.env.CAP_CONTEXT_GZIP_SMOKE === "1";
 const SINGLE_3M_FACTS = [
   "SYNTHETIC_EARLY_3M: keep the approved fixture owner.\n",
   "SYNTHETIC_MIDDLE_3M: preserve the verified middle decision.\n",
@@ -717,7 +718,9 @@ function destinationFixture({ holdPaste = false } = {}) {
 }
 
 function single3mFixturePadding(size) {
-  const filler = "Synthetic workshop notes for checking a complete transcript. ";
+  // Keep the attachment below its independent 4.1 MB capture cap while
+  // JSON-escaped newlines push the summary request over 4.4 MB.
+  const filler = COMPRESSED_SMOKE ? "漢abcd\n漢abcd\n漢abc\n" : "Synthetic workshop notes for checking a complete transcript. ";
   const repeatTo = count => filler.repeat(Math.ceil(count / filler.length)).slice(0, count);
   const remaining = size - SINGLE_3M_FACTS.reduce((total, fact) => total + fact.length, 0);
   const half = Math.floor(remaining / 2);
@@ -1012,9 +1015,14 @@ async function startFixtureServer({ summary = SUMMARY_TEXT, quill = false } = {}
       // each Buffer separately through implicit string concatenation.
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
-      const rawBody = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
-      state.summaryRequests.push(JSON.parse(rawBody));
-      const validated = validateSummarizeRequest({ headers: request.headers, body: rawBody });
+      const bytes = Buffer.concat(chunks);
+      const rawBody = COMPRESSED_SMOKE ? bytes : new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      const validated = await readSummarizeRequest({ headers: request.headers, body: rawBody });
+      if (COMPRESSED_SMOKE) {
+        assert.equal(validated.compressed, true);
+        assert.ok(bytes.length <= 4400000 && validated.requestBytes > 4400000);
+        state.summaryRequests.push({ conversation: validated.conversation, telemetry: validated.telemetry });
+      } else state.summaryRequests.push(JSON.parse(rawBody));
       assert.equal(validated.ok, true, `Installed extension must satisfy the actual backend input contract (${validated.code || "accepted"}).`);
       if ((ESCAPE_SMOKE === "source" && state.summaryRequests.length === 1)
         || (SOURCE_RELOAD_SMOKE && [1, 3].includes(state.summaryRequests.length))) {
@@ -4403,7 +4411,7 @@ async function run() {
       "one summary backend request");
     if (SINGLE_3M_SMOKE) assert.equal(state.largeSummaryRequests, 0, "The exact 3M transcript must not use the part or merge route.");
     const summaryInput = state.summaryRequests[0];
-    const capturedConversation = validateSummarizeRequest({ headers: { "content-type": "application/json" }, body: summaryInput }).conversation;
+    const capturedConversation = COMPRESSED_SMOKE ? summaryInput.conversation : validateSummarizeRequest({ headers: { "content-type": "application/json" }, body: summaryInput }).conversation;
     if (JSON_SOURCE === "chatgpt") {
       const sidebar = await sourceSession.evaluate('(() => { const list = document.getElementById("cap-smoke-chat-history"); return { top:list.scrollTop,calls:list.capScrollCalls }; })()');
       assert.deepEqual(sidebar, { top:420,calls:0 }, "JSON success must leave the history sidebar untouched.");

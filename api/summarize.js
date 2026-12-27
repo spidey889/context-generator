@@ -22,12 +22,12 @@ const {
   applyCorsHeaders,
   isValidPreflightRequest,
   isTrustedExtensionRequest,
-  validateSummarizeRequest,
+  readSummarizeRequest,
   consumeRateLimit,
   acquireRequestSlot
 } = require("./request-security");
-// Same conservative wrapped-provider budget as the signed multipart endpoint.
-const { SINGLE_PROVIDER_MAX_BYTES: SINGLE_LARGE_PROVIDER_MAX_BYTES, LARGE_CONVERSATION_THRESHOLD } = require("../extension/summary-request-limits");
+// Only verified oversized gzip uploads get the larger provider budget.
+const { SINGLE_PROVIDER_MAX_BYTES: SINGLE_LARGE_PROVIDER_MAX_BYTES, COMPRESSED_PROVIDER_MAX_BYTES, LARGE_CONVERSATION_THRESHOLD } = require("../extension/summary-request-limits");
 const PROVIDER_RETRY_INTERVAL_MS = 450;
 const PROVIDER_ATTEMPT_TIMEOUT_MS = 90000;
 const PROVIDER_FIRST_ANSWER_TIMEOUT_MS = 30000;
@@ -185,14 +185,14 @@ async function handler(req, res) {
     });
   }
 
-  const validation = validateSummarizeRequest(req);
+  const validation = await readSummarizeRequest(req);
   if (!validation.ok) {
     return res.status(validation.status).json({ code: validation.code, error: validation.error });
   }
 
   // Keep the existing large-summary pause when the newer client sends a
   // full transcript instead of parts. Use a non-capacity result so it does not split.
-  if (validation.conversation.length > LEGACY_MAX_CONVERSATION_CHARS && process.env.LARGE_SUMMARY_ENABLED === "false") {
+  if ((validation.compressed || validation.conversation.length > LEGACY_MAX_CONVERSATION_CHARS) && process.env.LARGE_SUMMARY_ENABLED === "false") {
     return res.status(503).json({ code: "summary_unavailable", error: "Large summary service is unavailable" });
   }
 
@@ -277,7 +277,7 @@ async function handler(req, res) {
     controller.signal.throwIfAborted();
     return await handleSummary(validation.messages ? validation.conversation.trim() : validation.conversation, responseChannel, {
       ...requestContext, messages: validation.messages, platform: validation.platform,
-      sourceInputChars: validation.conversation.length
+      sourceInputChars: validation.conversation.length, compressedUpload: validation.compressed === true
     });
   } catch (error) {
     if (!controller.signal.aborted) throw error;
@@ -347,7 +347,7 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
     const mistralApiKey = process.env.MISTRAL_ENABLED === "false" ? undefined : process.env.MISTRAL_API_KEY;
     // The new whole-transcript band replaces multipart work and must retain
     // its provider opt-out. Smaller ordinary requests keep their catalog policy.
-    const expandedSingle = inputChars > LEGACY_MAX_CONVERSATION_CHARS && inputChars <= MAX_CONVERSATION_CHARS;
+    const expandedSingle = requestContext.compressedUpload || (inputChars > LEGACY_MAX_CONVERSATION_CHARS && inputChars <= MAX_CONVERSATION_CHARS);
     const tokenharborEnabled = TOKENHARBOR_ENABLED && (!expandedSingle || process.env.TOKENHARBOR_ENABLED !== "false");
     const tokenharborApiKey = tokenharborEnabled ? process.env.TOKENHARBOR_API_KEY : undefined;
     const tokenharborBackupApiKey = tokenharborEnabled ? process.env.TOKENHARBOR_BACKUP_API_KEY : undefined;
@@ -622,7 +622,8 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
   // length is a separate eligibility check for the Gemini race and backup key.
   const largeInput = conversation.length > LARGE_CONVERSATION_THRESHOLD;
   const tokenharborBackupEligible = Math.max(conversation.length, requestContext.sourceInputChars ?? 0) > LARGE_CONVERSATION_THRESHOLD;
-  const singleLarge = conversation.length > LEGACY_MAX_CONVERSATION_CHARS && conversation.length <= MAX_CONVERSATION_CHARS;
+  const providerByteLimit = requestContext.compressedUpload ? COMPRESSED_PROVIDER_MAX_BYTES : SINGLE_LARGE_PROVIDER_MAX_BYTES;
+  const singleLarge = requestContext.compressedUpload || (conversation.length > LEGACY_MAX_CONVERSATION_CHARS && conversation.length <= MAX_CONVERSATION_CHARS);
   const fallbackMessages = getInitialSummaryMessages(conversation, profile, { messages, platform });
   const geminiMessages = !largeInput && getInitialSummaryMessages(conversation, profile, { messages, platform, plainHeader: true });
   const routes = getConfiguredSummaryRoutes({ geminiApiKey, mistralApiKey, openrouterApiKey, tokenharborApiKey, tokenharborBackupApiKey, tokenharborEnabled, largeInput, tokenharborBackupEligible });
@@ -635,7 +636,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     // oversize route must not be reached even after its peer fails.
     if (routes.some(({ provider, model }) => Buffer.byteLength(JSON.stringify(
       getProviderStreamingBody(provider, fallbackMessages, profile, model, streaming)
-    ), "utf8") > SINGLE_LARGE_PROVIDER_MAX_BYTES)) {
+    ), "utf8") > providerByteLimit)) {
       throw Object.assign(new Error("Wrapped summary request is too large"), {
         statusCode: 413, summaryResponseCode: "request_too_large",
         publicMessage: "Conversation needs a smaller encoded request"
@@ -700,7 +701,10 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     : PROVIDER_ATTEMPT_TIMEOUT_MS;
   let lastProviderFailure = null;
   let fundedBudgetUnavailable = false;
-  let contextRefusals = 0;
+  // A compressed transcript can fit Vercel but exceed a gateway's raw
+  // upload ceiling. TokenHarbor returns HTTP 413 without a context code.
+  const uploadRefused = error => requestContext.compressedUpload && error?.providerStatus === 413;
+  let contextRefusals = 0, sizeRefusals = 0;
 
   let racing = false, nextRoute = 0;
   let limitedCandidate;
@@ -723,7 +727,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         if (receiptReason) recordSkip(provider.id, model, receiptReason, routeIndex, "backup");
       };
       if (isSecondary && !canRotateTokenHarborKey(tokenharborPrimaryFailure)) {
-        if (isContextRefusal(tokenharborPrimaryFailure)) contextExcludedBackup = true;
+        if (isContextRefusal(tokenharborPrimaryFailure) || uploadRefused(tokenharborPrimaryFailure)) contextExcludedBackup = true;
         skipBackup(contextExcludedBackup ? "context_refused" : tokenHarborThrottle(tokenharborPrimaryFailure)
           ? "provider_throttled" : "non_retryable_failure");
         continue;
@@ -760,7 +764,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
       // Through 2M the old primary route retains its admission rules. Never
       // send a new secondary-key attempt over the established free wire cap.
       if (isSecondary && Buffer.byteLength(JSON.stringify(getProviderStreamingBody(provider, fallbackMessages, profile, model,
-        typeof context.onDelta === "function")), "utf8") > SINGLE_LARGE_PROVIDER_MAX_BYTES) {
+        typeof context.onDelta === "function")), "utf8") > providerByteLimit) {
         skipBackup("request_too_large");
         continue;
       }
@@ -840,6 +844,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         console.error(`[Context Generator] ${model} failed:`, getProviderFailureLog(lastProviderFailure));
         if (singleLarge) {
           if (isContextRefusal(lastProviderFailure)) contextRefusals++;
+          else if (uploadRefused(lastProviderFailure)) sizeRefusals++;
           // Once any answer text escaped this request, neither replace it with
           // a new gateway answer nor invite the worker to replay it as parts.
           if (answerExposed) {
@@ -958,7 +963,11 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     // Only a fully observed, explicit capacity refusal can change routing.
     // The verified source remains available for manual recovery on any other
     // failure. Do not return a multi-megabyte "success" or sign a receipt.
-    if (!answerExposed && routes.length > 0 && contextRefusals === routes.length - Number(contextExcludedBackup)) {
+    if (!answerExposed && routes.length > 0 && contextRefusals + sizeRefusals === routes.length - Number(contextExcludedBackup)) {
+      if (sizeRefusals) throw Object.assign(lastProviderFailure, {
+        statusCode: 413, summaryResponseCode: "request_too_large",
+        publicMessage: "Conversation needs a smaller encoded request"
+      });
       throw Object.assign(lastProviderFailure, {
         statusCode: 413, contextLengthExceeded: true,
         publicMessage: "Conversation exceeds model context"
