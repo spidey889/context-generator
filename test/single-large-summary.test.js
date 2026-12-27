@@ -91,6 +91,23 @@ test("gzip preserves the complete model prompt, proof and independent provider b
   assert.equal(calls, 1);
 });
 
+test("compressed #521 preview splits on OpenRouter context and TokenHarbor HTTP 413 together", async t => {
+  configure(t, { TOKENHARBOR_BACKUP_API_KEY: "offline-reserve" });
+  const text = "界".repeat(959832) + "x".repeat(2614397 - 959832);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async url => {
+    const host = new URL(url).hostname;
+    calls.push(host);
+    return host === "openrouter.ai" ? Response.json({ error: contextError }, { status: 400 })
+      : new Response("Payload Too Large", { status: 413 });
+  });
+  const { result } = await post(text, null, undefined, true);
+  assert.deepEqual(calls, providerHosts);
+  assert.equal(result.status, 413);
+  assert.equal(result.code, "request_too_large");
+  assert.equal(result.summaryProof, undefined);
+});
+
 test("a flat 3M transcript makes one pinned free provider request and keeps the ordinary proof", async t => {
   configure(t);
   const calls = [];

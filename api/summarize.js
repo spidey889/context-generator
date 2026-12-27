@@ -701,7 +701,10 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     : PROVIDER_ATTEMPT_TIMEOUT_MS;
   let lastProviderFailure = null;
   let fundedBudgetUnavailable = false;
-  let contextRefusals = 0;
+  // A compressed transcript can fit Vercel but exceed a gateway's raw
+  // upload ceiling. TokenHarbor returns HTTP 413 without a context code.
+  const uploadRefused = error => requestContext.compressedUpload && error?.providerStatus === 413;
+  let contextRefusals = 0, sizeRefusals = 0;
 
   let racing = false, nextRoute = 0;
   let limitedCandidate;
@@ -724,7 +727,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         if (receiptReason) recordSkip(provider.id, model, receiptReason, routeIndex, "backup");
       };
       if (isSecondary && !canRotateTokenHarborKey(tokenharborPrimaryFailure)) {
-        if (isContextRefusal(tokenharborPrimaryFailure)) contextExcludedBackup = true;
+        if (isContextRefusal(tokenharborPrimaryFailure) || uploadRefused(tokenharborPrimaryFailure)) contextExcludedBackup = true;
         skipBackup(contextExcludedBackup ? "context_refused" : tokenHarborThrottle(tokenharborPrimaryFailure)
           ? "provider_throttled" : "non_retryable_failure");
         continue;
@@ -841,6 +844,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
         console.error(`[Context Generator] ${model} failed:`, getProviderFailureLog(lastProviderFailure));
         if (singleLarge) {
           if (isContextRefusal(lastProviderFailure)) contextRefusals++;
+          else if (uploadRefused(lastProviderFailure)) sizeRefusals++;
           // Once any answer text escaped this request, neither replace it with
           // a new gateway answer nor invite the worker to replay it as parts.
           if (answerExposed) {
@@ -959,7 +963,11 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
     // Only a fully observed, explicit capacity refusal can change routing.
     // The verified source remains available for manual recovery on any other
     // failure. Do not return a multi-megabyte "success" or sign a receipt.
-    if (!answerExposed && routes.length > 0 && contextRefusals === routes.length - Number(contextExcludedBackup)) {
+    if (!answerExposed && routes.length > 0 && contextRefusals + sizeRefusals === routes.length - Number(contextExcludedBackup)) {
+      if (sizeRefusals) throw Object.assign(lastProviderFailure, {
+        statusCode: 413, summaryResponseCode: "request_too_large",
+        publicMessage: "Conversation needs a smaller encoded request"
+      });
       throw Object.assign(lastProviderFailure, {
         statusCode: 413, contextLengthExceeded: true,
         publicMessage: "Conversation exceeds model context"
