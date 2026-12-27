@@ -2408,16 +2408,17 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
         try { chrome.tabs.sendMessage(operation.sourceTabId, { type: "LARGE_SUMMARY_PROGRESS", transferId,
           ...progress }).catch(() => {}); } catch {}
       },
-      async post(payload, { signal: requestSignal, deadlineAt: requestDeadline }) {
-        const requestStarted = nowMs();
-        // A failed part/final request gets one retry, without repeating accepted parts.
-        // Response-body recovery retains its original budget; service retries get a
-        // fresh request window, still bounded by the existing phase deadline.
+      post: async function post(payload, { signal: requestSignal, deadlineAt: requestDeadline, recovery }) {
+        const requestStarted = recovery?.requestStarted ?? nowMs();
+        // A failed part/final request gets one normal retry. The orchestrator
+        // may grant one extra pre-header transport recovery to a specific part.
+        // The recovery keeps its original checkpoint and cannot retry itself.
         let expiresAt = Math.min(requestDeadline, Date.now() + 110000);
-        const logEntry = { phase: payload.large.phase, index: payload.large.index ?? payload.large.total,
+        const logEntry = recovery?.logEntry ?? { phase: payload.large.phase, index: payload.large.index ?? payload.large.total,
           total: payload.large.total, stage: "request", started_ms: Math.max(0, Math.round(requestStarted - started)) };
+        let preHeaderFailures = 0;
         checkpoint(logEntry, { deadline_remaining_ms: expiresAt - Date.now() });
-        for (let attempt = 1; attempt <= 2; attempt++) {
+        for (let attempt = recovery ? 3 : 1; attempt <= (recovery ? 3 : 2); attempt++) {
           const attemptStarted = nowMs();
           const controller = new AbortController();
           const diagnostics = { version: 1, last_operation: "summary_request" };
@@ -2446,6 +2447,13 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
             const body = JSON.stringify({ ...payload, ...(requestTelemetry ? { telemetry: requestTelemetry } : {}) });
             if (new TextEncoder().encode(body).length > 3000000)
               throw Object.assign(new Error("Large-chat part exceeds the request bound."), { code: "request_too_large" });
+            // Source checks and wire preparation can themselves consume the
+            // reserved time. If recovery can no longer fit, keep the original
+            // failed outcome without dispatching a shortened provider race.
+            if (recovery && Date.now() >= recovery.notAfter) {
+              checkpoint(logEntry, recovery.terminalChanges);
+              return { partError: recovery.originalFailure };
+            }
             const fetchedAt = nowMs();
             requestCount++;
             requestSent = true;
@@ -2500,14 +2508,21 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
             const retryDelayMs = error.status === 429 ? retryAfterMs : 2000;
             const retry = attempt === 1 && !failureRecorded && !requestSignal.aborted
               && (interruptedBody ? Date.now() < expiresAt : transientFailure && Date.now() + retryDelayMs < requestDeadline);
-            // The initiating request owns the diagnosis. Aborted sibling requests
-            // must not overwrite it with a secondary cancellation or shared Error.
-            // A recoverable body read is not a terminal part failure: the closed
-            // checkpoint contract intentionally preserves the first terminal stage.
-            if (!retry) checkpoint(logEntry, { stage: failureRecorded || requestSignal.aborted ? "cancelled" : "failed",
+            // Only two actual fetch rejections before headers qualify. A lost
+            // response does not prove the server did no work. Never grant an
+            // extra attempt for a timeout, HTTP/provider error or body read.
+            if (requestSent && !responseReceived && error.name === "TypeError" && !error.summaryServiceFailure
+                && !controller.signal.aborted && Date.now() < expiresAt) preHeaderFailures++;
+            const deferTransport = !recovery && attempt === 2 && preHeaderFailures === 2
+              && payload.large.phase === "part" && payload.large.totalChars <= 4000000
+              && !failureRecorded && !requestSignal.aborted;
+            // The initiating request owns the diagnosis. Do not close the
+            // original checkpoint while the orchestrator can still recover it.
+            const terminalChanges = { stage: failureRecorded || requestSignal.aborted ? "cancelled" : "failed",
               elapsed_ms: nowMs() - requestStarted, deadline_remaining_ms: expiresAt - Date.now(),
               error_code: globalThis.CapTransferDiagnostics?.errorCode(error, controller.signal.aborted ? "summary_timeout"
-                : responseReceived ? "summary_invalid_response" : "summary_transport_failed") });
+                : responseReceived ? "summary_invalid_response" : "summary_transport_failed") };
+            if (!retry && !deferTransport) checkpoint(logEntry, terminalChanges);
             if (failureRecorded || requestSignal.aborted) throw error;
             Object.assign(debug, { elapsed_ms: Math.round(nowMs() - attemptStarted),
               deadline_remaining_ms: Math.max(0, expiresAt - Date.now()), aborted: controller.signal.aborted });
@@ -2546,6 +2561,12 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
             }
             if (responseFailures.length) diagnostics.summary_response_failures = responseFailures.map(record => ({ ...record }));
             error.diagnostics = globalThis.CapTransferDiagnostics?.validate(diagnostics) || null;
+            if (deferTransport) return {
+              partError: error,
+              retryTransport: notAfter => post(payload, { signal: requestSignal, deadlineAt: requestDeadline,
+                recovery: { requestStarted, logEntry, notAfter, terminalChanges, originalFailure: error } }),
+              abandonTransport: () => checkpoint(logEntry, terminalChanges)
+            };
             // Never substitute raw text for cancellation, access denial or invalid receipts.
             if (payload.large.phase === "part" && (transientFailure || interruptedBody
                 || (error.contextLengthExceeded && payload.large.totalChars > 4000000)))
