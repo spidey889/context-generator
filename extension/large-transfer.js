@@ -92,6 +92,60 @@
     const notify = (completed, phase) => { try { onProgress({ completed, total: parts.length, phase }); } catch {} };
     const results = [];
     let completed = 0, firstFailure, firstPartError, rawParts = 0, repartition = false;
+    const deferred = new Map(), recoveryJobs = [];
+    // At most two extra requests for the entire legacy batch, and only while
+    // the unchanged part phase can still accommodate the server's 75s race.
+    let recoverySlots = 2, recovering = 0, recoveryTimer;
+    const recoveryCutoff = partDeadline - 75000;
+    const stop = error => {
+      firstFailure ||= error;
+      controller.abort(error);
+    };
+    const acceptPart = (result, index) => {
+      if (typeof result?.summary !== "string" || !result.summary.trim() || result.summary.length > 60000
+          || typeof result.receipt !== "string" || !result.receipt || result.receipt.length > 4000)
+        throw failure("summary_invalid_response");
+      results[index] = { summary: result.summary, receipt: result.receipt };
+      notify(++completed, "parts");
+    };
+    const reconsiderRecovery = () => {
+      clearTimeout(recoveryTimer);
+      if (firstFailure || controller.signal.aborted || rawParts * 4 <= parts.length) return;
+      const excess = rawParts - Math.floor(parts.length / 4);
+      // Never retry already accepted receipts, and do not expand the normal
+      // retry policy for other failures. Fail fast if even all remaining
+      // recoveries cannot put the batch back within the raw-text limit.
+      const candidates = Date.now() < recoveryCutoff ? [...deferred].slice(0, recoverySlots) : [];
+      if (excess > recovering + candidates.length) throw firstPartError;
+      if (excess <= recovering) return;
+      if (!results.some(Boolean)) {
+        // A successful sibling is positive evidence that the service works.
+        // An all-outage batch must not fan out a third wave of requests.
+        recoveryTimer = setTimeout(() => {
+          try { reconsiderRecovery(); } catch (error) { stop(error); }
+        }, Math.max(0, recoveryCutoff - Date.now()));
+        return;
+      }
+      for (const [index, result] of candidates) {
+        deferred.delete(index);
+        recoverySlots--;
+        recovering++;
+        recoveryJobs.push((async () => {
+          try {
+            check();
+            const recovered = await result.retryTransport(recoveryCutoff);
+            check();
+            if (recovered?.partError) notify(++completed, "parts");
+            else { rawParts--; acceptPart(recovered, index); }
+          } catch (error) {
+            stop(error);
+          } finally {
+            recovering--;
+            try { reconsiderRecovery(); } catch (error) { stop(error); }
+          }
+        })());
+      }
+    };
     const summarizePart = async (part, index) => {
       try {
         check();
@@ -106,21 +160,17 @@
           // source offer the complete verified transcript for manual copy.
           if (conversation.length > LEGACY_MAX_CHARS) throw result.partError;
           firstPartError ||= result.partError;
-          if (++rawParts * 4 > parts.length) throw firstPartError;
+          rawParts++;
           results[index] = null;
-          notify(++completed, "parts");
-          return;
-        }
-        if (typeof result?.summary !== "string" || !result.summary.trim() || result.summary.length > 60000
-            || typeof result.receipt !== "string" || !result.receipt || result.receipt.length > 4000)
-          throw failure("summary_invalid_response");
-        results[index] = { summary: result.summary, receipt: result.receipt };
-        notify(++completed, "parts");
+          if (typeof result.retryTransport === "function" && typeof result.abandonTransport === "function")
+            deferred.set(index, result);
+          else notify(++completed, "parts");
+        } else acceptPart(result, index);
+        reconsiderRecovery();
       } catch (error) {
         if (!firstFailure && error?.contextLengthExceeded && !smaller && part.conversation.length > RETRY_PART_CHARS)
           repartition = true;
-        firstFailure ||= error;
-        controller.abort(error); // Stop sibling requests before falling back.
+        stop(error); // Stop sibling requests before falling back.
       }
     };
     try {
@@ -136,9 +186,19 @@
       notify(0, "parts");
       // Partitioning caps the fan-out at 16. Drain cancelled siblings before recovery.
       await Promise.all(parts.map(summarizePart));
+      // A recovery can finish while another original request is still active,
+      // or admit the next failed part. Drain every granted request before
+      // assembly, including a job appended while an earlier one was awaited.
+      for (let i = 0; i < recoveryJobs.length; i++) await recoveryJobs[i];
       if (repartition) return null;
       if (firstFailure) throw firstFailure;
       check();
+      if (rawParts * 4 > parts.length) throw firstPartError;
+      for (const result of deferred.values()) {
+        result.abandonTransport();
+        notify(++completed, "parts");
+      }
+      deferred.clear();
       if (rawParts) {
         // The server requires a complete receipt chain. Keep originals local and
         // in source order, including any whitespace at the partition boundaries.
@@ -161,6 +221,8 @@
       return { ...result, partCount: parts.length };
     } finally {
       clearTimeout(timer);
+      clearTimeout(recoveryTimer);
+      for (const result of deferred.values()) result.abandonTransport();
       signal?.removeEventListener("abort", cancelled);
     }
   }

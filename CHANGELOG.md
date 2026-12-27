@@ -6,6 +6,17 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-27
 
+### Preserve healthy multipart work after interrupted request dispatch (#521)
+
+- On a 3.49M-unit transfer, two part requests exhausted their normal retry with a pre-header fetch failure; the worker then cancelled five concurrent siblings and could only offer the full transcript for manual copy.
+- The same-sized large input fits the request and provider byte bounds. A pre-header failure does not reveal whether the remote service actually received or executed that request.
+- The legacy multipart worker now holds qualifying failed parts when their loss would exceed the existing quarter limit, and may make at most two additional one-shot requests after seeing a valid sibling.
+- Recovery requires at least the existing 75-second provider budget before the original part deadline. Completed receipts are reused; HTTP/provider errors, timeouts, interrupted bodies, rate limits, final retries, the larger-than-4M policy and raw-text limit remain unchanged.
+- An offline replay with the reported character/byte shape and failure timing through the actual worker and signed handler now preserves all seven accepted parts and reaches a complete merge; an outage with no successful sibling issues no third requests.
+- The exact earlier 2.614M-character / 4.534MB case also enters the same bounded recovery after a compressed single-request failure, without renewing its original deadline.
+- With the independent server checkpoint route, both successful third attempts are labeled as try 3 in the actual HTTP query and the server-owned terminal observation.
+- The underlying live network failure remains unidentified. This mitigates the verified fail-fast behavior without authorizing extra provider routes, a longer deadline or changes to persistent telemetry.
+
 ### Trace missing multipart replies (#521)
 
 - A failed browser fetch can have no HTTP status. Older two-sample failure records did not identify the actual part or retry.

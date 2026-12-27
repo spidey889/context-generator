@@ -170,7 +170,8 @@ function backgroundFixture(fetchImpl, consent = () => true) {
   const code = source.slice(source.indexOf("function localPreviewAuthHeaders("), source.indexOf("// Opening a page after removal")) +
     source.slice(source.indexOf("async function readSummaryResponse("), source.indexOf("async function summarizeWithBackend(")) +
     source.slice(source.indexOf("async function createSummaryBackendError("), source.indexOf("function getCachedSummaryEntry(")) +
-    source.slice(source.indexOf("async function summarizeLargeWithBackend("), source.indexOf("async function fetchSummaryFromBackend("));
+    source.slice(source.indexOf("async function summarizeLargeWithBackend("), source.indexOf("async function fetchSummaryFromBackend(")) +
+    source.slice(source.indexOf("function getBackgroundFailureDiagnostics("), source.indexOf("function nowMs()"));
   const active = { attemptId: transferId, status: "started", lastStage: "summary_request_started" };
   const telemetry = { attempt_id: transferId, character_count: 2000001, status: "started", last_stage: "summary_request_started" };
   const queued = [], checkpoints = [], localDebug = {}, proofs = new Map(), progress = [];
@@ -385,12 +386,22 @@ clockTest("large fetch failures retain safe dispatch evidence before local recov
   assert.ok([0, 1, 2, 3, 4].includes(debug.part_index), "The failed request belongs to this five-part transfer.");
 });
 
-clockTest("over-limit sibling abort preserves the original transport failure", { tickMs: 100 }, async () => {
+clockTest("over-limit transport failure waits only for useful healthy evidence within the original phase", { tickMs: 100 }, async () => {
+  const attempts = new Map(), aborted = [], began = Date.now();
   const state = backgroundFixture(async (_url, { body, signal }) => {
-    if (JSON.parse(body).large.index < 2) throw new TypeError("disconnected");
-    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+    const index = JSON.parse(body).large.index;
+    attempts.set(index, (attempts.get(index) || 0) + 1);
+    if (index < 2) throw new TypeError("disconnected");
+    return new Promise((_, reject) => signal.addEventListener("abort", () => {
+      aborted.push(index); reject(signal.reason);
+    }, { once: true }));
   });
-  await assert.rejects(state.run(), error => error.diagnostics?.error_code === "summary_transport_failed");
+  // 250s overall leaves 105s for parts, hence 30s to find a healthy sibling
+  // before a fresh 75s provider race would no longer fit.
+  await assert.rejects(state.run(undefined, began + 250000), error => error.diagnostics?.error_code === "summary_transport_failed");
+  assert.equal(attempts.get(0), 2); assert.equal(attempts.get(1), 2);
+  assert.deepEqual(aborted.sort(), [2, 3, 4]);
+  assert.ok(Date.now() - began >= 30000 && Date.now() - began < 31000);
 });
 
 test("large HTTP rejection and incomplete streams retain their actual failure boundary", async () => {
@@ -723,4 +734,292 @@ test("a lost or missing worker summary reply has a distinct message diagnosis", 
       assert.equal(error.code, expected); assert.doesNotMatch(error.message, /PRIVATE/); return true;
     });
   }
+});
+
+function exactIncidentInput() {
+  const chars = 3495099, byteExtra = 99424;
+  const pattern = 'Synthetic decision "retained"\\path\r\nNext work remains open. ';
+  const ascii = pattern.repeat(Math.ceil((chars - byteExtra) / pattern.length)).slice(0, chars - byteExtra);
+  const input = "é".repeat(byteExtra) + ascii;
+  assert.equal(input.length, chars);
+  assert.equal(Buffer.byteLength(input), 3594523);
+  return input;
+}
+
+clockTest("incident #521: recover only two exhausted transport parts and finish the real ordered signed merge",
+  { tickMs: 100, maxElapsedMs: 160000 }, async t => {
+    const handler = require("../api/large-summary"), protocol = require("../api/large-summary-protocol");
+    const { resetRequestSecurityForTests } = require("../api/request-security");
+    const { EventEmitter } = require("node:events");
+    const { AsyncLocalStorage } = require("node:async_hooks");
+    const checkpointContract = require("../supabase/functions/_shared/multipart-checkpoint");
+    const lifecycle = new AsyncLocalStorage(), lifetimes = [], checkpointEvents = [];
+    const contextKey = Symbol.for("@vercel/request-context"), oldContext = globalThis[contextKey];
+    globalThis[contextKey] = { get: () => lifecycle.getStore() };
+    t.after(() => {
+      if (oldContext === undefined) delete globalThis[contextKey]; else globalThis[contextKey] = oldContext;
+    });
+    const originalEnv = { ...process.env }, secret = "offline-audit-signing-secret-minimum-length";
+    Object.assign(process.env, {
+      TELEMETRY_SIGNING_KEY: secret, OPENROUTER_API_KEY: "offline-fixture", OPENROUTER_ENABLED: "true",
+      LARGE_SUMMARY_ENABLED: "true", TOKENHARBOR_ENABLED: "false",
+      SUPABASE_TELEMETRY_FUNCTION_URL: "https://edge.invalid/telemetry",
+      SUPABASE_TELEMETRY_PUBLISHABLE_KEY: "synthetic-only",
+      TELEMETRY_RELAY_SECRET: "synthetic-relay-secret-at-least-32-bytes"
+    });
+    for (const key of ["TOKENHARBOR_API_KEY", "TOKENHARBOR_BACKUP_API_KEY"])
+      delete process.env[key];
+    handler.__test.resetRateLimit(); resetRequestSecurityForTests();
+    t.after(() => {
+      for (const key of Object.keys(process.env)) if (!Object.hasOwn(originalEnv, key)) delete process.env[key];
+      Object.assign(process.env, originalEnv);
+      handler.__test.resetRateLimit(); resetRequestSecurityForTests();
+    });
+    // Match the reported shape without using the original conversation or any
+    // actual credentials/provider. Only synthetic transport errors are injected.
+    const input = exactIncidentInput(), parts = new Map(), providerSizes = [], requests = [], attempts = new Map();
+    const wait = (ms, signal) => new Promise((resolve, reject) => {
+      const stop = () => { clearTimeout(timer); reject(signal.reason); };
+      const timer = setTimeout(() => { signal.removeEventListener("abort", stop); resolve(); }, ms);
+      signal.addEventListener("abort", stop, { once: true });
+      if (signal.aborted) stop();
+    });
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+      if (url === "https://edge.invalid/telemetry") {
+        const envelope = JSON.parse(options.body);
+        assert.equal(envelope.context.attempt_id, transferId);
+        assert.equal(envelope.context.character_count, input.length);
+        if (envelope.kind === "multipart_checkpoint") {
+          assert.ok(checkpointContract.validate(envelope.event));
+          checkpointEvents.push(envelope.event);
+        } else assert.equal(envelope.kind, "provider_failure");
+        return new Response(null, { status: 204 });
+      }
+      assert.equal(new URL(url).hostname, "openrouter.ai", "Only the synthetic provider or telemetry sink is reachable.");
+      const payload = JSON.parse(options.body);
+      providerSizes.push(Buffer.byteLength(options.body));
+      const text = JSON.parse(payload.messages[1].content).conversation;
+      if (text.length > 100000) parts.set(text, (parts.get(text) || 0) + 1);
+      return Response.json({ choices: [{
+        message: { content: "Synthetic accepted design, preserve outstanding requirements and next debugging action." },
+        finish_reason: "stop"
+      }] });
+    });
+    const state = backgroundFixture(async (url, options) => {
+      const target = new URL(url);
+      assert.equal(target.origin + target.pathname, "https://context-generator-five.vercel.app/api/large-summary");
+      const clientTry = Number(target.searchParams.get("cc_try"));
+      const payload = JSON.parse(options.body), bytes = Buffer.byteLength(options.body);
+      requests.push({ phase: payload.large.phase, index: payload.large.index ?? payload.large.total,
+        bytes, at: Date.now(), clientTry });
+      if (payload.large.phase === "part") {
+        const index = payload.large.index, tries = (attempts.get(index) || 0) + 1;
+        attempts.set(index, tries);
+        assert.equal(clientTry, tries, "The HTTP query identifies the actual part attempt, including recovery.");
+        if (index < 2 && tries < 3) {
+          await wait(tries === 1 ? (index ? 1564 : 1301) : (index ? 39131 : 21355), options.signal);
+          throw new TypeError("SYNTHETIC_FETCH_FAILURE");
+        }
+        if (index >= 2) await wait(60000 + (index - 2) * 2000, options.signal);
+      }
+      const headers = { ...options.headers, origin: "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "content-length": String(bytes), "x-forwarded-for": "203.0.113.8" };
+      const req = { method: "POST", body: options.body, headers, query: Object.fromEntries(target.searchParams) };
+      assert.equal(protocol.validateRequest(req).ok, true);
+      const res = Object.assign(new EventEmitter(), {
+        statusCode: 200, headers: {}, chunks: [], writableEnded: false, destroyed: false,
+        setHeader(name, value) { this.headers[name] = value; },
+        status(code) { this.statusCode = code; return this; },
+        flushHeaders() { this.headersSent = true; },
+        write(chunk) { this.chunks.push(chunk); this.headersSent = true; },
+        end(chunk) { if (chunk) this.chunks.push(chunk); this.writableEnded = true; },
+        json(body) { this.end(JSON.stringify(body)); this.headers["content-type"] = "application/json"; return this; }
+      });
+      await lifecycle.run({ waitUntil: promise => lifetimes.push(promise) }, () => handler(req, res));
+      return new Response(res.chunks.join(""), { status: res.statusCode, headers: res.headers });
+    });
+    state.sandbox.getPreparedSummaryTelemetry = () => ({
+      attempt_id: transferId, install_id: "22222222-2222-4222-8222-222222222222", attempted_at: new Date().toISOString(),
+      source_platform: "deepseek", destination_platform: "deepseek", extension_version: "40.0.4",
+      character_count: input.length, status: "started", last_stage: "summary_request_started", failure_reason: null
+    });
+    const started = Date.now(), result = await state.run(input, started + 296000);
+    assert.equal(requests.filter(r => r.phase === "part").length, 11);
+    assert.deepEqual([...attempts.entries()].sort((a, b) => a[0] - b[0]), [[0,3],[1,3],[2,1],[3,1],[4,1],[5,1],[6,1]]);
+    assert.ok(requests.filter(r => r.phase === "part" && r.index < 2).slice(-2).every(r => r.at >= started + 60000));
+    assert.equal(requests.at(-1).phase, "final");
+    assert.equal(requests.at(-1).clientTry, 1);
+    await Promise.all(lifetimes);
+    assert.equal(lifetimes.length, 8, "Only admitted requests register a server checkpoint lifetime.");
+    const terminal = checkpointEvents.filter(event => event.outcome).sort((a,b) => a.part_index - b.part_index);
+    assert.deepEqual(terminal.map(event => [event.phase, event.part_index, event.client_try]), [
+      ["part",0,3], ["part",1,3], ["part",2,1], ["part",3,1], ["part",4,1], ["part",5,1], ["part",6,1], ["final",7,1]
+    ]);
+    assert.ok(terminal.every(event => event.openrouter_dispatched && event.status === 200 && event.outcome === "ok"));
+    assert.equal(new Set(terminal.map(event => event.request_id)).size, 8);
+    assert.doesNotMatch(JSON.stringify(checkpointEvents), /Synthetic|conversation|proof-|https:\/\//);
+    assert.ok(requests.every(r => r.bytes <= 3000000));
+    assert.ok(providerSizes.every(n => n <= 3800000));
+    for (const part of large.split(input)) assert.ok(parts.has(part.conversation));
+    assert.equal([...parts.values()].reduce((sum, count) => sum + count, 0), 7);
+    assert.equal(providerSizes.length, 8, "Only the seven accepted parts and final merge reach the fixture provider.");
+    assert.equal(state.queued.length, 1, "Only the signed final summary proof is queued.");
+    assert.match(result.summary, /Synthetic accepted design/);
+    assert.ok(state.checkpoints.at(-1).diagnostics.large_summary_requests.every(record => record.stage === "completed"));
+    const failureSamples = state.checkpoints.filter(report => report.diagnostics.summary_response_failures).at(-1)
+      .diagnostics.summary_response_failures;
+    assert.equal(failureSamples.length, 2);
+    assert.deepEqual(Array.from(failureSamples, sample => [sample.attempt, sample.part_index, sample.request_attempt, sample.summary_phase]),
+      [[1,0,1,"part"],[2,1,1,"part"]]);
+  });
+
+clockTest("one exhausted pre-header transport part retains the exact existing raw fallback", { tickMs: 100 }, async () => {
+  const input = exactIncidentInput(), attempts = new Map();
+  const state = backgroundFixture(async (_url, options) => {
+    const { large: meta } = JSON.parse(options.body);
+    assert.equal(meta.phase, "part");
+    attempts.set(meta.index, (attempts.get(meta.index) || 0) + 1);
+    if (meta.index === 0) throw new TypeError("SYNTHETIC_FETCH_FAILURE");
+    return Response.json({ summary: "Summary " + meta.index, receipt: "proof-" + meta.index });
+  });
+  const result = await state.run(input);
+  assert.equal(attempts.get(0), 2);
+  assert.equal(result.timing.backend.largeChat.requests, 8);
+  assert.equal(result.timing.backend.largeChat.rawParts, 1);
+  assert.ok(result.summary.includes("Part 1 of 7 (original text)\n" + large.split(input)[0].conversation));
+  assert.equal(state.proofs.size, 0);
+  assert.equal(state.checkpoints.at(-1).diagnostics.large_summary_requests[0].stage, "failed");
+});
+
+for (const [recover, expectedRaw] of [[1, 1], [0, null]]) clockTest(
+  `at most two extra transport requests preserve the quarter limit (${recover} recover)`, { tickMs: 100 },
+  async () => {
+    const input = exactIncidentInput(), attempts = new Map();
+    const state = backgroundFixture(async (_url, options) => {
+      const { large: meta } = JSON.parse(options.body);
+      assert.equal(meta.phase, "part");
+      const count = (attempts.get(meta.index) || 0) + 1;
+      attempts.set(meta.index, count);
+      if (meta.index < 2 && (count < 3 || meta.index >= recover))
+        throw new TypeError("SYNTHETIC_FETCH_FAILURE");
+      return Response.json({ summary: "Summary " + meta.index, receipt: "proof-" + meta.index });
+    });
+    if (expectedRaw === null) await assert.rejects(state.run(input), error => error.diagnostics?.error_code === "summary_transport_failed");
+    else {
+      const result = await state.run(input);
+      assert.equal(result.timing.backend.largeChat.rawParts, expectedRaw);
+      assert.ok(result.summary.includes("Part 1 of 7 (summary)\nSummary 0"));
+      assert.ok(result.summary.includes("Part 2 of 7 (original text)\n" + large.split(input)[1].conversation));
+    }
+    assert.deepEqual([...attempts.entries()].sort((a,b) => a[0]-b[0]), [[0,3],[1,3],[2,1],[3,1],[4,1],[5,1],[6,1]]);
+    assert.equal(state.proofs.size, 0);
+  }
+);
+
+clockTest("all-part pre-header outages do not admit any third requests", { tickMs: 100 }, async () => {
+  const attempts = new Map();
+  const state = backgroundFixture(async (_url, options) => {
+    const index = JSON.parse(options.body).large.index;
+    attempts.set(index, (attempts.get(index) || 0) + 1);
+    throw new TypeError("SYNTHETIC_FETCH_FAILURE");
+  });
+  await assert.rejects(state.run(exactIncidentInput()), error => error.diagnostics?.error_code === "summary_transport_failed");
+  assert.equal(attempts.size, 7);
+  assert.ok([...attempts.values()].every(count => count <= 2));
+  assert.equal(state.proofs.size, 0);
+});
+
+clockTest("mixed HTTP and transport failures never authorize a third attempt for that part", { tickMs: 100 }, async () => {
+  const attempts = new Map();
+  const state = backgroundFixture(async (_url, options) => {
+    const { large: meta } = JSON.parse(options.body);
+    assert.equal(meta.phase, "part");
+    const count = (attempts.get(meta.index) || 0) + 1;
+    attempts.set(meta.index, count);
+    if (meta.index < 2) {
+      if (count === 1) return Response.json({ code: "service_busy" }, { status: 503 });
+      throw new TypeError("SYNTHETIC_FETCH_FAILURE");
+    }
+    return Response.json({ summary: "Accepted", receipt: "proof-" + meta.index });
+  });
+  await assert.rejects(state.run(exactIncidentInput()), error => error.diagnostics?.error_code === "summary_transport_failed");
+  assert.equal(attempts.get(0), 2);
+  assert.equal(attempts.get(1), 2);
+  assert.equal(state.proofs.size, 0);
+});
+
+clockTest("transport recovery never extends the policy above 4M", { tickMs: 100 }, async () => {
+  const attempts = new Map();
+  const state = backgroundFixture(async (_url, options) => {
+    const { large: meta } = JSON.parse(options.body);
+    const count = (attempts.get(meta.index) || 0) + 1;
+    attempts.set(meta.index, count);
+    assert.equal(meta.phase, "part");
+    if (meta.index === 0) throw new TypeError("SYNTHETIC_FETCH_FAILURE");
+    return Response.json({ summary: "Accepted", receipt: "proof-" + meta.index });
+  });
+  await assert.rejects(state.run("x".repeat(8000000)), error => error.diagnostics?.error_code === "summary_transport_failed");
+  assert.equal(attempts.get(0), 2);
+  assert.equal(state.proofs.size, 0);
+});
+
+clockTest("cancelling while waiting for a healthy sibling prevents transport recovery", { tickMs: 100 }, async () => {
+  const attempts = new Map(), cancelled = Object.assign(new Error("Cancelled"), { code: "user_cancelled" });
+  const state = backgroundFixture(async (_url, options) => {
+    const { large: meta } = JSON.parse(options.body);
+    const count = (attempts.get(meta.index) || 0) + 1;
+    attempts.set(meta.index, count);
+    if (meta.index < 2) {
+      if (meta.index === 1 && count === 2)
+        setTimeout(() => state.operation.controller.abort(cancelled), 1000);
+      throw new TypeError("SYNTHETIC_FETCH_FAILURE");
+    }
+    return new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true }));
+  });
+  await assert.rejects(state.run(exactIncidentInput()), error => error === cancelled);
+  assert.deepEqual([...attempts.entries()].sort((a,b) => a[0]-b[0]), [[0,2],[1,2],[2,1],[3,1],[4,1],[5,1],[6,1]]);
+  assert.equal(state.proofs.size, 0);
+});
+
+clockTest("a recovery admitted before the cutoff is not sent if source preparation consumes its remaining budget",
+  { tickMs: 100 }, async () => {
+    const attempts = new Map();
+    let healthy = false;
+    const state = backgroundFixture(async (_url, options) => {
+      const { large: meta } = JSON.parse(options.body);
+      const count = (attempts.get(meta.index) || 0) + 1;
+      attempts.set(meta.index, count);
+      assert.equal(meta.phase, "part");
+      if (meta.index < 2) throw new TypeError("SYNTHETIC_FETCH_FAILURE");
+      await new Promise(resolve => setTimeout(resolve, 10000));
+      healthy = true;
+      return Response.json({ summary: "Accepted", receipt: "proof-" + meta.index });
+    });
+    state.sandbox.hasTelemetryConsent = async () => {
+      if (healthy) await new Promise(resolve => setTimeout(resolve, 25000));
+      return true;
+    };
+    // The healthy sibling arrives at 10s. At 30s a fresh 75s race no
+    // longer fits. The delayed source check must not dispatch it at 35s.
+    await assert.rejects(state.run(exactIncidentInput(), Date.now() + 250000),
+      error => error.diagnostics?.error_code === "summary_transport_failed");
+    assert.deepEqual([...attempts.entries()].sort((a, b) => a[0] - b[0]), [[0,2],[1,2],[2,1],[3,1],[4,1],[5,1],[6,1]]);
+    assert.equal(state.proofs.size, 0);
+  });
+
+clockTest("a rate limit on an admitted recovery does not start a fourth request", { tickMs: 100 }, async () => {
+  const attempts = new Map();
+  const state = backgroundFixture(async (_url, options) => {
+    const { large: meta } = JSON.parse(options.body);
+    const count = (attempts.get(meta.index) || 0) + 1;
+    attempts.set(meta.index, count);
+    assert.equal(meta.phase, "part");
+    if (meta.index < 2 && count < 3) throw new TypeError("SYNTHETIC_FETCH_FAILURE");
+    if (meta.index === 1) return Response.json({ code: "rate_limited" }, { status: 429, headers: { "Retry-After": "60" } });
+    return Response.json({ summary: "Accepted", receipt: "proof-" + meta.index });
+  });
+  const result = await state.run(exactIncidentInput());
+  assert.equal(result.timing.backend.largeChat.rawParts, 1);
+  assert.deepEqual([...attempts.entries()].sort((a, b) => a[0] - b[0]), [[0,3],[1,3],[2,1],[3,1],[4,1],[5,1],[6,1]]);
+  assert.equal(state.proofs.size, 0);
 });

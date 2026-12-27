@@ -13,7 +13,7 @@ const source = fs.readFileSync(path.join(__dirname, "..", "extension", "user-not
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "extension", "manifest.json"), "utf8"));
 const compiledBackground = new vm.Script(source, { filename: "extension/background.js" });
 
-function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], injectionError = false, bootstrapHooks = null, cssCalls = [], cssError = false, onMessage = () => {}, clock = Date, progressMessages = [], importScripts, consent = null, compression = globalThis.CompressionStream } = {}) {
+function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], injectionError = false, bootstrapHooks = null, cssCalls = [], cssError = false, onMessage = () => {}, clock = Date, progressMessages = [], importScripts, consent = null, compression = globalThis.CompressionStream, largeTransfer = null } = {}) {
   let messageListener = null;
   let tabRemovedListener;
   const closedTabs = new Set();
@@ -24,6 +24,7 @@ function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], i
     TextEncoder, Blob, Response, CompressionStream: compression,
     Date: clock,
     ...(importScripts ? { importScripts, CapLargeTransfer: {}, CapRemoteControls: { create: () => null, disabled: () => false } } : {}),
+    ...(largeTransfer ? { CapLargeTransfer: largeTransfer } : {}),
     URL,
     clearTimeout,
     console: { debug() {}, error() {}, log() {}, warn() {} },
@@ -100,7 +101,7 @@ function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], i
   const sendSummary = async function (conversation, deadlineAt = null, sourceTabId = null, structured = {}) {
     return new Promise((resolve, reject) => {
       const keepsChannelOpen = messageListener(
-        { type: "SUMMARIZE_WITH_BACKEND", conversation, ...structured, transferId: sourceTabId === null ? "cache-test" : `summary-${sourceTabId}`, deadlineAt },
+        { type: "SUMMARIZE_WITH_BACKEND", conversation, ...structured, transferId: structured.transferId ?? (sourceTabId === null ? "cache-test" : `summary-${sourceTabId}`), deadlineAt },
         { tab: sourceTabId === null ? null : { id: sourceTabId } },
         resolve
       );
@@ -646,6 +647,45 @@ test("large pre-answer network failures switch once to exact signed parts within
     assert.equal((await send(text, deadline)).summary, "Recovered");
     assert.deepEqual([ordinary, parts], [1, 1]);
   }
+});
+
+test("a compressed single-request network failure enters bounded multipart recovery without renewing its deadline", async () => {
+  const large = require("../extension/large-transfer");
+  const { gunzipSync } = require("node:zlib");
+  const text = "界".repeat(959832) + "x".repeat(2614397 - 959832);
+  const expected = large.split(text), deadline = Date.now() + 350000;
+  let single = 0, split = 0, final = 0;
+  const requests = new Map();
+  const send = loadBackgroundForSummaryTest(async (url, request) => {
+    if (url.endsWith("/summarize")) {
+      single++;
+      assert.equal(request.headers["Content-Type"], "application/octet-stream");
+      assert.ok(JSON.parse(gunzipSync(Buffer.from(request.body)).toString("utf8")).conversation === text);
+      throw new TypeError("synthetic network failure before an answer");
+    }
+    assert.equal(url, "https://context-generator-five.vercel.app/api/large-summary");
+    const { conversation, large: meta, parts } = JSON.parse(request.body);
+    assert.equal(meta.totalChars, text.length);
+    if (meta.phase === "final") {
+      final++;
+      assert.deepEqual(parts.map(part => part.receipt), expected.map((_, i) => "proof-" + i));
+      return Response.json({ summary: "Complete combined handoff" });
+    }
+    const index = meta.index, attempt = (requests.get(index) || 0) + 1;
+    requests.set(index, attempt);
+    assert.equal(meta.offset, expected[index].offset);
+    assert.ok(conversation === expected[index].conversation);
+    if (index < 2 && attempt <= 2) throw new TypeError("synthetic part transport failure");
+    return Response.json({ summary: "Part " + index, receipt: "proof-" + index });
+  }, { largeTransfer: { ...large, summarize(options) {
+    split++;
+    assert.equal(options.deadlineAt, deadline, "ordinary recovery must not renew the transfer deadline");
+    return large.summarize(options);
+  } } });
+  const result = await send(text, deadline, null, { transferId: "4bad0000-0000-4000-8000-000000000001" });
+  assert.equal(result.summary, "Complete combined handoff");
+  assert.deepEqual([single, split, final], [1, 1, 1]);
+  assert.deepEqual([...requests.entries()].sort((a, b) => a[0] - b[0]), [[0,3],[1,3],[2,1],[3,1],[4,1],[5,1]]);
 });
 
 test("a broken large stream falls back only before nonblank text, even across resets", async () => {
