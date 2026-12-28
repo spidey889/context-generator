@@ -1,18 +1,18 @@
 // The DOM recorder runs on the selected tab. Only this extension-origin
 // control/uploader owns the PostHog project token and sends replay batches.
-import posthog from "posthog-js/dist/module.full.no-external";
+import posthog from "posthog-js/dist/module.slim.no-external";
 import { SAFE_URL, onlySafeReplay } from "./guard.cjs";
 const el = id => document.getElementById(id);
 const hosts = { us: "https://us.i.posthog.com", eu: "https://eu.i.posthog.com" };
 const phases = { destination_prepare: "Preparing destination", destination_open: "Destination opened",
   destination_activate: "Destination activated", paste_dispatch: "Pasting", paste_ack: "Paste acknowledged", failure: "Transfer failure" };
-let port, config, started = false, stopped = false, total = 0, flushTimer, host, sessionId;
-const windows = { source: crypto.randomUUID(), destination: crypto.randomUUID() };
-const pending = { source: [], destination: [] };
-const init = { source: false, destination: false };
+let port, config, eligible = false, started = false, stopped = false, total = 0, flushTimer, host, sessionId;
+const windows = { destination: crypto.randomUUID() };
+const pending = { destination: [] };
+const init = { destination: false };
 function flush() {
   if (!started) return;
-  for (const role of ["source", "destination"]) {
+  for (const role of ["destination"]) {
     if (!init[role]) continue;
     const events = pending[role].splice(0);
     if (!events.length) continue;
@@ -38,7 +38,7 @@ function stop() {
   el("stop").disabled = true;
 }
 function begin() {
-  if (!config || started || stopped) return;
+  if (!eligible || !config || started || stopped) return;
   started = true;
   host = config.host;
   try {
@@ -54,12 +54,12 @@ function begin() {
     });
     sessionId = posthog.get_session_id() || crypto.randomUUID();
     config = null;
-    el("state").textContent = "Recording your selected test tab(s)";
+    el("state").textContent = "Recording your own chosen destination";
     flushTimer = setInterval(flush, 1500);
   } catch { stop(); }
 }
 function accept(role, event) {
-  if (!started || stopped || !["source", "destination"].includes(role) || !event) return;
+  if (!started || stopped || !["destination"].includes(role) || !event) return;
   if (event.type === 2) init[role] = true;
   if (!init[role] && event.type !== 4 && event.type !== 0 && event.type !== 1) return;
   pending[role].push(event);
@@ -67,21 +67,26 @@ function accept(role, event) {
   el("count").textContent = total + " DOM replay events collected";
   if (total >= 1500) stop();
 }
-el("arm").addEventListener("click", () => {
-  if (config || started || stopped) return;
+el("arm").addEventListener("click", async () => {
+  if (!eligible || config || started || stopped) return;
   const token = el("token").value.trim(), host = hosts[el("region").value];
-  const extensionPage = location.protocol === "chrome-extension:" && location.pathname === "/local-replay-dev/record.html";
+  const extensionPage = location.protocol === "chrome-extension:" && location.pathname === "/posthog-local/record.html";
   const mockPage = __LOCAL_SMOKE__ && location.protocol === "http:" && location.hostname === "127.0.0.1";
   if ((!extensionPage && !mockPage) || location.search || location.hash || !host || !/^phc_[A-Za-z0-9_-]{12,120}$/.test(token) || !el("consent").checked) {
     el("setup-status").textContent = "Confirm your own dummy conversation and use a public phc_ project token."; return;
   }
-  const includeDestination = el("destination").checked;
+  const region = el("region").value;
+  const origins = [host + "/*", host.replace(".i.", "-assets.i.") + "/*"];
+  if (!mockPage && !await chrome.permissions.request({ origins }).catch(() => false)) {
+    el("setup-status").textContent = "PostHog project permission is required for your own test."; return;
+  }
+  if (config || stopped) return;
   config = { token, host };
   el("token").value = "";
   el("setup").remove();
-  port = __LOCAL_SMOKE__ ? globalThis.__CAP_REPLAY_TEST_PORT__ : chrome.runtime.connect({ name: "capcontext-local-replay-dev" });
+  port = __LOCAL_SMOKE__ ? globalThis.__CAP_REPLAY_TEST_PORT__ : chrome.runtime.connect({ name: "capcontext-owner-replay" });
   port.onMessage.addListener(message => {
-    if (message?.kind === "armed") el("state").textContent = "Armed — select your dummy tab";
+    if (message?.kind === "armed") el("state").textContent = "Armed — transfer your own fresh dummy chat normally";
     else if (message?.kind === "begin") begin();
     else if (message?.kind === "replay-event") accept(message.role, message.event);
     else if (message?.kind === "stage" && started && !stopped && phases[message.stage]) el("phase").textContent = phases[message.stage];
@@ -89,6 +94,20 @@ el("arm").addEventListener("click", () => {
   });
   port.onDisconnect.addListener(stop);
   el("stop").disabled = false;
-  port.postMessage({ kind: "arm", includeDestination });
+  port.postMessage({ kind: "arm", region });
 });
 el("stop").addEventListener("click", stop);
+
+(async () => {
+  const mockPage = __LOCAL_SMOKE__ && location.protocol === "http:" && location.hostname === "127.0.0.1";
+  try { eligible = mockPage || (location.protocol === "chrome-extension:" &&
+    location.pathname === "/posthog-local/record.html" && !location.search && !location.hash &&
+    (await chrome.management.getSelf()).installType === "development" && !chrome.extension.inIncognitoContext); } catch {}
+  if (!eligible) {
+    el("setup").remove();
+    el("state").textContent = "Unavailable in this installation";
+    el("instructions").textContent = "Replay testing is disabled outside an unpacked developer installation.";
+    return;
+  }
+  el("arm").disabled = false;
+})().catch(() => {});

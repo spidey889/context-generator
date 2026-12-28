@@ -4,7 +4,7 @@ const SAFE_HOST = "capcontext-local-replay.invalid";
 // Replay needs its own random session identifiers, not CapContext installation
 // IDs. Never send analytics/autocapture or attach profile data to this lab.
 // The recorder first masks/blocks sensitive regions. The second, fail-closed
-// guard is deliberately specific to the isolated geometry-only recorder (not a general
+// guard is deliberately specific to the isolated owner-only recorder (not a general
 // sanitizer for arbitrary third-party pages).
 function onlySafeReplay(event) {
   if (!event || event.event !== "$snapshot" || !event.properties) return null;

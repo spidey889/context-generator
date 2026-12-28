@@ -402,6 +402,26 @@ Persist only allowlisted metadata in telemetry. Never add transcript or summary 
 - The bridge is scoped to the analysis pages on `spreadz.in` and legacy `spidey889.github.io/context-generator/`. A different profile or an unsupported URL cannot read the same receipt.
 - Firefox's [separate package](docs/firefox-release-1.4.36.md) gates optional diagnostics, including telemetry carried inside summary requests. Check consent before diagnosing an absent report. Never enable diagnostics to make transfer delivery work.
 
+## Unpacked owner-only PostHog experiment (not a Store release)
+
+The regular unpacked extension directory includes pinned native PostHog
+recorder bundles. Sync and reload the same install to preserve its local
+identity. Explicitly arming its Options for one synthetic self-test registers
+the next normal transfer's exact newly created destination, never the source
+or other tabs. Browser-reported development installation and optional
+PostHog host permission are mandatory; fresh manual consent and an in-memory
+public test-project token are required. Normal/store installs cannot arm.
+Record only the selected foreground document, with unrelated private
+regions and raw attributes, URLs, network and console excluded. Visible
+dummy chat text is intentionally readable. Stop at ten observed follow-ups,
+expiry, leaving the selected document or closing Options. During first
+ChatGPT/DeepSeek route promotions, suspend RRWeb and wait for the existing
+follow-up watcher to confirm trusted send evidence and rendered turns before
+resuming on the same document. Other navigation fails closed. No production
+backend, telemetry scope, stored identity or release deployment changes.
+Release check blocks Chrome publication, and Firefox/feedback-test outputs
+omit the recorder. Details: [owner replay experiment](scripts/posthog-replay/README.md).
+
 ## Verification and diagnosis
 
 Run from the repository root. For the first six rows, pass the listed files to `node --test`. Pick the row for the behavior you changed. Broaden coverage when a shared contract changes.

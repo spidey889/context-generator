@@ -28,9 +28,9 @@ function decoded(request) {
 }
 (async () => {
   const record = await bundle("record.js"), capture = await bundle("capture.js");
-  const files = { "/local-replay-dev/record.html": ["text/html", fs.readFileSync(path.join(__dirname, "record.html"))],
-    "/local-replay-dev/record.css": ["text/css", fs.readFileSync(path.join(__dirname, "record.css"))],
-    "/local-replay-dev/record.js": ["application/javascript", record],
+  const files = { "/posthog-local/record.html": ["text/html", fs.readFileSync(path.join(__dirname, "../../extension/posthog-local/record.html"))],
+    "/posthog-local/record.css": ["text/css", fs.readFileSync(path.join(__dirname, "../../extension/posthog-local/record.css"))],
+    "/posthog-local/record.js": ["application/javascript", record],
     "/capture.js": ["application/javascript", capture],
     "/source": ["text/html", `<!doctype html><html><head><title>CC_PRIVATE_CANARY_TITLE</title><style>body{margin:0;color:#222;background:#eee}main{width:600px;margin:30px auto}article{padding:20px;width:90%;background:#fff;border-radius:10px}</style></head>
       <body><aside id="CC_PRIVATE_CANARY_ID">CC_PRIVATE_CANARY_SIDEBAR <a href="https://private-fixture.invalid/secret">CC_PRIVATE_CANARY_HISTORY</a></aside>
@@ -76,7 +76,7 @@ function decoded(request) {
         postMessage(m) { if (m.kind === "arm") listeners.forEach(fn => fn({kind:"armed"})); } };
       globalThis.__injectReplay = m => listeners.forEach(fn => fn(m));
     });
-    await control.goto(origin + "/local-replay-dev/record.html");
+    await control.goto(origin + "/posthog-local/record.html");
     await control.locator("#token").fill(mockToken);
     await control.locator("#consent").check();
     await control.locator("#arm").click();
@@ -87,11 +87,11 @@ function decoded(request) {
     source.on("pageerror", e => pageErrors.push(e.message));
     await source.addInitScript(() => {
       globalThis.__events = [];
-      globalThis.chrome = { runtime: { sendMessage(m) { globalThis.__events.push(m.event); return Promise.resolve(); } } };
+      globalThis.chrome = { runtime: { sendMessage(m) { if (m.type === "CC_LOCAL_REPLAY_EVENT") globalThis.__events.push(m.event); return Promise.resolve({ok:true}); } } };
     });
     await source.goto(origin + "/source");
     await source.bringToFront();
-    const result = await source.evaluate(() => ({ ok: CapContextDevRecorder.start("test-run", location.href, Date.now()+60000),
+    const result = await source.evaluate(() => ({ ok: CapContextDevRecorder.start("test-run", location.href, Date.now()+60000, "transfer-test"),
        mirror: !!globalThis.__PosthogExtensions__?.rrweb?.record?.mirror, visible: document.visibilityState }));
     assert(result.ok, JSON.stringify({result,pageErrors}));
     await source.locator("#trigger").click();
@@ -106,7 +106,29 @@ function decoded(request) {
       document.querySelector("textarea").value = "CC_PRIVATE_CANARY_NEW_INPUT";
     });
     await source.waitForTimeout(900);
-    const events = await source.evaluate(() => { CapContextDevRecorder.stop("test-run"); return __events; });
+    await source.evaluate(() => {
+      history.pushState({}, "", "/new-canonical");
+      const pending = document.createElement("article");
+      pending.dataset.messageAuthorRole = "user"; pending.textContent = "CC_PRIVATE_CANARY_UNVERIFIED_ROUTE";
+      pending.id = "unverified"; document.querySelector("main").append(pending);
+    });
+    await source.waitForTimeout(450);
+    assert(!secret.test(JSON.stringify(await source.evaluate(() => __events))), "Unverified navigation leaked");
+    await source.evaluate(() => {
+      document.querySelector("#unverified").remove();
+      CapContextDevRecorder.observeFollowUps("transfer-test", location.href, 1, true);
+    });
+    await source.waitForTimeout(900);
+    const beforeStop = await source.evaluate(() => __events.length);
+    await source.evaluate(() => {
+      CapContextDevRecorder.observeFollowUps("transfer-test", location.href, 10, true);
+      const later = document.createElement("article"); later.dataset.messageAuthorRole = "user";
+      later.textContent = "CC_PRIVATE_CANARY_AFTER_TEN"; document.querySelector("main").append(later);
+    });
+    await source.waitForTimeout(450);
+    const events = await source.evaluate(() => __events);
+    assert.equal(events.length, beforeStop, "Tenth follow-up did not stop replay");
+    assert(events.filter(event => event.type === 2).length >= 2, "Approved same-document promotion did not resume native replay");
     const wire = JSON.stringify(events);
     console.log("Collected", events.length, "native events; full snapshots:", events.filter(v=>v.type===2).length, "pageErrors:", pageErrors);
     assert(events.some(v=>v.type===2), "No native full snapshot");
@@ -115,7 +137,7 @@ function decoded(request) {
     assert.match(wire, /Another real dummy test message/);
     assert.match(wire, /My next dummy composer text/);
     assert(!secret.test(wire), "Private canary reached extension message boundary");
-    await control.evaluate(events => events.forEach(event => __injectReplay({kind:"replay-event",role:"source",event})), events);
+    await control.evaluate(events => events.forEach(event => __injectReplay({kind:"replay-event",role:"destination",event})), events);
     await control.waitForTimeout(3500);
     await control.locator("#stop").click();
     await control.waitForTimeout(1500);

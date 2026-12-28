@@ -1,0 +1,11 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://us.i.posthog.com https://eu.i.posthog.com https://us-assets.i.posthog.com https://eu-assets.i.posthog.com; img-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"><title>CapContext local replay</title><link rel="stylesheet" href="record.css"><script src="record.js" defer></script></head>
+<body><header><strong>CapContext · My local replay test</strong><span id="state">Not recording</span><button id="stop" disabled>Stop</button></header>
+<section id="setup">
+<h2>Arm your next transfer</h2><p>Only the next fresh destination you choose in CapContext will be recorded. Its visible dummy conversation and composer can be uploaded to your own PostHog test project. Do not use private, shared or real customer conversations. Sidebar/account text, unrelated fields, URLs, network and console are excluded. Leave this Options tab open during your test.</p>
+<label>PostHog project region <select id="region"><option value="us">US</option><option value="eu">EU</option></select></label>
+<label>Public project token <input type="password" id="token" autocomplete="off" placeholder="phc_…"></label>
+<label class="check"><input id="consent" type="checkbox"> I authorize uploading my own synthetic destination chat to my own PostHog test project.</label>
+<button id="arm" disabled>Arm next transfer</button><p id="setup-status" role="status"></p></section>
+<section id="instructions"><p>After arming, use the normal CapContext orb to transfer your own dummy conversation. A red Stop control appears in the destination during recording. Ten counted follow-ups, leaving the chat/tab, closing Options, or three minutes will stop the recording.</p><p>Actual webpage DOM replay, not video of your desktop. Only available to unpacked developer installations.</p></section>
+<section class="panel"><p id="phase">Waiting for your transfer</p><p id="count">0 events collected</p><p id="delivery">Nothing sent</p></section>
+</body></html>

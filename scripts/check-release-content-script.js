@@ -24,7 +24,7 @@ function checkContentScriptUpgrade(previous, candidate) {
 }
 
 function main(args) {
-  require("./assert-release-no-replay").assertNoLocalReplay(ROOT);
+  require("./strip-owner-replay").assertNoOwnerReplayForChromeRelease(ROOT);
   if (args.length !== 1) {
     throw new Error("Usage: npm run release:check-content-script -- <previous-shipped-commit-or-tag>");
   }
