@@ -1,0 +1,15 @@
+{
+  "name": "cap-context-transfer-replay",
+  "private": true,
+  "version": "0.0.0",
+  "dependencies": {
+    "@rrweb/record": "2.4.2"
+  },
+  "devDependencies": {
+    "rrweb": "2.4.2"
+  },
+  "scripts": {
+    "test": "node smoke.cjs",
+    "build": "node build.cjs"
+  }
+}
