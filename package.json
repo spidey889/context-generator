@@ -7,6 +7,7 @@
     "quill": "2.0.3"
   },
   "scripts": {
+    "dev:feedback-test": "node scripts/prepare-feedback-test-extension.js",
     "models:sync": "node scripts/sync-summary-models.js",
     "models:check": "node scripts/sync-summary-models.js --check",
     "package:firefox": "node scripts/prepare-firefox-extension.js",

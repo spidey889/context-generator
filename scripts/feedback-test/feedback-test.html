@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CapContext Feedback Test</title>
+<style>
+  body { max-width: 36rem; margin: 4rem auto; padding: 0 1rem; font: 16px/1.55 system-ui, sans-serif; color-scheme: light dark; }
+  h1 { font-size: 1.6rem; } button { padding: .7rem 1.2rem; border-radius: .6rem; font: inherit; cursor: pointer; }
+  .warning { padding: .9rem; border: 1px solid #b88739; border-radius: .6rem; }
+  #status { min-height: 3em; }
+</style>
+<script defer src="feedback-test.js"></script>
+</head>
+<body>
+<h1>Feedback test</h1>
+<p class="warning"><strong>Dedicated test profile only.</strong> This unpacked build creates fresh test installation identities in the real analytics database. It does not reset the normal CapContext extension or delete earlier records.</p>
+<p>Close the AI tabs in this test profile and wait for any pending reports. Reset, then open an AI chat and do one transfer. Send ten follow-up messages to test the normal first-use feedback.</p>
+<button id="reset" type="button" disabled>Reset feedback test</button>
+<p id="status" role="status" aria-live="polite">Checking test build…</p>
+<p>Browser sign-ins and this build's other settings stay unchanged. Use the same test profile and build next time.</p>
+</body>
+</html>
