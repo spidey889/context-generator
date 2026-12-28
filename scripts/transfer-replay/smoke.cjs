@@ -87,8 +87,10 @@ async function run(live) {
       return tab;
     }
     const source = await connect(t => t.url.startsWith(origin + "/source"));
-    await source.call("Page.reload", { ignoreCache: true });
+    // Do not race the first navigation against unpacked extension registration.
     const bg = await connect(t => t.url.endsWith("/" + workerName));
+    await source.call("Page.bringToFront");
+    await source.call("Page.reload", { ignoreCache: true });
     const read = () => bg.evaluate("batches");
     await waitFor(() => source.evaluate('!!document.querySelector("#context-generator-bubble")'), "orb", 10000);
     assert.deepEqual(await read(), []);
