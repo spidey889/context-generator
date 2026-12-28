@@ -64,6 +64,7 @@ const TELEMETRY_ACTIVE_MAX_AGE_MS = 6 * 60 * 1000;
 const TELEMETRY_DIAGNOSTICS_MAX_ENTRIES = 100;
 const FOLLOW_UP_RETRY_ALARM = "retry-transfer-counts";
 const FOLLOW_UP_ALARM = "flush-transfer-counts";
+const FOLLOW_UP_FLUSH_DELAY_MS = 3000;
 const TELEMETRY_RETRY_ALARM = "retry-transfer-telemetry";
 const TELEMETRY_REQUEST_TIMEOUT_MS = 8000;
 const TELEMETRY_RETRY_BASE_MS = 30000;
@@ -131,6 +132,7 @@ let telemetryWorkChain = Promise.resolve();
 let telemetryDeliveryChain = Promise.resolve();
 let telemetryDeliveryRunning = false;
 let telemetryDeliveryRequested = false;
+let followUpFlushTimer = null;
 const DESTINATIONS = {
   claude: {
     name: "Claude",
@@ -610,6 +612,7 @@ function activeTelemetryStorageId(attemptId) {
 }
 
 async function clearUnconsentedTelemetry() {
+  clearFollowUpFlush();
   for (const timer of deferredReports.values()) clearTimeout(timer);
   deferredReports.clear();
   for (const attemptId of pendingPasteTimers.keys()) clearPendingPasteTimer(attemptId);
@@ -638,7 +641,23 @@ chrome.permissions?.onRemoved?.addListener(permissions => {
   initializeTelemetryDelivery();
 });
 
+function clearFollowUpFlush() {
+  if (followUpFlushTimer !== null) clearTimeout(followUpFlushTimer);
+  followUpFlushTimer = null;
+}
+
+function scheduleFollowUpFlush() {
+  if (followUpFlushTimer !== null) return;
+  // Coalesce rapid durable revisions without moving the first deadline.
+  // The browser alarm and startup recovery still cover worker suspension.
+  followUpFlushTimer = setTimeout(() => {
+    followUpFlushTimer = null;
+    initializeTelemetryDelivery();
+  }, FOLLOW_UP_FLUSH_DELAY_MS);
+}
+
 function initializeTelemetryDelivery() {
+  clearFollowUpFlush();
   telemetryDeliveryRequested = true;
   if (telemetryDeliveryRunning) return;
   // The storage chain never waits for a network request. One delivery loop is
@@ -1857,10 +1876,12 @@ async function reportFollowUps(message, sender) {
       install_id: await getOrCreateTelemetryInstallId(), destination_platform: destination,
       follow_up_count: message.count });
     if (!payload || !await appendTelemetryOutbox(payload)) return false;
-    // Persist now even if the tab closes. Batch rapid sends into a single total.
+    // Persist now even if the tab closes. Keep the alarm as a durable
+    // fallback, but normally flush the latest total within three seconds.
     if (!await chrome.alarms.get(FOLLOW_UP_ALARM)) {
       await chrome.alarms.create(FOLLOW_UP_ALARM, { delayInMinutes: 1 });
     }
+    scheduleFollowUpFlush();
     return true;
   });
 }

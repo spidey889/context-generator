@@ -2157,6 +2157,127 @@ test("JSON attempts survive stale source snapshots, durable compaction and worke
   assert.deepEqual(delivered.at(-1).diagnostics.json_attempts,[first,final]);
 });
 
+function followUpReport(bg, value, platform = "chatgpt", number = 1) {
+  const urls = { chatgpt: "https://chatgpt.com/c/synthetic", claude: "https://claude.ai/chat/synthetic",
+    gemini: "https://gemini.google.com/app/synthetic", grok: "https://grok.com/c/synthetic",
+    deepseek: "https://chat.deepseek.com/a/chat/s/synthetic" };
+  return new Promise(resolve => bg.listeners.message({
+    type: "REPORT_FOLLOW_UP_COUNT", transferId: id(number), count: value, destination: platform
+  }, { id: "fixture-extension", frameId: 0, tab: { id: number + 40, url: urls[platform] } }, resolve));
+}
+
+test("healthy follow-up totals durably coalesce for three seconds on every platform, including a lone send", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
+  const shared = profile({ [INSTALL]: id(999) }), sent = [];
+  const bg = worker(async (_, options) => { sent.push({ body: JSON.parse(options.body), at: Date.now() }); return success(); },
+    shared, () => Date.now());
+  const platforms = ["chatgpt", "claude", "gemini", "grok", "deepseek"];
+  await bg.settled();
+  for (const [i, p] of platforms.entries()) {
+    await bg.ack(event(i + 1, { destinationPlatform: p, status: "succeeded", lastStage: "completed" }));
+  }
+  await bg.settled();
+  sent.length = 0;
+  assert.equal((await followUpReport(bg, 0)).ok, true);
+  assert.equal(shared.local[OUTBOX][0].payload.follow_up_count, 0, "ack means durable, not delivered");
+  assert.equal(sent.length, 0);
+  assert.ok(bg.alarms.some(a => a.name === "flush-transfer-counts" && a.delayInMinutes === 1), "durable alarm fallback stays");
+  t.mock.timers.tick(1000);
+  assert.equal((await followUpReport(bg, 1)).ok, true);
+  for (const [i, p] of platforms.entries()) {
+    if (i) assert.equal((await followUpReport(bg, i + 1, p, i + 1)).ok, true);
+  }
+  t.mock.timers.tick(1999);
+  assert.equal((await followUpReport(bg, 3)).ok, true);
+  assert.equal(sent.length, 0, "the first deadline is not reset by newer totals");
+  t.mock.timers.tick(1);
+  await bg.settled();
+  assert.deepEqual(sent.map(x => [x.body.destination_platform, x.body.follow_up_count]).sort(),
+    [["chatgpt", 3], ["claude", 2], ["deepseek", 5], ["gemini", 3], ["grok", 4]]);
+  assert.ok(sent.every(x => x.at === NOW + 3000), "healthy delivery starts after three seconds");
+  assert.deepEqual(shared.local[OUTBOX], []);
+  // One follow-up must reach the server even if the user never sends again.
+  sent.length = 0;
+  assert.equal((await followUpReport(bg, 4)).ok, true);
+  t.mock.timers.tick(2999);
+  assert.equal(sent.length, 0);
+  t.mock.timers.tick(1);
+  await bg.settled();
+  assert.deepEqual(sent.map(x => x.body.follow_up_count), [4]);
+  bg.listeners.alarm({ name: "flush-transfer-counts" }); // Late fallback is harmless.
+  await bg.settled();
+  assert.equal(sent.length, 1);
+});
+
+test("a count superseding an in-flight fast delivery remains durable and is delivered", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const shared = profile({ [INSTALL]: id(999) }), counts = [];
+  const bg = worker(async (_, options) => {
+    const p = JSON.parse(options.body);
+    if (p.follow_up_count !== undefined) {
+      counts.push(p.follow_up_count);
+      if (p.follow_up_count === 1) { started.resolve(); return release.promise; }
+    }
+    return success();
+  }, shared, () => Date.now());
+  await bg.settled();
+  await bg.ack(event(1, { status: "succeeded", lastStage: "completed" }));
+  await bg.settled();
+  assert.equal((await followUpReport(bg, 1)).ok, true);
+  t.mock.timers.tick(3000);
+  await started.promise;
+  const older = shared.local[OUTBOX][0].deliveryId;
+  assert.equal((await followUpReport(bg, 2)).ok, true);
+  assert.notEqual(shared.local[OUTBOX][0].deliveryId, older);
+  assert.equal(shared.local[OUTBOX][0].payload.follow_up_count, 2);
+  release.resolve(success());
+  await bg.settled();
+  assert.deepEqual(counts, [1, 2]);
+  assert.deepEqual(shared.local[OUTBOX], []);
+  t.mock.timers.tick(3000);
+  await bg.settled();
+  assert.deepEqual(counts, [1, 2]);
+});
+
+test("fast count wakeups respect independent retry deadlines and consent withdrawal", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: NOW });
+  const consent = { granted: true }, shared = profile({ [INSTALL]: id(999) }), counts = [];
+  const bg = worker(async (_, options) => {
+    const p = JSON.parse(options.body);
+    if (p.follow_up_count !== undefined) {
+      counts.push(p.follow_up_count);
+      if (p.follow_up_count === 1) return rejection(429, "telemetry_rate_limited", "90");
+    }
+    return success();
+  }, shared, () => Date.now(), "1.4.6", consent);
+  await bg.settled();
+  await bg.ack(event(1, { status: "succeeded", lastStage: "completed" }));
+  await bg.settled();
+  assert.equal((await followUpReport(bg, 1)).ok, true);
+  t.mock.timers.tick(3000);
+  await bg.settled();
+  const due = shared.local[OUTBOX][0].countRetryAt;
+  assert.equal(due, NOW + 93000);
+  assert.equal((await followUpReport(bg, 2)).ok, true);
+  assert.equal(shared.local[OUTBOX][0].countRetryAt, due);
+  t.mock.timers.tick(3000);
+  await bg.settled();
+  assert.deepEqual(counts, [1], "a fast wakeup cannot bypass Retry-After");
+  t.mock.timers.tick(due - Date.now());
+  bg.listeners.alarm({ name: "retry-transfer-counts" });
+  await bg.settled();
+  assert.deepEqual(counts, [1, 2]);
+  assert.equal((await followUpReport(bg, 3)).ok, true);
+  consent.granted = false;
+  bg.listeners.permissionRemoved({ data_collection: ["technicalAndInteraction"] });
+  await bg.settled();
+  assert.deepEqual(shared.local[OUTBOX], []);
+  t.mock.timers.tick(3000);
+  await bg.settled();
+  assert.deepEqual(counts, [1, 2], "withdrawal clears pending count delivery");
+});
+
 test("follow-up totals survive restart separately from a queued transfer and honor consent", async () => {
   const shared = profile({ [INSTALL]: id(999) }), sent = [];
   const send = async (_, options) => { sent.push(JSON.parse(options.body)); return success(); };
@@ -2172,6 +2293,8 @@ test("follow-up totals survive restart separately from a queued transfer and hon
   assert.equal(sent.length, 0);
   await bg.evaluate('appendTelemetryOutbox(' + JSON.stringify(payload(1, {status:"succeeded",last_stage:"completed"})) + ')');
   assert.equal(shared.local[OUTBOX].length, 2);
+  // A restarted worker has lost its in-memory three-second timer.
+  bg.evaluate("clearFollowUpFlush()");
   const restarted = worker(send, shared);
   await restarted.retry();
   assert.equal(sent[0].status, "succeeded");
