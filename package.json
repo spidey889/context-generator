@@ -21,7 +21,8 @@
     "test:remote-controls-smoke": "node scripts/run-remote-controls-smoke.js",
     "test:db": "node scripts/check-verified-telemetry-db.js",
     "eval": "node scripts/run-regression-eval.js",
-    "gate": "npm test && npm run test:slow && npm run test:db && npm run test:extension-smoke"
+    "gate": "npm test && npm run test:slow && npm run test:db && npm run test:extension-smoke",
+    "dev:posthog-test": "npm --prefix scripts/posthog-replay-test ci --ignore-scripts --audit=false --fund=false && npm --prefix scripts/posthog-replay-test run build"
   },
   "dependencies": {
     "@vercel/functions": "4.0.8"

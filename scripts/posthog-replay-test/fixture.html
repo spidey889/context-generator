@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src https://us.i.posthog.com https://eu.i.posthog.com https://us-assets.i.posthog.com https://eu-assets.i.posthog.com; img-src 'none'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>CapContext | Synthetic replay lab</title>
+<link rel="stylesheet" href="fixture.css">
+<script src="fixture.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <strong>CapContext Replay Lab</strong>
+  <span class="badge">LOCAL TEST • SYNTHETIC DATA ONLY</span>
+  <button id="stop" disabled>Stop recording</button>
+</header>
+<section class="setup ph-no-capture" id="setup">
+  <h2>Connect your test project</h2>
+  <p>Use a dedicated PostHog project with Session Replay enabled. Only this synthetic extension page can be recorded. Nothing is sent until you start.</p>
+  <label>Region
+    <select id="region"><option value="us">US</option><option value="eu">EU</option></select>
+  </label>
+  <label>Public project token
+    <input id="project-token" type="password" placeholder="phc_…" autocomplete="off" spellcheck="false">
+  </label>
+  <button id="start">Start test recording</button>
+  <p id="setup-status" role="status"></p>
+</section>
+<main class="workspace">
+  <aside>
+    <h3>Demo AI</h3>
+    <button id="new-chat">＋ New chat</button>
+    <p class="side-label">Synthetic workspace</p>
+    <button class="chat-link">Example conversation</button>
+    <p class="hint">All messages are fabricated for this lab.</p>
+  </aside>
+  <section class="conversation">
+    <div class="conversation-header">
+      <h2>Example conversation</h2>
+      <span id="recording-status" role="status">Not recording</span>
+    </div>
+    <div class="thread" id="messages">
+      <article class="message user-message">
+        <span class="role">You</span>
+        <div class="bubble">Can you summarize this example conversation? <div class="ph-no-capture"><span id="first-message" data-message-id="CC_DUMMY_ID_7F21" title="CC_DUMMY_TITLE_8D23">CC_DUMMY_CHAT_9C41 <span data-example-url="https://private-fixture.invalid/CC_DUMMY_URL_4A99">Synthetic private reference</span></span></div></div>
+      </article>
+      <article class="message assistant-message">
+        <span class="role">Demo AI</span>
+        <div class="bubble">Of course. This is a synthetic response for the replay lab. <div class="ph-no-capture"><span>CC_DUMMY_REPLY_1B82</span></div></div>
+      </article>
+    </div>
+    <div class="transfer" id="transfer-panel">
+      <span>CapContext</span>
+      <button id="transfer">Transfer context</button>
+      <span id="transfer-status" role="status">Ready</span>
+    </div>
+    <div class="composer">
+      <div class="composer-private ph-no-capture"><textarea readonly id="draft" aria-label="Synthetic input">CC_DUMMY_INPUT_30EF</textarea></div>
+      <button id="send">Send dummy message</button>
+    </div>
+  </section>
+</main>
+</body>
+</html>

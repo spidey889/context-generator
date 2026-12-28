@@ -1,0 +1,31 @@
+*{box-sizing:border-box}
+body{margin:0;font:15px system-ui,sans-serif;color:#dce5f1;background:#151a25}
+button,input,select,textarea{font:inherit}
+button{border:1px solid #46576f;border-radius:9px;background:#26344a;color:#eef4ff;padding:10px 15px;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+.top{display:flex;align-items:center;gap:16px;padding:16px 24px;background:#202936;border-bottom:1px solid #46576f}
+.badge{font-size:11px;color:#8fdcce;letter-spacing:.06em}
+#stop{margin-left:auto}
+.setup{padding:18px 24px;background:#2a3240;border-bottom:1px solid #46576f}
+.setup h2{margin:0 0 10px;font-size:17px}
+.setup label{margin-right:12px}
+.setup input,.setup select{background:#161b25;color:white;border:1px solid #46576f;padding:8px;border-radius:6px}
+.workspace{display:flex;min-height:calc(100vh - 84px)}
+aside{width:245px;flex:none;padding:24px;background:#202936;border-right:1px solid #46576f}
+aside h3{margin-top:0}
+.side-label,.hint{font-size:13px;color:#a3aebf}
+.conversation{min-width:0;display:flex;flex-direction:column;flex:1;gap:22px;padding:24px max(24px,8vw)}
+.conversation-header{display:flex;justify-content:space-between;align-items:center}
+.conversation-header h2{font-size:20px;margin:0}
+#recording-status{color:#8fdcce}
+.thread{min-height:250px;flex:1;display:flex;flex-direction:column;gap:24px}
+.message{max-width:85%;display:flex;flex-direction:column;gap:6px}
+.user-message{align-self:flex-end}
+.role{font-size:12px;color:#a3aebf}
+.bubble{padding:16px 20px;background:#2e4059;border-radius:16px;min-height:76px;min-width:240px;line-height:1.55}
+.assistant-message .bubble{background:#253043}
+.transfer,.composer{display:flex;align-items:center;gap:12px;padding:15px;border:1px solid #46576f;border-radius:14px;background:#202936}
+.transfer button,.composer button{background:#2f6b69}
+.composer-private{flex:1;min-width:0;min-height:58px}
+textarea{width:100%;height:63px;resize:none;background:#151a25;color:#dce5f1;border:0;padding:14px;border-radius:8px}
+@media(max-width:700px){aside{display:none}.conversation{padding:14px}.top{padding:12px}.badge{display:none}}
