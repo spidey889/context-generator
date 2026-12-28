@@ -3,6 +3,7 @@ const path = require("node:path");
 
 function prepareFirefoxExtension(root = path.resolve(__dirname, "..")) {
   root = fs.realpathSync(root);
+  require("./assert-release-no-replay").assertNoLocalReplay(root);
   const source = path.join(root, "extension");
   if (fs.existsSync(path.join(source, "local-preview-auth.js"))) throw new Error("Restore the production backend before packaging.");
   if (!fs.readFileSync(path.join(source, "background.js"), "utf8").includes('const SUMMARY_BACKEND_URL = "https://context-generator-five.vercel.app/api/summarize";')) throw new Error("Restore the production backend before packaging.");

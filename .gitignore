@@ -16,3 +16,7 @@ extension/local-preview-auth.js
 memory.md
 # Keep private notes from older checkouts out of Git. Tasks now live in GitHub Issues.
 /To-do.md
+
+# Generated local-only replay overlay. Never include it in a release.
+/extension/local-replay-dev/
+/extension/local-replay-dev-worker.js
