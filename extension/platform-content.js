@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-28-deepseek-recent-messages-v375";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-28-deepseek-virtual-followups-v376";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -2016,6 +2016,7 @@
       phase, observed: count, workerAccepted });
     const chatGpt = destination === "chatgpt";
     const deepSeek = destination === "deepseek";
+    const deepSeekVirtualOrdinals = deepSeek ? new Map() : null;
     const routeFirstSend = chatGpt || deepSeek;
     // The first saved route and its rendered turns can arrive well after Send.
     // Permit one promotion with fresh, trusted send evidence, never a subsequent chat.
@@ -2046,6 +2047,7 @@
       clearTimeout(expiry);
       clearInterval(routeTimer);
       clearTimeout(probe);
+      deepSeekVirtualOrdinals?.clear();
       for (const type of events) removeOwnedEventListener(document, type, onAction, true);
       removeOwnedEventListener(window, "pagehide", stop);
       removeOwnedEventListener(window, "popstate", onPopState);
@@ -2163,7 +2165,8 @@
       // Wait for permission before reading even the message boundaries.
       if (!consented || document.visibilityState === "hidden") return;
       // Read only shared authored boundaries, not capture's text/scroll fallback.
-      const total = getAuthoredUserTurnCount();
+      const turns = getAuthoredUserTurns();
+      const total = turns.length;
       if (total === 0) return;
       if (landing()) {
         if (total === 1 && count === null) pendingUntil = Date.now() + 15000;
@@ -2174,7 +2177,9 @@
       if (requireLandingDepth !== null && total !== requireLandingDepth) return stop("unproven_first_chat");
       requireLandingDepth = null;
       phase = routePhase();
-      const next = total - 1;
+      const virtualDepth = deepSeek ? getDeepSeekVirtualUserDepth(deepSeekVirtualOrdinals,
+        getDeepSeekVirtualUserKeys(turns), (count === null || count === 0) && total === 1) : 0;
+      const next = Math.max(total, virtualDepth) - 1;
       // History can shrink or remount during edits, retries or virtualization.
       // Count only increased depth, not a new DOM node for an old message.
       if (count !== null && next <= count) return;
@@ -5996,12 +6001,12 @@
     return candidates;
   }
 
-  function getAuthoredUserTurnCount() {
+  function getAuthoredUserTurns() {
     const candidates = discoverConversationCandidates({ authoredOnly: true });
     const containment = buildConversationCandidateContainmentMap(candidates);
     const boundaries = new Set(candidates);
     const seen = new Set();
-    let count = 0;
+    const turns = [];
     for (const candidate of candidates) {
       // An explicit message owns its nested fragments. In particular an
       // assistant's rendered content cannot manufacture a second user turn.
@@ -6010,9 +6015,67 @@
         .filter(turn => turn.role === candidate.role).flatMap(turn => turn.ids);
       const duplicate = identifiers.some(id => seen.has(id));
       identifiers.forEach(id => seen.add(id));
-      if (!duplicate) count++;
+      if (!duplicate) turns.push(candidate.element);
     }
-    return count;
+    return turns;
+  }
+
+  // DeepSeek mounts only a sliding window of rows. A user row's negative
+  // data-virtual-list-item-key pairs with the selected response's positive
+  // key; its magnitude is NOT the user's depth. Use only the exact native
+  // list and authored boundaries, and decline partial/ambiguous windows.
+  function getDeepSeekVirtualUserKeys(turns) {
+    const listSelector = ".ds-virtual-list-visible-items", rowSelector = "[data-virtual-list-item-key]";
+    const list = turns[0]?.parentElement?.closest(listSelector);
+    if (!list) return null;
+    const userRows = new Set();
+    for (const turn of turns) {
+      const row = turn.parentElement;
+      if (!turn.matches(".ds-message.d29f3d7d") || row?.closest(listSelector) !== list || userRows.has(row)) return null;
+      userRows.add(row);
+    }
+    const keys = [], seen = new Set();
+    for (const row of list.querySelectorAll(rowSelector)) {
+      // Nested lists or keyed content inside a keyed row are not peer rows.
+      if (row.closest(listSelector) !== list || list.contains(row.parentElement?.closest(rowSelector))) continue;
+      const key = row.getAttribute("data-virtual-list-item-key");
+      if (!key || !/^-?[1-9]\d{0,15}$/.test(key) || !Number.isSafeInteger(Number(key)) || seen.has(key)) return null;
+      seen.add(key);
+      if (key.startsWith("-") !== userRows.has(row)) return null;
+      if (userRows.has(row)) keys.push(key);
+    }
+    return keys.length === turns.length ? keys : null;
+  }
+
+  function getDeepSeekVirtualUserDepth(ordinals, keys, canSeed) {
+    if (!keys?.length) return 0;
+    let first = null;
+    for (let i = 0; i < keys.length; i++) {
+      const ordinal = ordinals.get(keys[i]);
+      if (ordinal === undefined) continue;
+      const offset = ordinal - i;
+      // Only contiguous, consistent overlaps prove logical positions. A
+      // disjoint/remounted window cannot invent a skipped history prefix.
+      if (offset < 1 || (first !== null && offset !== first)) return 0;
+      first = offset;
+    }
+    if (first === null) {
+      // Anchor on the single confirmed initial send. Its optimistic key
+      // can be replaced before the first follow-up; never bootstrap a
+      // late six-row window as though it were the full conversation.
+      if (!canSeed || keys.length !== 1) return 0;
+      first = 1;
+    }
+    for (let i = 0; i < keys.length; i++) {
+      // Remember positions, not the number of distinct keys: replacing a
+      // response/user key in an edited branch must not add another turn.
+      ordinals.delete(keys[i]);
+      ordinals.set(keys[i], first + i);
+    }
+    // Keep recent overlapping anchors only, in the watcher, never in
+    // storage or telemetry. Losing an old anchor may undercount, not guess.
+    while (ordinals.size > 4096) ordinals.delete(ordinals.keys().next().value);
+    return first + keys.length - 1;
   }
 
   function getConversationTurns({ includeShort = false, destinationHistory = false, renderedSource = false } = {}) {

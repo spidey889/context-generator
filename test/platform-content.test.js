@@ -10706,6 +10706,133 @@ clockTest("follow-up counter recognizes DeepSeek's live user-only wrapper after 
   }
 });
 
+clockTest("DeepSeek follow-up depth survives virtual row recycling without counting scrolls or edits", async t => {
+  const editor = new FakeElement({ tag: "textarea" });
+  const elements = [editor], reports = [], claims = [];
+  const hooks = loadPlatformContent(elements, "chat.deepseek.com", {
+    storageGet: async key => ({ [key]: { ready: true, attempt: "deepseek-virtual", since: Date.now() } }),
+    runtimeSendMessage: message => {
+      if (message.type === "REPORT_FOLLOW_UP_COUNT") reports.push(message);
+      if (message.type === "CLAIM_SUMMARY_FEEDBACK") { claims.push(message); return { ok: false }; }
+      return { ok: true };
+    }
+  });
+  installRecoveryDialogDom(hooks);
+  const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+    type: "PASTE_CONTEXT", destination: "deepseek", transferId: "deepseek-virtual", text: "Synthetic carry"
+  }, {}, resolve));
+  assert.equal(reply.ok, true);
+  hooks.maybeShowFeedback(editor);
+  await new Promise(setImmediate);
+  hooks.navigate("/a/chat/s/new");
+  editor.value = "";
+  hooks.document.getElementById("context-generator-error-dismiss")?.click({ isTrusted: true });
+
+  const list = new FakeElement({ attrs: { class: "ds-virtual-list-visible-items" } });
+  elements.push(list);
+  const baseLength = elements.length;
+  const append = (parent, css, attrs = {}) => {
+    const element = new FakeElement({ attrs: { class: css, ...attrs } });
+    parent.appendChild(element); elements.push(element);
+    return element;
+  };
+  const render = (ids, { leading = null, badKey = false, duplicate = false } = {}) => {
+    // DeepSeek removes older rows as the window advances. Even rows shared
+    // with the previous snapshot can remount; only their native key survives.
+    elements.splice(baseLength).forEach(element => { element.isConnected = false; });
+    list.children = [];
+    const container = append(list, "virtual-window-wrapper");
+    function assistant(id) {
+      const row = append(container, "_4f9bf79 d7dc56a8", { "data-virtual-list-item-key": String(id) });
+      const body = append(append(row, "ds-message _63c77b1"), "ds-markdown ds-assistant-message-main-content");
+      append(body, "unrelated-nested-row", { "data-virtual-list-item-key": "-123456" });
+    }
+    if (leading !== null) assistant(leading);
+    ids.forEach((id, i) => {
+      const row = append(container, "_9663006 _2c189bc", {
+        "data-virtual-list-item-key": badKey && i === ids.length - 1 ? "unknown" : String(-(duplicate && i === ids.length - 1 ? ids[0] : id))
+      });
+      append(append(row, "d29f3d7d ds-message _63c77b1"), "fbb737a4");
+      assistant(id);
+    });
+    t.mock.timers.tick(600);
+  };
+  const counts = () => reports.map(message => message.count);
+  // Actual row shape is -28 (user), +28 (assistant), etc. Deliberate ID
+  // gaps prove that IDs are never divided by two or interpreted as depth.
+  let ids = [2];
+  render(ids);
+  assert.deepEqual(counts(), [0]);
+  render([8]); // The initial optimistic row may receive a different key.
+  assert.deepEqual(counts(), [0]);
+  ids = [8];
+  for (let n = 1; n <= 15; n++) {
+    ids.push(20 + n * 4);
+    const limit = n < 8 ? 8 : 6; // Live high-water was seven before six rows remained.
+    render(ids.slice(-limit), { leading: ids.length > limit ? ids.at(-limit - 1) : null });
+    assert.equal(counts().at(-1), n);
+    assert.equal(claims.length, n < 10 ? 0 : 1);
+  }
+  // Scrolling to older windows and remounting the tail never adds sends.
+  render(ids.slice(0, 6));
+  render(ids.slice(-6));
+  // Regeneration can replace a user-row key because DeepSeek pairs keys
+  // with the selected response. Its position has not become a new turn.
+  const original = ids.slice();
+  ids[ids.length - 1] = 503;
+  render(ids.slice(-6));
+  assert.equal(counts().at(-1), 15);
+  // Deliberately malformed, duplicated, contradictory or disjoint windows
+  // cannot earn a depth beyond known visible evidence.
+  render([...ids.slice(-5), 701], { badKey: true });
+  render([...ids.slice(-5), 701], { duplicate: true });
+  render([ids.at(-1), ids.at(-3), 701]);
+  render([901, 903, 905, 907, 909, 911]);
+  assert.equal(counts().at(-1), 15);
+  // A shorter edited branch has less depth; returning to the original
+  // branch finds its prior ordinal anchors even after other rows remounted.
+  render([...ids.slice(0, 3), 801, 803]);
+  assert.equal(counts().at(-1), 15);
+  ids = original;
+  ids.push(1001);
+  render(ids.slice(-6));
+  assert.deepEqual(counts(), Array.from({ length: 17 }, (_, i) => i));
+  assert.equal(claims.length, 1);
+  assert.ok(reports.every(message => Object.keys(message).sort().join(",") === "count,destination,transferId,type"));
+  hooks.navigate("/a/chat/s/unrelated");
+  render([...ids.slice(-5), 1003]);
+  assert.equal(counts().at(-1), 16);
+  hooks.dispatchReload();
+});
+
+clockTest("DeepSeek unanchored virtual windows cannot invent an absolute follow-up depth", async t => {
+  const editor = new FakeElement({ tag: "textarea" });
+  const list = new FakeElement({ attrs: { class: "ds-virtual-list-visible-items" } });
+  const elements = [editor, list], counts = [];
+  const hooks = loadPlatformContent(elements, "chat.deepseek.com", { pathname: "/a/chat/s/new",
+    runtimeSendMessage: async message => {
+      if (message.type === "REPORT_FOLLOW_UP_COUNT") counts.push(message.count);
+      return { ok: true };
+    }
+  });
+  await hooks.watchFollowUps("deepseek-unanchored", true);
+  function render(ids) {
+    elements.splice(2); list.children = [];
+    for (const id of ids) {
+      const row = list.appendChild(new FakeElement({ attrs: { "data-virtual-list-item-key": String(-id) } }));
+      const user = row.appendChild(new FakeElement({ attrs: { class: "ds-message d29f3d7d" } }));
+      elements.push(row, user);
+    }
+    t.mock.timers.tick(600);
+  }
+  // First visible data has six rows, not a proven summary anchor.
+  render([26, 28, 30, 32, 34, 36]);
+  assert.deepEqual(counts, [5]);
+  render([28, 30, 32, 34, 36, 38]);
+  assert.deepEqual(counts, [5]);
+  hooks.dispatchReload();
+});
+
 clockTest("follow-up counter keeps counting after delayed first route and same-conversation history changes", async t => {
   for (const scenario of ["delayed route", "same-path popstate", "synthetic first-route popstate", "late populated history", "other history"]) {
     const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });

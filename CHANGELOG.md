@@ -6,6 +6,15 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-28
 
+### Preserve DeepSeek follow-up depth in virtualized history
+
+- A first-use test sent more than fifteen follow-up messages, but the browser observer, worker acceptance and database agreed at seven. Only six user bubbles remained mounted, confirming a counting problem rather than a lost report.
+- DeepSeek's visible virtual-list rows expose distinct negative user keys and positive reply keys; their numbers identify rows, not turn depth.
+- Anchor the initial confirmed summary and infer logical user positions from overlapping keyed windows, retaining bounded position evidence only in the current watcher.
+- Scrolling, remounts, regenerated response keys, shorter edited branches and ambiguous or disjoint windows must not add false sends. Preserve exact route, consent, feedback, reporting and expiry behavior.
+- The regression drives the real paste receiver, advances past fifteen with six mounted user rows at a time, and exercises key replacement, scrolling, edited branches, a disjoint window and departure. No message text, row key, additional network request or database field is added.
+- The old observer reproduces the plateau; a clean installed-extension run through ten or more follow-ups is still required to verify the corrected live flow.
+
 ### Retain exact recent DeepSeek messages (#515)
 
 - For native DeepSeek chats above 1M characters with a successful AI summary, preserve complete recent request/reply text alongside that result, up to 24,000 appended characters with no turn-count limit.
