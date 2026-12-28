@@ -6,6 +6,13 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-28
 
+### Flush healthy follow-up totals sooner
+
+- All five platforms already report confirmed authored user turns to the worker promptly, but healthy count delivery waited on a one-minute browser alarm unless another event flushed the outbox.
+- Keep durable high-water coalescing and start a non-resetting three-second worker timer. Send the latest queued total even if the user sends only one follow-up; the existing alarm and startup recovery remain fallbacks.
+- Retain receipt priority, acknowledgement rules, independent retry deadlines, server Retry-After, consent, local observation and first-use feedback eligibility.
+- Regression tests cover all five platforms' healthy timing, one-message and rapid updates, revisions during an in-flight request, restart recovery, retry isolation and consent withdrawal. Backend timing is still subject to network and worker availability.
+
 ### Preserve ChatGPT follow-up depth in virtualized history
 
 - A live test sent exactly ten follow-ups after a transfer. The browser observer, worker and database all stayed at seven, while only six native user bubbles remained mounted.
