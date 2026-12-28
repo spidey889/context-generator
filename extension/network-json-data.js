@@ -251,6 +251,29 @@
   const textFile = file => file?.is_image === false && /\.(txt|md|markdown|csv|json|py|js|ts|tsx|jsx|java|kt|swift|c|h|cpp|hpp|cs|go|rs|rb|php|sh|bash|zsh|lua|r|scala|dart|html|htm|css|scss|vue|svelte|xml|yaml|yml|toml|tsv|sql|ipynb|log)$/i.test(file.file_name || "");
   // Keep descriptor discovery and serialization aligned for a single-file object.
   const fileList = value => Array.isArray(value) ? value : value && typeof value === "object" ? [value] : [];
+  // A separate bounded suffix of the same snapshot, not a second capture.
+  // Only complete authored request/reply text may be copied verbatim. Never
+  // include native THINK/tool text or file bodies, nor jump over a newer turn.
+  const deepseekRecentMessages = messages => {
+    const recent = [];
+    let chars = 2; // JSON array delimiters, before the source's final wrapper.
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (!["USER", "ASSISTANT"].includes(message.role)) continue;
+      if (message.status !== "FINISHED" || message.has_pending_fragment === true || message.auto_continue === true
+          || message.incomplete_message || message.fragments.some(fragment => fragment.type === "FILE")) break;
+      const user = message.role === "USER";
+      const parts = message.fragments.filter(fragment => fragment.type === (user ? "REQUEST" : "RESPONSE"))
+        .map(fragment => fragment.content).filter(text => typeof text === "string" && text.trim());
+      if (!parts.length || parts.reduce((length, text) => length + text.length + 2, -2) > 24000) break;
+      const turn = { role: user ? "user" : "assistant", text: parts.join("\n\n") };
+      const next = JSON.stringify(turn).length + (recent.length ? 1 : 0);
+      if (chars + next > 24000) break;
+      recent.push(turn);
+      chars += next;
+    }
+    return recent.reverse();
+  };
   const deepseek = (data, chat, files = {}, metrics, measureOnly = false, omitLargeFiles = false) => {
     const excludedContentTypes = new Set();
     const omittedFiles = new Map();
@@ -260,7 +283,8 @@
         skippedFiles.set(file.file_name, { name: file.file_name });
     };
     let hasText = false;
-    const turns = deepseekBranch(data, chat).flatMap(message => {
+    const selected = deepseekBranch(data, chat);
+    const turns = selected.flatMap(message => {
       if (!["USER", "ASSISTANT"].includes(message.role)) return [];
       complete(message);
       // WIP/pending/continuing describe future generation, not missing parents.
@@ -322,6 +346,10 @@
     // The explicit separate-original-file flow still carries its supplied file;
     // otherwise labels and empty wrappers alone cannot make a usable capture.
     const capture = transcript("DeepSeek", hasText || omittedFiles.size ? turns : [], excludedContentTypes, metrics);
+    if (!measureOnly && capture.text.length > 1000000) {
+      const recent = deepseekRecentMessages(selected);
+      if (recent.length) capture.recentMessages = recent;
+    }
     if (omittedFiles.size) capture.omittedFiles = [...omittedFiles.values()];
     if (skippedFiles.size) capture.skippedFiles = [...skippedFiles.values()];
     return capture;

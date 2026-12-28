@@ -3,7 +3,7 @@
   if (!platform || !globalThis.__capNetworkJsonData) return;
   // Advance readiness version with adapter/contract changes: old MAIN closures
   // can survive extension reloads and must be replaced before a new capture.
-  const version = platform === "deepseek" ? 40 : platform === "grok" ? 26 : 23, channel = "cap-context-network-json-v1";
+  const version = platform === "deepseek" ? 41 : platform === "grok" ? 26 : 23, channel = "cap-context-network-json-v1";
   // Keep the bridge's reply timeout two seconds beyond this download budget.
   const captureTimeoutMs = platform === "deepseek" ? 60000 : 25000;
   // Bound the whole download, including unused branches, separately from text.
