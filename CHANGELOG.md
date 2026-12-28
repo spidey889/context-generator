@@ -6,6 +6,17 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-28
 
+
+### Keep feedback out of the original transfer visit
+
+- A fresh DeepSeek feedback-test installation showed stars after sending only the transferred summary, while the live follow-up total was zero. No actual later visit was reported.
+- The existing later-visit gate used raw paths and timed the visibility return rather than the departure. A real-paste regression on the previous content script reproduced a claim at zero when the initial native landing alias changed before the first saved chat. A pre-success departure could also appear to be a later visit.
+- Bind the original visit clock to the exact verified destination paste; normalize equivalent route spellings and honor the follow-up observer's accepted first saved/provisional promotion. Only a genuine visibility departure after success qualifies on return.
+- Preserve ten follow-ups, new supported documents, another saved chat, genuine later tab returns, prior candidates, consent, approval recovery and the existing one-time claim protocol.
+- The same real-paste fixture verifies no claim on initial alias, pre-success return or same saved path spelling, and valid claims on later route/return. ChatGPT's canonical promotion and delayed approval after ten remain covered.
+- The separate generated feedback-test build copies the same production content script; no backend, storage schema or release-policy change is needed. The precise native event sequence in the real user's original tab was not logged, so verify the corrected live journey again.
+
+
 ### Preserve first-transfer feedback when approval acknowledgement is missing
 
 - A fresh installation sent twelve follow-up turns and its first success was approved in the database, but its browser had permanently marked feedback done without displaying or rating the card.

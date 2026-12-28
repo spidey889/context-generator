@@ -10479,8 +10479,9 @@ test("a previously visible tab returning after success reserves the notice durin
     runtimeSendMessage: message => { claims.push(message); return { ok: false }; }
   });
   hooks.maybeShowFeedback(editor);
-  hooks.setVisibility("hidden");
   await Promise.resolve();
+  t.mock.timers.tick(10);
+  hooks.setVisibility("hidden");
   t.mock.timers.tick(100);
   hooks.setVisibility("visible");
   assert.equal(claims[0]?.type, "CLAIM_SUMMARY_FEEDBACK");
@@ -10712,6 +10713,67 @@ clockTest("follow-up counter recognizes DeepSeek's live user-only wrapper after 
     hooks.navigate("/a/chat/s/unrelated");
     send(); t.mock.timers.tick(600);
     assert.equal(counts.at(-1), mode === "other-chat" ? undefined : 10);
+    hooks.dispatchReload();
+  }
+});
+
+clockTest("DeepSeek first transfer does not consume feedback on initial route alias or pre-success visibility return", async t => {
+  for (const mode of ["landing-alias", "initial-return", "same-chat-alias", "genuine-return", "genuine-route"]) {
+    const feedbackKey = "context-generator-summary-feedback-v1", attempt = "first-transfer";
+    const editor = new FakeElement({ tag: "textarea" });
+    const elements = [editor], claims = [], counts = [];
+    let feedbackChange;
+    const hooks = loadPlatformContent(elements, "chat.deepseek.com", {
+      storageGet: async key => ({ [key]: null }),
+      onStorageListener: listener => { feedbackChange = listener; },
+      runtimeSendMessage: message => {
+        if (message.type === "CLAIM_SUMMARY_FEEDBACK") { claims.push(message); return { ok: false }; }
+        if (message.type === "REPORT_FOLLOW_UP_COUNT") counts.push(message.count);
+        return { ok: true };
+      }
+    });
+    installRecoveryDialogDom(hooks);
+    hooks.maybeShowFeedback(editor);
+    await Promise.resolve();
+    if (mode === "landing-alias") hooks.navigate("/a/chat");
+    const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+      type: "PASTE_CONTEXT", destination: "deepseek", transferId: attempt, text: "Synthetic carry"
+    }, {}, resolve));
+    assert.equal(reply.ok, true, mode);
+    await new Promise(setImmediate);
+    if (mode === "initial-return") hooks.setVisibility("hidden");
+    const since = Date.now();
+    t.mock.timers.tick(150);
+    feedbackChange({ [feedbackKey]: { newValue: { attempt, since, ready: true } } }, "local");
+    if (mode === "initial-return") hooks.setVisibility("visible");
+    if (mode === "landing-alias") assert.equal(claims.length, 0, "landing aliases are not another chat");
+    if (mode === "initial-return") assert.equal(claims.length, 0, "a pre-success departure is not a revisit");
+    hooks.navigate("/a/chat/s/original");
+    editor.value = "";
+    hooks.document.getElementById("context-generator-error-dismiss")?.click({ isTrusted: true });
+    elements.push(new FakeElement({ attrs: { class: "d29f3d7d ds-message _63c77b1" } }));
+    t.mock.timers.tick(600);
+    assert.deepEqual(counts, [0], mode + ": initial transfer only");
+    hooks.maybeShowFeedback(editor);
+    assert.equal(claims.length, 0, mode + ": summary send is not a follow-up");
+    if (mode === "same-chat-alias") {
+      hooks.navigate("/a/chat/s/original/");
+      hooks.maybeShowFeedback(editor);
+      assert.equal(claims.length, 0, "same saved route with a trailing slash is not a revisit");
+    }
+    if (mode === "genuine-return") {
+      hooks.setVisibility("hidden");
+      t.mock.timers.tick(10);
+      hooks.setVisibility("visible");
+      assert.equal(claims.length, 1, "actual later departure and return still qualifies");
+      assert.equal(claims[0].tenth, false);
+    }
+    if (mode === "genuine-route") {
+      hooks.navigate("/a/chat/s/different");
+      hooks.maybeShowFeedback(editor);
+      assert.equal(claims.length, 1, "another saved chat still qualifies");
+      assert.equal(claims[0].tenth, false);
+    }
     hooks.dispatchReload();
   }
 });
@@ -11094,12 +11156,18 @@ clockTest("ChatGPT follow-up depth survives accepted-prompt row virtualization a
   render(["optimistic"], { optimistic: true });
   assert.deepEqual(counts(), [0]);
   assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, "observing_provisional");
+  hooks.maybeShowFeedback(editor);
+  assert.equal(claims.length, 0, "initial provisional chat is not a revisit");
   render(["local-accepted"]);
   hooks.navigate(canonical, { navigationType: "replace" });
+  hooks.maybeShowFeedback(editor);
+  assert.equal(claims.length, 0, "accepted canonical promotion before the next scan is not a revisit");
   let ids = ["summary-accepted"];
   render(ids);
   assert.deepEqual(counts(), [0], "canonical replacement changes the first key, not the count");
   assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, "observing_saved");
+  hooks.maybeShowFeedback(editor);
+  assert.equal(claims.length, 0, "accepted canonical route is still the original transfer visit");
   for (let n = 1; n <= 15; n++) {
     ids.push("accepted-" + n * 3);
     const limit = n < 8 ? 8 : 6; // Live local count stopped at seven and only six bubbles remained.
