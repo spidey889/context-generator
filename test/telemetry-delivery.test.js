@@ -2602,3 +2602,71 @@ clockTest("a count timeout records only a fixed local failure category and uses 
   assert.equal(entry.countRetryAt - Date.parse(diagnostic.at), 30000);
   assert.doesNotMatch(JSON.stringify(shared.local[DIAGNOSTICS]), /PRIVATE_TIMEOUT_DETAILS/);
 });
+
+
+test("missing feedback acknowledgement survives restart; a bounded lookup makes the original attempt ready", async () => {
+  const key = "context-generator-summary-feedback-v1", shared = profile({ [INSTALL]: id(999) });
+  const sent = [], consent = { granted: true };
+  const send = async (_, options) => {
+    const body = JSON.parse(options.body);
+    sent.push(body);
+    return body.kind === "summary_feedback_check" ? { ...success(), headers: { get: name => name === "x-summary-feedback" ? "1" : null } } : success();
+  };
+  const first = worker(send, shared, NOW, "1.4.6", consent);
+  await first.settled();
+  const complete = n => event(n, { status: "succeeded", lastStage: "completed" });
+  await first.ack(complete(1));
+  await first.settled();
+  assert.equal(shared.local[key].attempt, id(1));
+  assert.equal(shared.local[key].ready, undefined);
+  assert.equal(shared.local[key].retries, 0);
+  assert.deepEqual(shared.local[OUTBOX], []);
+  const due = shared.local[key].retryAt;
+  await first.ack(complete(2));
+  await first.settled();
+  const before = worker(send, shared, due - 1, "1.4.6", consent);
+  await before.evaluate("retryFeedbackEligibility()");
+  assert.equal(sent.filter(item => item.kind).length, 0);
+  const restarted = worker(send, shared, due, "1.4.6", consent);
+  await restarted.evaluate("retryFeedbackEligibility()");
+  await restarted.settled();
+  assert.deepEqual(sent.filter(item => item.kind), [{ kind: "summary_feedback_check", attempt_id: id(1), install_id: id(999) }]);
+  assert.deepEqual(shared.local[key], { attempt: id(1), since: NOW, scope: "production", ready: true });
+  const result = await new Promise(resolve => restarted.listeners.message({ type: "CLAIM_SUMMARY_FEEDBACK", transferId: id(1), tenth: true },
+    { id: "fixture-extension", frameId: 0, tab: { id: 7, url: "https://chatgpt.com/c/example" } }, resolve));
+  assert.equal(result.ok, true);
+  await restarted.evaluate("retryFeedbackEligibility()");
+  assert.equal(sent.filter(item => item.kind).length, 1);
+});
+
+test("explicit rejection, unresolved retry limit and consent withdrawal remain one-time and fail closed", async () => {
+  const key = "context-generator-summary-feedback-v1";
+  for (const mode of ["denied", "never", "withdrawal"]) {
+    const shared = profile({ [INSTALL]: id(999) }), consent = { granted: true }, checks = [];
+    const send = async (_, options) => {
+      const body = JSON.parse(options.body);
+      if (body.kind) checks.push(body);
+      if (mode === "denied") return { ...success(), headers: { get: name => name === "x-summary-feedback" ? "0" : null } };
+      return success();
+    };
+    const first = worker(send, shared, NOW, "1.4.6", consent);
+    await first.settled();
+    await first.ack(event(1, { status: "succeeded", lastStage: "completed" }));
+    await first.settled();
+    if (mode === "denied") { assert.equal(shared.local[key], "done"); continue; }
+    if (mode === "withdrawal") consent.granted = false;
+    const restarted = worker(send, shared, shared.local[key].retryAt, "1.4.6", consent);
+    await restarted.evaluate("retryFeedbackEligibility()");
+    await restarted.settled();
+    if (mode === "withdrawal") { assert.deepEqual(checks, []); assert.equal(shared.local[key], "done"); continue; }
+    while (shared.local[key].retries < 3) {
+      restarted.clock.now = shared.local[key].retryAt;
+      await restarted.evaluate("retryFeedbackEligibility()");
+    }
+    restarted.clock.now += 86400000;
+    await restarted.evaluate("retryFeedbackEligibility()");
+    assert.equal(checks.length, 3);
+    assert.equal(shared.local[key].ready, undefined);
+    assert.equal(shared.local[key].claimed, undefined);
+  }
+});

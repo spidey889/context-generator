@@ -53,6 +53,9 @@ const TELEMETRY_ENDPOINT_URL = "https://context-generator-five.vercel.app/api/te
 // configured, matching endpoint pair can send. Older production keys stay valid.
 const TELEMETRY_DELIVERY_SCOPE = configuredTelemetryScope();
 const FEEDBACK_KEY = "context-generator-summary-feedback-v1";
+const FEEDBACK_RETRY_ALARM = "retry-summary-feedback-eligibility";
+const FEEDBACK_RETRY_LIMIT = 3;
+let feedbackRetryRunning = null;
 const TELEMETRY_INSTALL_ID_STORAGE_KEY = "context-generator-install-id-v1";
 let userNoticeDelivery = null;
 const TELEMETRY_OUTBOX_STORAGE_KEY = "context-generator-telemetry-outbox-v1";
@@ -479,6 +482,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm?.name === globalThis.CapRemoteControls?.ALARM) remoteControls?.refresh({ proactive: true }).catch(() => {});
   if (alarm?.name === RAW_TRANSCRIPT_EXPIRY_ALARM) expireStoredRawTranscript();
+  if (alarm?.name === FEEDBACK_RETRY_ALARM) retryFeedbackEligibility();
   if (alarm?.name === TELEMETRY_RETRY_ALARM || alarm?.name === FOLLOW_UP_ALARM || alarm?.name === FOLLOW_UP_RETRY_ALARM) initializeTelemetryDelivery();
 });
 
@@ -490,6 +494,7 @@ function initializeBackground({ workerWake = false } = {}) {
   injectIntoOpenSupportedTabs(workerWake);
   scheduleStoredRawTranscriptExpiry();
   initializeTelemetryDelivery();
+  retryFeedbackEligibility();
 }
 
 async function registerUninstallFeedback() {
@@ -627,6 +632,7 @@ async function clearUnconsentedTelemetry() {
   await chrome.alarms.clear(FOLLOW_UP_ALARM);
   await chrome.alarms.clear(FOLLOW_UP_RETRY_ALARM);
   await chrome.alarms.clear(TELEMETRY_RETRY_ALARM);
+  await chrome.alarms.clear(FEEDBACK_RETRY_ALARM);
 }
 
 const activeTelemetryRequests = new Set();
@@ -1530,10 +1536,20 @@ async function flushTelemetryOutbox() {
       };
       if (next.payload.status === "succeeded") {
         const state = (await chrome.storage.local.get(FEEDBACK_KEY))[FEEDBACK_KEY];
-        if (state?.attempt === next.payload.attempt_id && !state.ready && !state.claimed)
-          updates[FEEDBACK_KEY] = result.eligible ? { ...state, ready: true } : "done";
+        if (state?.attempt === next.payload.attempt_id && state.scope === TELEMETRY_DELIVERY_SCOPE
+            && !state.ready && state.claimed === undefined) {
+          if (typeof result.eligible === "boolean") {
+            updates[FEEDBACK_KEY] = confirmedFeedbackState(state, result.eligible);
+          } else if (result.kind === "delivered" && !Number.isInteger(state.retries)) {
+            // A committed transfer can lack the optional eligibility response.
+            // Do not erase its one-time feedback candidate on an unknown result.
+            updates[FEEDBACK_KEY] = { ...state, retryInstall: next.payload.install_id,
+              retries: 0, retryAt: Date.now() + TELEMETRY_RETRY_BASE_MS };
+          } else if (result.kind === "quarantined") updates[FEEDBACK_KEY] = "done";
+        }
       }
       await chrome.storage.local.set(updates);
+      if (updates[FEEDBACK_KEY]?.retryAt) await chrome.alarms.create(FEEDBACK_RETRY_ALARM, { when: updates[FEEDBACK_KEY].retryAt });
       await recordTelemetryDiagnostic(result.kind === "delivered" ? "delivered" : "quarantined_remote", next.payload, result);
       const diagnostics = await readTelemetryDiagnostics();
       if (currentTelemetryRetry(diagnostics)) delete diagnostics.retry;
@@ -1733,7 +1749,8 @@ async function deliverTelemetryPayload(payload) {
 
   try {
     const candidate = payload.status === "succeeded" && (await chrome.storage.local.get(FEEDBACK_KEY))[FEEDBACK_KEY];
-    const check = candidate?.attempt === payload.attempt_id && !candidate.ready && !candidate.claimed;
+    const check = payload.kind === "summary_feedback_check" || (candidate?.attempt === payload.attempt_id
+      && candidate.scope === TELEMETRY_DELIVERY_SCOPE && !candidate.ready && candidate.claimed === undefined);
     const response = await fetch(TELEMETRY_ENDPOINT_URL, {
       method: "POST",
       credentials: "omit",
@@ -1749,8 +1766,10 @@ async function deliverTelemetryPayload(payload) {
     });
     // Only the recorder's explicit acknowledgement permits removing a report.
     // A redirected HTML page or an accidental 200/202 cannot confirm a commit.
-    if (response.status === 204) return { kind: "delivered", status: response.status,
-      eligible: check && response.headers?.get?.("x-summary-feedback") === "1" };
+    if (response.status === 204) {
+      const feedback = check && response.headers?.get?.("x-summary-feedback");
+      return { kind: "delivered", status: response.status, ...(feedback === "0" || feedback === "1" ? { eligible: feedback === "1" } : {}) };
+    }
     const status = response.status;
     let code = null;
     try {
@@ -1781,6 +1800,56 @@ async function deliverTelemetryPayload(payload) {
     activeTelemetryRequests.delete(controller);
     clearTimeout(timeout);
   }
+}
+
+function confirmedFeedbackState(state, eligible) {
+  return eligible ? { attempt: state.attempt, scope: state.scope, since: state.since, ready: true } : "done";
+}
+
+// Bounded, restart-safe approval lookup. Never hold transfer or count delivery
+// behind an optional feedback check, and never replay the transfer payload itself.
+function retryFeedbackEligibility() {
+  if (feedbackRetryRunning) return feedbackRetryRunning;
+  feedbackRetryRunning = (async () => {
+    const pending = await enqueueTelemetryWork(async () => {
+      const stored = await chrome.storage.local.get([FEEDBACK_KEY, TELEMETRY_INSTALL_ID_STORAGE_KEY]);
+      const state = stored[FEEDBACK_KEY], install = stored[TELEMETRY_INSTALL_ID_STORAGE_KEY];
+      if (!state || state.ready || state.claimed !== undefined || state.scope !== TELEMETRY_DELIVERY_SCOPE
+          || !TELEMETRY_DELIVERY_SCOPE || !isUuid(state.attempt) || !isUuid(install) || install !== state.retryInstall
+          || !Number.isInteger(state.retries) || state.retries < 0 || state.retries >= FEEDBACK_RETRY_LIMIT
+          || !Number.isFinite(state.retryAt) || !await hasTelemetryConsent()) return null;
+      if (state.retryAt > Date.now()) {
+        await chrome.alarms.create(FEEDBACK_RETRY_ALARM, { when: state.retryAt });
+        return null;
+      }
+      // Count this attempt before networking so suspension can't produce an
+      // unbounded series. A subsequent wake also honors the persisted deadline.
+      const next = { ...state, retries: state.retries + 1,
+        retryAt: Date.now() + TELEMETRY_RETRY_BASE_MS * 2 ** (state.retries + 1) };
+      await chrome.storage.local.set({ [FEEDBACK_KEY]: next });
+      if (next.retries < FEEDBACK_RETRY_LIMIT) await chrome.alarms.create(FEEDBACK_RETRY_ALARM, { when: next.retryAt });
+      return next;
+    });
+    if (!pending) return;
+    const result = await deliverTelemetryPayload({ kind: "summary_feedback_check", attempt_id: pending.attempt, install_id: pending.retryInstall });
+    await enqueueTelemetryWork(async () => {
+      const stored = await chrome.storage.local.get([FEEDBACK_KEY, TELEMETRY_INSTALL_ID_STORAGE_KEY]);
+      const state = stored[FEEDBACK_KEY];
+      if (state?.attempt !== pending.attempt || state.scope !== pending.scope || state.ready || state.claimed !== undefined
+          || state.retries !== pending.retries || stored[TELEMETRY_INSTALL_ID_STORAGE_KEY] !== pending.retryInstall
+          || !await hasTelemetryConsent()) return;
+      if (typeof result.eligible === "boolean") {
+        await chrome.storage.local.set({ [FEEDBACK_KEY]: confirmedFeedbackState(state, result.eligible) });
+        await chrome.alarms.clear(FEEDBACK_RETRY_ALARM);
+      } else if (pending.retries < FEEDBACK_RETRY_LIMIT) {
+        const retryAt = Math.max(pending.retryAt, Date.now() + (result.retryAfterMs || 0));
+        await chrome.storage.local.set({ [FEEDBACK_KEY]: { ...state, retryAt } });
+        await chrome.alarms.create(FEEDBACK_RETRY_ALARM, { when: retryAt });
+      }
+      // Exhaustion leaves the approval unknown, not claimed or rejected.
+    });
+  })().catch(() => {}).finally(() => { feedbackRetryRunning = null; });
+  return feedbackRetryRunning;
 }
 
 function isUuid(value) {

@@ -11,7 +11,7 @@ const payload = changes => ({
   character_count: 50, status: "succeeded", last_stage: "completed", failure_reason: null, extension_version: "1.4.6", ...changes
 });
 
-async function edgeHarness({ error = null, throwRpc = false, stallRpc = false, env = {}, bodyTimeoutMs = 1000, rpcTimeoutMs = 4000 } = {}) {
+async function edgeHarness({ error = null, throwRpc = false, stallRpc = false, env = {}, bodyTimeoutMs = 1000, rpcTimeoutMs = 4000, feedbackCheck, lookup } = {}) {
   const { createTelemetryHandler } = await import("../supabase/functions/transfer-telemetry/handler.mjs");
   const calls = [], logs = [];
   const config = { TELEMETRY_RELAY_SECRET: RELAY_KEY, TELEMETRY_SIGNING_KEY: SIGNING_KEY, SUPABASE_URL: "https://example.invalid", SUPABASE_SERVICE_ROLE_KEY: "server-only-test-key", ...env };
@@ -22,7 +22,17 @@ async function edgeHarness({ error = null, throwRpc = false, stallRpc = false, e
       calls.push({ name, args, options });
       if (stallRpc) return new Promise(() => {});
       if (throwRpc) throw new Error("PRIVATE_ERROR_BODY");
+      if (name === "can_rate_summary" && feedbackCheck) return feedbackCheck(args);
       return { error, data: name === "can_rate_summary" };
+    }, from(table) {
+      const filters = {};
+      let columns;
+      const query = {
+        select(value) { columns = value; return query; },
+        eq(name, value) { filters[name] = value; return query; },
+        async maybeSingle() { return lookup ? lookup(table, columns, filters) : { data: null, error: null }; }
+      };
+      return query;
     } })
   });
   return { calls, logs, handler, send: (body = payload(), headers = {}) => handler(new Request("https://example.invalid/telemetry", {
@@ -285,4 +295,62 @@ test("first success eligibility and closed feedback payload cross the private re
     assert.equal(res.code, 400);
     assert.equal((await edge.send(body)).status, 400);
   }
+});
+
+
+test("a delayed approval survives a missing terminal header and a later success", async t => {
+  relayEnv(t);
+  const { attempt_id, install_id } = payload();
+  const first = payload();
+  const check = { kind: "summary_feedback_check", attempt_id, install_id };
+  let approved = false, laterSuccess = false, rated = false, unknown = false;
+  const edge = await edgeHarness({
+    feedbackCheck: async () => {
+      if (unknown) return { error: { code: "fixture_unavailable" } };
+      if (laterSuccess) return { data: false };
+      await new Promise(resolve => setTimeout(resolve, 550));
+      approved = true; // The database completed after the optional deadline.
+      return { data: true };
+    },
+    lookup: (table, columns, filters) => {
+      assert.equal(columns, "user_no", "recovery reads only the minimum identity");
+      if (table === "transfers") {
+        assert.deepEqual(filters, { attempt_id: filters.attempt_id, install_id: filters.install_id,
+          status: "succeeded", summary_rating_eligible: true });
+        return { data: approved && filters.attempt_id === attempt_id && filters.install_id === install_id ? { user_no: 49 } : null };
+      }
+      assert.equal(table, "summary_feedback");
+      assert.deepEqual(filters, { user_no: 49 });
+      return { data: rated ? { user_no: 49 } : null };
+    }
+  });
+  const forwarded = [];
+  global.fetch = async (_, options) => {
+    forwarded.push(JSON.parse(options.body));
+    return edge.send(options.body, Object.fromEntries(new Headers(options.headers)));
+  };
+  const headers = { "content-type": "application/json", "x-cap-context-client": "cap-context-extension/1", "x-check-feedback": "1" };
+  const send = async body => { const res = response(); await relay({ method: "POST", headers, body }, res); return res; };
+  const responseWithoutAck = await send(first);
+  assert.equal(responseWithoutAck.code, 204);
+  assert.equal(responseWithoutAck.headers["x-summary-feedback"], undefined);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.equal(approved, true);
+  laterSuccess = true;
+  const recovered = await send(check);
+  assert.equal(recovered.code, 204);
+  assert.equal(recovered.headers["x-summary-feedback"], "1");
+  assert.equal(recovered.headers["access-control-expose-headers"], "X-Summary-Feedback");
+  assert.deepEqual(forwarded.at(-1), check, "no location, diagnostics or transfer data on the lookup");
+  assert.equal(edge.calls.filter(call => call.name === "record_transfer_event").length, 1);
+  for (const alternate of [{ ...check, attempt_id: "33333333-3333-4333-8333-333333333333" },
+    { ...check, install_id: "44444444-4444-4444-8444-444444444444" }]) {
+    assert.equal((await send(alternate)).headers["x-summary-feedback"], "0", "never inherit another attempt's approval");
+  }
+  rated = true;
+  assert.equal((await send(check)).headers["x-summary-feedback"], "0", "already-rated installation stays ineligible");
+  unknown = true;
+  assert.equal((await send(check)).headers["x-summary-feedback"], undefined, "a database error is NOT rejection");
+  assert.equal((await send({ ...check, text: "not accepted" })).code, 400);
+  assert.equal((await edge.send({ ...check, text: "not accepted" })).status, 400);
 });

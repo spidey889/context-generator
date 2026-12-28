@@ -97,6 +97,12 @@ function isExtensionVersion(value) {
 
 function validateTelemetryPayload(input) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  // Feedback recovery reuses only the existing pseudonymous identities.
+  if (input.kind === "summary_feedback_check") {
+    const { attempt_id, install_id } = input;
+    return Object.keys(input).length === 3 && isUuid(attempt_id) && isUuid(install_id)
+      ? { kind: input.kind, attempt_id, install_id } : null;
+  }
   // Counts are independent of the signed transfer report. No diagnostics or free text.
   if (input?.rating !== undefined) {
     const { attempt_id, install_id, rating, reasons } = input;
