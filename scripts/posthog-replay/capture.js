@@ -17,17 +17,11 @@ globalThis.CapContextDevRecorder = {
     });
     let off, timer, navigationTimer, routeSince = 0, routePending = false, approving = false;
     let allowedUrl = expectedUrl;
-    const badge = document.createElement("button");
-    badge.textContent = "● Local replay · Stop";
-    badge.type = "button";
-    badge.setAttribute("data-capcontext-owner-replay", "");
-    badge.style.cssText = "position:fixed!important;top:8px!important;right:8px!important;z-index:2147483647!important;background:#a62632!important;color:white!important;border:0!important;border-radius:8px!important;padding:6px 10px!important;font:12px system-ui!important;cursor:pointer!important";
     const send = message => runtime.sendMessage({ ...message, nonce });
     const isLive = () => active === state && Date.now() < expiry && document.visibilityState === "visible";
     const pause = () => {
       if (!routeSince) routeSince = Date.now();
       routePending = true;
-      badge.textContent = "◌ Replay paused · Stop";
       // Never preserve raw history while the existing chat observer verifies
       // the same-document first saved-chat promotion.
       const old = off; off = null;
@@ -43,7 +37,6 @@ globalThis.CapContextDevRecorder = {
       window.removeEventListener("pagehide", stopOnLeave);
       window.removeEventListener("popstate", onPopState);
       document.removeEventListener("visibilitychange", onVisibility);
-      badge.remove();
       if (notify) { try { send({ type: "CC_LOCAL_REPLAY_STOP", code }).catch(() => {}); } catch {} }
     }
     function onNavigate(event) {
@@ -94,14 +87,11 @@ globalThis.CapContextDevRecorder = {
           const reply = await send({ type: "CC_LOCAL_REPLAY_ROUTE", transferId });
           if (!reply?.ok || !isLive() || exact() !== nextUrl) { stop(true, "route_unverified"); return; }
           allowedUrl = nextUrl; routePending = false; routeSince = 0;
-          badge.textContent = "● Local replay · Stop";
           if (!recordCurrent()) stop();
         } catch { stop(); } finally { approving = false; }
       },
     };
     active = state;
-    badge.addEventListener("click", event => { if (event.isTrusted) stop(true, "manual"); });
-    document.documentElement.append(badge);
     window.addEventListener("pagehide", stopOnLeave);
     window.navigation?.addEventListener("navigate", onNavigate);
     window.addEventListener("popstate", onPopState);

@@ -101,6 +101,7 @@ function decoded(request) {
     const result = await source.evaluate(() => ({ ok: CapContextDevRecorder.start("test-run", location.href, Date.now()+60000, "transfer-test"),
        mirror: !!globalThis.__PosthogExtensions__?.rrweb?.record?.mirror, visible: document.visibilityState }));
     assert(result.ok, JSON.stringify({result,pageErrors}));
+    assert.equal(await source.locator("[data-capcontext-owner-replay]").count(), 0, "Recorder must not add a chat-page overlay");
     await source.locator("#trigger").click();
     await source.locator("#chat-input").fill("My next dummy composer text.");
     await source.evaluate(() => {

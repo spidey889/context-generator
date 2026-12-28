@@ -10,7 +10,7 @@ own PostHog **test project** public token and region, read/confirm the notice
 and select Arm next transfer; grant PostHog's optional host permission. Leave
 Options open. Use the normal CapContext orb on a fresh conversation of
 synthetic content. Only the actual newly created destination tab can record.
-The red destination control and Options Stop both end recording. PostHog's
+The browser extension action shows REC; Stop in Options to end recording. The chat page has no recording overlay. PostHog's
 native DOM recorder sends actual visible dummy chat messages and composer
 through its bundled SDK. No desktop pixels, sidebar/account text, unrelated
 inputs, private attributes, URL strings, network or console logs are sent.
