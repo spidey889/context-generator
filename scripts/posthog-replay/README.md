@@ -31,4 +31,10 @@ minified SDK bundles are checked in so the owner need not run a build.
 Maintainer-only reproduction: npm ci --ignore-scripts in this source folder,
 then node build.cjs. Focused worker tests run from the repo root; browser-smoke
 exercises actual rrweb through a mocked PostHog endpoint with synthetic data.
+The first full snapshot must fit the existing 800,000-byte cap before upload.
+Repeated allowlisted computed styles share generated CSS classes. If the
+actual tree is too complex, retain offscreen boxes without their descendants;
+the next full snapshot can describe newly visible content. Fixed-code
+snapshot and stop diagnoses remain only in this Options page and are not
+sent to PostHog. The SDK submission label is not proof of cloud receipt.
 No actual PostHog project or Brave account was used in automated tests.

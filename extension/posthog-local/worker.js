@@ -119,7 +119,12 @@
     api.runtime.onMessage.addListener((message, sender, sendResponse) => {
       if (!trusted(message || {}, sender)) return;
       const url = clean(sender.url);
-      if (message.type === "CC_LOCAL_REPLAY_STOP") { stop("Recording ended"); return; }
+      if (message.type === "CC_LOCAL_REPLAY_STOP") {
+        const reasons = { ten_followups: "Ten follow-ups recorded", time_limit: "Time limit reached",
+          route_left: "Destination navigated away", route_unverified: "Unverified conversation change",
+          document_left: "Destination document closed", hidden: "Destination left the foreground", manual: "Stopped manually" };
+        stop(Object.hasOwn(reasons, message.code) ? reasons[message.code] : "Recording ended"); return;
+      }
       if (message.type === "CC_LOCAL_REPLAY_ROUTE") {
         // Only the existing isolated follow-up observer supplies promotion
         // evidence. The browser-provided sender URL/document pins this route.
@@ -128,7 +133,15 @@
         run.url = url; run.awaitingRouteAt = 0; run.promotions++;
         sendResponse?.({ ok: true }); return;
       }
-      if (message.type !== "CC_LOCAL_REPLAY_EVENT" || url !== run.url || (sender.tab.url && clean(sender.tab.url) !== url)) return;
+      if (url !== run.url || (sender.tab.url && clean(sender.tab.url) !== url)) return;
+      if (message.type === "CC_LOCAL_REPLAY_DIAGNOSTIC") {
+        if (["snapshot_ready", "snapshot_compacted", "snapshot_oversize", "snapshot_complexity", "snapshot_invalid"].includes(message.code)) {
+          run.document = sender.documentId;
+          announce({ kind: "diagnostic", code: message.code });
+        }
+        return;
+      }
+      if (message.type !== "CC_LOCAL_REPLAY_EVENT") return;
       run.document = sender.documentId;
       const event = message.event;
       if (!event || ![0, 1, 2, 3, 4].includes(event.type) || !Number.isSafeInteger(event.timestamp) ||

@@ -12,7 +12,9 @@ globalThis.CapContextDevRecorder = {
     if (active) return false;
     const record = globalThis.__PosthogExtensions__?.rrweb?.record;
     if (typeof record !== "function" || !record.mirror?.getNode) return false;
-    const redact = makeSanitizer(record.mirror);
+    const redact = makeSanitizer(record.mirror, code => {
+      try { void send({ type: "CC_LOCAL_REPLAY_DIAGNOSTIC", code }).catch(() => {}); } catch {}
+    });
     let off, timer, navigationTimer, routeSince = 0, routePending = false, approving = false;
     let allowedUrl = expectedUrl;
     const badge = document.createElement("button");
@@ -32,7 +34,7 @@ globalThis.CapContextDevRecorder = {
       // The native emit callback may be on rrweb's serialization stack.
       if (old) queueMicrotask(() => { try { old(); } catch {} });
     };
-    function stop(notify = true) {
+    function stop(notify = true, code = "recording_ended") {
       if (active !== state) return;
       active = null;
       clearTimeout(timer); clearInterval(navigationTimer);
@@ -42,17 +44,17 @@ globalThis.CapContextDevRecorder = {
       window.removeEventListener("popstate", onPopState);
       document.removeEventListener("visibilitychange", onVisibility);
       badge.remove();
-      if (notify) { try { send({ type: "CC_LOCAL_REPLAY_STOP" }).catch(() => {}); } catch {} }
+      if (notify) { try { send({ type: "CC_LOCAL_REPLAY_STOP", code }).catch(() => {}); } catch {} }
     }
     function onNavigate(event) {
       const next = event.destination?.url?.split("#", 1)[0];
       if (!next || next === allowedUrl) return;
-      if (event.navigationType === "traverse" || event.sourceElement?.closest?.("a[href],[role=link]")) stop();
+      if (event.navigationType === "traverse" || event.sourceElement?.closest?.("a[href],[role=link]")) stop(true, "route_left");
       else pause();
     }
-    function onPopState(event) { if (exact() !== allowedUrl) { if (event.isTrusted) stop(); else pause(); } }
-    function stopOnLeave() { stop(); }
-    function onVisibility() { if (document.visibilityState !== "visible") stop(); }
+    function onPopState(event) { if (exact() !== allowedUrl) { if (event.isTrusted) stop(true, "route_left"); else pause(); } }
+    function stopOnLeave() { stop(true, "document_left"); }
+    function onVisibility() { if (document.visibilityState !== "visible") stop(true, "hidden"); }
     function recordCurrent() {
       if (!isLive() || exact() !== allowedUrl || routePending) return false;
       let created;
@@ -82,15 +84,15 @@ globalThis.CapContextDevRecorder = {
       async observe(id, url, count, verifiedPromotion) {
         if (id !== transferId || !isLive()) return;
         const nextUrl = url.split("#", 1)[0];
-        if (count >= 10) { stop(); return; }
+        if (count >= 10) { stop(true, "ten_followups"); return; }
         if (nextUrl === allowedUrl) return;
-        if (!verifiedPromotion || exact() !== nextUrl) { stop(); return; }
+        if (!verifiedPromotion || exact() !== nextUrl) { stop(true, "route_unverified"); return; }
         pause();
         if (approving) return;
         approving = true;
         try {
           const reply = await send({ type: "CC_LOCAL_REPLAY_ROUTE", transferId });
-          if (!reply?.ok || !isLive() || exact() !== nextUrl) { stop(); return; }
+          if (!reply?.ok || !isLive() || exact() !== nextUrl) { stop(true, "route_unverified"); return; }
           allowedUrl = nextUrl; routePending = false; routeSince = 0;
           badge.textContent = "● Local replay · Stop";
           if (!recordCurrent()) stop();
@@ -98,18 +100,18 @@ globalThis.CapContextDevRecorder = {
       },
     };
     active = state;
-    badge.addEventListener("click", event => { if (event.isTrusted) stop(); });
+    badge.addEventListener("click", event => { if (event.isTrusted) stop(true, "manual"); });
     document.documentElement.append(badge);
     window.addEventListener("pagehide", stopOnLeave);
     window.navigation?.addEventListener("navigate", onNavigate);
     window.addEventListener("popstate", onPopState);
     document.addEventListener("visibilitychange", onVisibility);
     if (!recordCurrent()) { stop(); return false; }
-    timer = setTimeout(() => stop(), Math.max(0, expiry - Date.now()));
+    timer = setTimeout(() => stop(true, "time_limit"), Math.max(0, expiry - Date.now()));
     navigationTimer = setInterval(() => {
       if (!isLive()) return stop();
       if (exact() !== allowedUrl && !routePending) pause();
-      if (routeSince && Date.now() - routeSince >= 12000) stop();
+      if (routeSince && Date.now() - routeSince >= 12000) stop(true, "route_unverified");
     }, 150);
     return true;
   },

@@ -95,3 +95,17 @@ test("packaged extension has no auto-injected recorder nor new required hosts, r
   assert(!fs.existsSync(path.join(root,"scripts/posthog-replay-dev")));
   assert(!JSON.parse(fs.readFileSync(path.join(root,"package.json"),"utf8")).scripts["dev:posthog-test"]);
 });
+
+test("snapshot diagnostics and stop reasons are fixed-code, local and bound to the authorized document", async () => {
+  const s=setup();await s.arm();await s.start();
+  const diagnostics = () => s.received.filter(m=>m.kind==="diagnostic");
+  s.send({type:"CC_LOCAL_REPLAY_DIAGNOSTIC",code:"snapshot_oversize"}, {...s.sender(),documentId:"different"});
+  s.send({type:"CC_LOCAL_REPLAY_DIAGNOSTIC",code:"unexpected arbitrary content"});
+  assert.deepEqual(diagnostics(),[]);
+  s.send({type:"CC_LOCAL_REPLAY_DIAGNOSTIC",code:"snapshot_oversize",private:"must-not-forward"});
+  assert.deepEqual(diagnostics(),[{kind:"diagnostic",code:"snapshot_oversize"}]);
+  s.send({type:"CC_LOCAL_REPLAY_STOP",code:"ten_followups"});
+  assert(s.received.some(m=>m.kind==="end"&&m.reason==="Ten follow-ups recorded"));
+  s.send({type:"CC_LOCAL_REPLAY_DIAGNOSTIC",code:"snapshot_ready"});
+  assert.equal(diagnostics().length,1);
+});

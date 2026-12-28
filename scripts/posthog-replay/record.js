@@ -4,9 +4,14 @@ import posthog from "posthog-js/dist/module.slim.no-external";
 import { SAFE_URL, onlySafeReplay } from "./guard.cjs";
 const el = id => document.getElementById(id);
 const hosts = { us: "https://us.i.posthog.com", eu: "https://eu.i.posthog.com" };
-const phases = { destination_prepare: "Preparing destination", destination_open: "Destination opened",
-  destination_activate: "Destination activated", paste_dispatch: "Pasting", paste_ack: "Paste acknowledged", failure: "Transfer failure" };
-let port, config, eligible = false, started = false, stopped = false, total = 0, flushTimer, host, sessionId;
+const diagnostics = {
+  snapshot_ready: "Full DOM snapshot captured",
+  snapshot_compacted: "Full DOM snapshot captured (offscreen layout bounded)",
+  snapshot_oversize: "Full DOM snapshot exceeded the local byte limit",
+  snapshot_complexity: "Full DOM snapshot exceeded the local node/depth limit",
+  snapshot_invalid: "Full DOM snapshot had unsupported structure",
+};
+let port, config, eligible = false, started = false, stopped = false, total = 0, flushTimer, host, sessionId, lastSnapshotDiagnostic;
 const windows = { destination: crypto.randomUUID() };
 const pending = { destination: [] };
 const init = { destination: false };
@@ -21,13 +26,15 @@ function flush() {
     // envelope and /s/ batching path. We keep that pinned SDK and its network
     // pipeline, but receive the privacy-filtered real rrweb events through
     // the extension's own trusted message path (not raw third-party DOM).
-    posthog.capture("$snapshot", { $snapshot_data: events, $snapshot_bytes: bytes,
-      $session_id: sessionId, $window_id: windows[role], $snapshot_host: "capcontext-local-replay.invalid" },
-      { _url: host + "/s/", _batchKey: "recordings", _noTruncate: true, skip_client_rate_limiting: true, send_instantly: true });
-    el("delivery").textContent = "Sent a replay batch (check PostHog for playback)";
+    try {
+      const captured = posthog.capture("$snapshot", { $snapshot_data: events, $snapshot_bytes: bytes,
+        $session_id: sessionId, $window_id: windows[role], $snapshot_host: "capcontext-local-replay.invalid" },
+        { _url: host + "/s/", _batchKey: "recordings", _noTruncate: true, skip_client_rate_limiting: true, send_instantly: true });
+      el("delivery").textContent = captured ? "Replay batch submitted to SDK; check PostHog for receipt" : "SDK did not accept replay batch";
+    } catch { el("delivery").textContent = "SDK could not submit replay batch"; }
   }
 }
-function stop() {
+function stop(reason = "Stopped") {
   if (stopped) return;
   stopped = true;
   clearInterval(flushTimer);
@@ -35,6 +42,11 @@ function stop() {
   config = null;
   try { port?.postMessage({ kind: "stop" }); } catch {}
   el("state").textContent = "Stopped · reload Options to run again";
+  if (!init.destination) {
+    const rejected = ["snapshot_oversize", "snapshot_complexity", "snapshot_invalid"].includes(lastSnapshotDiagnostic);
+    el("delivery").textContent = "Nothing sent: " + (rejected ? diagnostics[lastSnapshotDiagnostic] : "no full DOM snapshot accepted by uploader");
+  }
+  el("phase").textContent = reason;
   el("stop").disabled = true;
 }
 function begin() {
@@ -55,6 +67,7 @@ function begin() {
     sessionId = posthog.get_session_id() || crypto.randomUUID();
     config = null;
     el("state").textContent = "Recording your own chosen destination";
+    el("phase").textContent = "Waiting for the first full DOM snapshot";
     flushTimer = setInterval(flush, 1500);
   } catch { stop(); }
 }
@@ -89,14 +102,18 @@ el("arm").addEventListener("click", async () => {
     if (message?.kind === "armed") el("state").textContent = "Armed — transfer your own fresh dummy chat normally";
     else if (message?.kind === "begin") begin();
     else if (message?.kind === "replay-event") accept(message.role, message.event);
-    else if (message?.kind === "stage" && started && !stopped && phases[message.stage]) el("phase").textContent = phases[message.stage];
-    else if (message?.kind === "end") stop();
+    else if (message?.kind === "diagnostic" && started && !stopped && diagnostics[message.code]) {
+      lastSnapshotDiagnostic = message.code;
+      el("phase").textContent = diagnostics[message.code];
+      if (!init.destination && message.code !== "snapshot_ready" && message.code !== "snapshot_compacted") el("delivery").textContent = "Waiting for a valid full DOM snapshot";
+    }
+    else if (message?.kind === "end") stop(message.reason || "Recording ended");
   });
-  port.onDisconnect.addListener(stop);
+  port.onDisconnect.addListener(() => stop("Options connection ended"));
   el("stop").disabled = false;
   port.postMessage({ kind: "arm", region });
 });
-el("stop").addEventListener("click", stop);
+el("stop").addEventListener("click", () => stop("Stopped manually"));
 
 (async () => {
   const mockPage = __LOCAL_SMOKE__ && location.protocol === "http:" && location.hostname === "127.0.0.1";
