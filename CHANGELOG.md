@@ -6,6 +6,15 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-28
 
+### Preserve ChatGPT follow-up depth in virtualized history
+
+- A live test sent exactly ten follow-ups after a transfer. The browser observer, worker and database all stayed at seven, while only six native user bubbles remained mounted.
+- The current ChatGPT page had no old conversation-turn test IDs; each mounted user bubble belonged to a distinct accepted-prompt search unit inside one shared transcript.
+- Reuse the bounded logical-position map from DeepSeek with those native accepted-prompt identities. Require a unique owner for every already-admitted user bubble within the same transcript; never use the common transcript key as a message identity.
+- Preserve provisional-to-canonical URL promotion, consent, expiry, existing visible-depth fallback, feedback and delivery. No new network request, message text, persisted prompt identifiers or database changes.
+- The real paste receiver regression reproduces the seven-count plateau on master, then checks sixteen follow-ups, scrolling/remounts, edited prompt keys, malformed/disjoint windows and departure on the candidate.
+- Earlier ChatGPT/DeepSeek follow-up tests remain covered. A separate fresh installed-extension run is required to establish the fix on the actual ChatGPT page.
+
 ### Preserve DeepSeek follow-up depth in virtualized history
 
 - A first-use test sent more than fifteen follow-up messages, but the browser observer, worker acceptance and database agreed at seven. Only six user bubbles remained mounted, confirming a counting problem rather than a lost report.
