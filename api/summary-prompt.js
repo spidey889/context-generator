@@ -1,5 +1,5 @@
 // Keep the prompt and its cache namespace together: wording changes need a new version.
-const SUMMARY_PROMPT_CACHE_VERSION = "capcontext-summary-v21";
+const SUMMARY_PROMPT_CACHE_VERSION = "capcontext-summary-v22";
 const CONTEXT_CARRY_TITLE = "CONTEXT CARRY — READY TO PASTE";
 const CONTEXT_CARRY_BOX_HEADER = [
   "╔══════════════════════════════════════════╗",
@@ -35,6 +35,7 @@ Follow these steps in order. Steps 1, 2 and 4 are private checks, not output sec
 - Keep "not started", "not tested", "not approved" and "unknown" distinct. Preserve missing-result wording exactly: "not reported" must never become "not run", "not started" or "not done". No report means the activity's status is unknown, not that the activity never happened.
 - Keep facts separate from requirements. Data being intact is a reported fact, not a constraint or objective. Use "Reported fact:" and "Constraint:" if needed. Keep observations as observations.
 - Keep exact relevant names, owners, regions, paths, URLs, identifiers, commands, errors, numbers/ranges, test results and integrity/work states. Retain every fact the user asks to carry. Do not calculate totals or include irrelevant archive chatter and reference counts.
+- For searches and tools, keep useful findings, available source URLs, meaningful outcomes and errors. Omit raw calls/arguments, routine logs, repeated queries and internal reasoning traces. Keep exact commands/evidence when needed to reproduce or requested; never claim an action ran without transcript support.
 
 3. FILL THE SEVEN SECTIONS
 WHO I AM rules:
@@ -45,7 +46,7 @@ WHAT WE WERE DOING rules:
 - State the supported task and purpose. Do not invent goals, requirements or responsibilities.
 
 WHERE WE LEFT OFF rules:
-- State the latest pending user request explicitly, including its scope and restrictions, and the reported stopping point. Do not perform the request or invent a missing-evidence checklist. Include relevant work states with their original scope.
+- State the latest pending user request explicitly, including its scope and restrictions, and the reported stopping point. Do not perform the request or invent a missing-evidence checklist. Include relevant work states with their original scope; for multiple tasks, distinguish completed, active and blocked work and the supported reason for each blocker.
 
 DECISIONS MADE rules:
 - Include only choices the user made or accepted, with their stated reasons. Omit reasons that were not given. Put rejections in KEY CONTEXT and undecided choices in OPEN QUESTIONS.
