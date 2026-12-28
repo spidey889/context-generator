@@ -1175,7 +1175,7 @@ test("DeepSeek: one incomplete upload preserves siblings and a fresh capture ret
   assert.ok(!capture.text.includes(f.files[f.uploads[0].id]));
   assert.equal(h.requests.length, 8, "only the failed file retries before the missing-file notice");
   assert.equal(aborted.length, 0);
-  assert.equal(h.window.__capNetworkFetchState.version, 40);
+  assert.equal(h.window.__capNetworkFetchState.version, 41);
   assert.equal(h.navigationListeners(), 0);
   assert.equal(h.listeners.size, 2);
   healthy = true;
@@ -1316,7 +1316,7 @@ for (const platform of ["gemini", "grok", "deepseek"]) test(`${platform}: the pr
   old.version = platform === "deepseek" ? 38 : platform === "gemini" ? 21 : 24;
   h.reinstall(files[1]);
   assert.notEqual(h.window.__capNetworkFetchState, old);
-  assert.equal(h.window.__capNetworkFetchState.version, platform === "deepseek" ? 40 : platform === "grok" ? 26 : 23);
+  assert.equal(h.window.__capNetworkFetchState.version, platform === "deepseek" ? 41 : platform === "grok" ? 26 : 23);
   assert.equal(h.listeners.size, 2);
   assert.equal((await h.window.__capCaptureNetworkJson()).text, h.fixture.expected);
 });
@@ -1628,6 +1628,72 @@ test("DeepSeek: reject cache deltas and missing parents while excluding incomple
   const f = fixtures("deepseek"); f.file.file_size++;
   assert.ok(!h.api.deepseek(f.data, "smoke", f.files).text.includes("File contents"));
 });
+test("DeepSeek recent messages: verified native snapshot returns an uncapped-by-turn-count public suffix", async () => {
+  const f = fixtures("deepseek", "smoke", 8);
+  const messages = f.data.data.biz_data.chat_messages;
+  messages[1].fragments[0].content = "large earlier chat " + "x".repeat(1000000);
+  messages.at(-7).fragments[0].content = "y".repeat(24000);
+  const exactText = '  Exact first line  \r\nAssistant: quoted role \u00a0';
+  messages.at(-6).fragments[0].content = exactText;
+  messages.at(-4).fragments[0].content = "same text";
+  messages.at(-2).fragments[0].content = "same text";
+  messages.at(-1).fragments = [
+    { type: "THINK", content: "PRIVATE_THOUGHT_SENTINEL" },
+    { type: "RESPONSE", content: "Exact reply one" },
+    { type: "THINK", content: "PRIVATE_INTERLEAVED_THOUGHT" },
+    { type: "RESPONSE", content: "Exact reply two" },
+    { type: "TOOL", content: "PRIVATE_TOOL_SENTINEL" }
+  ];
+  const h = setup("deepseek", f);
+  await h.observe();
+  const capture = await h.window.__capCaptureNetworkJson();
+  assert.ok(capture.text.length > 1000000);
+  assert.ok(capture.text.includes("PRIVATE_THOUGHT_SENTINEL"), "Do not change the existing AI transcript");
+  assert.deepEqual(JSON.parse(JSON.stringify(capture.recentMessages)), [
+    { role: "user", text: exactText }, { role: "assistant", text: "Assistant 5" },
+    { role: "user", text: "same text" }, { role: "assistant", text: "Assistant 6" },
+    { role: "user", text: "same text" }, { role: "assistant", text: "Exact reply one\n\nExact reply two" }
+  ]);
+  assert.doesNotMatch(JSON.stringify(capture.recentMessages), /PRIVATE_|Attachment:|large earlier chat/);
+  assert.equal(h.requests.filter(request => request.url.pathname.includes("history_messages")).length, 1);
+});
+
+test("DeepSeek recent messages: small captures, oversized or unfinished newest turns and attachments never leak raw payloads", () => {
+  const h = setup("deepseek"), f = fixtures("deepseek", "smoke", 4);
+  const messages = f.data.data.biz_data.chat_messages;
+  const last = messages.at(-1);
+  last.fragments = [{ type: "RESPONSE", content: "final reply" }];
+  const read = () => h.api.deepseek(f.data, "smoke", f.files);
+  assert.equal(read().recentMessages, undefined, "small captures use the existing path");
+  messages[1].fragments[0].content = "x".repeat(1000001);
+  last.fragments[0].content = "Z".repeat(24000);
+  assert.equal(read().recentMessages, undefined, "never skip an oversized newest message to carry older text");
+  last.fragments[0].content = "final reply";
+  last.status = "WIP";
+  assert.equal(read().recentMessages, undefined);
+  last.status = "FINISHED";
+  last.incomplete_message = "pending";
+  assert.equal(read().recentMessages, undefined);
+  last.incomplete_message = null;
+  messages.at(-2).fragments.push({ type: "FILE", files: [f.file] });
+  assert.deepEqual(JSON.parse(JSON.stringify(read().recentMessages)), [{ role: "assistant", text: "final reply" }]);
+  assert.equal(h.api.deepseek(f.data, "smoke", f.files, undefined, true).recentMessages, undefined);
+});
+
+test("DeepSeek recent messages: invalid bridge-only metadata cannot introduce new text or break ordinary capture", async () => {
+  const f = fixtures("deepseek", "smoke", 3);
+  const messages = f.data.data.biz_data.chat_messages;
+  messages[1].fragments[0].content = "x".repeat(1000001);
+  messages.at(-1).fragments[0].content = "Actual last reply";
+  const h = setup("deepseek", f, { beforeMessage: data => {
+    if (data.type === "response" && data.capture) data.capture.recentMessages = [{ role: "assistant", text: "Invented extra text" }];
+  } });
+  await h.observe();
+  const capture = await h.window.__capCaptureNetworkJson();
+  assert.equal(capture.recentMessages, undefined);
+  assert.ok(capture.text.endsWith("Actual last reply"));
+});
+
 test("DeepSeek: own thoughts and file text remain in original fragment order; tool/binary content excluded", () => {
   const h = setup("deepseek"), f = fixtures("deepseek", "smoke", 1);
   f.data.data.biz_data.chat_messages[0].fragments.unshift({ type: "REQUEST", content: "Before paste" });

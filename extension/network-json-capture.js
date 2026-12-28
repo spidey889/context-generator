@@ -35,8 +35,8 @@
     const receive = event => {
       const reply = event.data;
       if (event.source === window && event.origin === location.origin && reply?.channel === channel && reply.platform === platform && reply.type === "pong" && reply.id === id
-          && reply.version !== (platform === "deepseek" ? 40 : platform === "grok" ? 26 : 23)) metrics?.set({ hook_status: "version_mismatch" });
-      if (event.source === window && event.origin === location.origin && reply?.channel === channel && reply.platform === platform && reply.type === "pong" && reply.id === id && reply.version === (platform === "deepseek" ? 40 : platform === "grok" ? 26 : 23)) finish(true);
+          && reply.version !== (platform === "deepseek" ? 41 : platform === "grok" ? 26 : 23)) metrics?.set({ hook_status: "version_mismatch" });
+      if (event.source === window && event.origin === location.origin && reply?.channel === channel && reply.platform === platform && reply.type === "pong" && reply.id === id && reply.version === (platform === "deepseek" ? 41 : platform === "grok" ? 26 : 23)) finish(true);
     };
     const ping = () => { if (settled) return; window.postMessage({ channel, platform, type: "ping", id }, location.origin); poll = setTimeout(ping, 100); };
     const timer = setTimeout(() => finish(false), timeout);
@@ -137,6 +137,29 @@
             if (!Array.isArray(capture.messages) || capture.messages.length !== capture.messageTurnCount
               || capture.messages.some(turn => !turn || !["user", "assistant"].includes(turn.role) || typeof turn.text !== "string" || !turn.text.trim())
               || capture.text !== `${name} conversation:\n\n${capture.messages.map(turn => `${turn.role === "user" ? "User" : "Assistant"}: ${turn.text}`).join("\n\n")}`) return reject(incomplete("Fast capture returned invalid message boundaries.", "capture_message_boundaries_invalid"));
+            // An invalid optional recent-text suffix must never fail the normal
+            // capture. Verify its structural order and bounded size independently.
+            if (capture.recentMessages !== undefined) {
+              const recent = capture.recentMessages;
+              const valid = platform === "deepseek" && capture.text.length > 1000000
+                && Array.isArray(recent) && recent.length > 0 && recent.length <= capture.messages.length
+                && recent.every((turn, index) => {
+                  const original = capture.messages[capture.messages.length - recent.length + index];
+                  if (!turn || Object.keys(turn).length !== 2 || turn.role !== original.role
+                      || typeof turn.text !== "string" || !turn.text.trim() || turn.text.length > 24000) return false;
+                  if (turn.role === "user") return turn.text === original.text;
+                  // The decoder joins RESPONSE fragments without intervening
+                  // THINK fragments. Check that quoted text still occurs in order.
+                  let offset = 0;
+                  return turn.text.split("\n\n").every(part => {
+                    const found = original.text.indexOf(part, offset);
+                    if (found < 0) return false;
+                    offset = found + part.length;
+                    return true;
+                  });
+                }) && JSON.stringify(recent).length <= 24000;
+              if (!valid) delete capture.recentMessages;
+            }
             resolve(capture);
           } catch (error) { reject(error); }
         };

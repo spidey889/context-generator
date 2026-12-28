@@ -4,6 +4,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-28
+
+### Retain exact recent DeepSeek messages (#515)
+
+- For native DeepSeek chats above 1M characters with a successful AI summary, preserve complete recent request/reply text alongside that result, up to 24,000 appended characters with no turn-count limit.
+- Do not clip turns, repeat older history across a gap, copy hidden thinking/tool contents, or include attachment bodies. If the newest turn cannot fit, preserve the normal summary alone.
+- The source adds this optional quoted history before the final handoff instruction, within the existing carry envelope. AI requests, model/cache/receipt accounting, local recovery and paste/copy paths remain unchanged.
+
 ## 2026-12-27
 
 ### Keep the selected destination available after a lost paste reply (#645)
