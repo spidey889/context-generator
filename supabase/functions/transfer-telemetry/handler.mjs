@@ -81,6 +81,13 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
         auth: { persistSession: false, autoRefreshToken: false },
         global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(rpcTimeoutMs) }) }
       });
+      if (payload?.kind === "summary_feedback_check") {
+        // The original success has already committed. Recovery checks only
+        // this exact installation/attempt, without recording another transfer.
+        const eligibility = await deadline(checkSummaryEligibility(supabase, payload), rpcTimeoutMs).catch(() => undefined);
+        if (typeof eligibility === "boolean") headers["X-Summary-Feedback"] = eligibility ? "1" : "0";
+        return new Response(null, { status: 204, headers });
+      }
       const count = payload?.follow_up_count;
       const { error } = await deadline(payload?.rating !== undefined ? supabase.rpc(payload.reasons ? "record_summary_reasons" : "record_summary_feedback", {
         p_attempt_id: payload.attempt_id, p_install_id: payload.install_id, p_rating: payload.rating,
@@ -123,10 +130,8 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
       // Never fail a committed transfer because optional eligibility is unavailable.
       if (payload?.status === "succeeded" && request.headers.get("x-check-feedback") === "1") {
         try {
-          const result = await deadline(supabase.rpc("can_rate_summary", {
-            p_attempt_id: payload.attempt_id, p_install_id: payload.install_id
-          }), 500);
-          if (!result.error && result.data === true) headers["X-Summary-Feedback"] = "1";
+          const eligibility = await deadline(checkSummaryEligibility(supabase, payload), 500);
+          if (typeof eligibility === "boolean") headers["X-Summary-Feedback"] = eligibility ? "1" : "0";
         } catch {}
       }
       return new Response(null, { status: 204, headers });
@@ -162,6 +167,24 @@ async function readBoundedBody(request, timeoutMs) {
     // Do not wait for a malicious stream's cancellation hook.
     void reader.cancel().catch(() => {});
   }
+}
+
+async function checkSummaryEligibility(supabase, payload) {
+  const result = await supabase.rpc("can_rate_summary", {
+    p_attempt_id: payload.attempt_id, p_install_id: payload.install_id
+  });
+  if (result.error || typeof result.data !== "boolean") return undefined;
+  if (result.data) return true;
+  // A later successful transfer must not erase approval already committed
+  // for the first one. Never grant NEW approval here or bypass an existing rating.
+  const approved = await supabase.from("transfers").select("user_no")
+    .eq("attempt_id", payload.attempt_id).eq("install_id", payload.install_id)
+    .eq("status", "succeeded").eq("summary_rating_eligible", true).maybeSingle();
+  if (approved.error) return undefined;
+  if (!approved.data) return false;
+  const rated = await supabase.from("summary_feedback").select("user_no")
+    .eq("user_no", approved.data.user_no).maybeSingle();
+  return rated.error ? undefined : !rated.data;
 }
 
 async function deadline(operation, timeoutMs, error = new Error("telemetry_timeout")) {

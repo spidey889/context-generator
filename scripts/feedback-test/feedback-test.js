@@ -7,6 +7,7 @@
     switch (state?.reason) {
       case "close_ai_tabs": return "Close all AI tabs in this test profile, then return here.";
       case "pending_outbox": return "Waiting for saved reports to be delivered. Do not delete them; try again shortly.";
+      case "pending_feedback": return "A first-transfer feedback check is still pending. Let it finish before resetting.";
       case "pending_transfer": return "A transfer or delivery is still active. Let it finish before resetting.";
       case "consent_disabled": return "Telemetry is disabled. Reset is unavailable without its normal consent.";
       case "not_test_build": return "Reset is only available in the dedicated unpacked test build.";

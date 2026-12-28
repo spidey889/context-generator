@@ -10639,11 +10639,15 @@ clockTest("follow-up counter survives ChatGPT's first route before its settled w
 });
 
 clockTest("follow-up counter recognizes DeepSeek's live user-only wrapper after the first route", async t => {
-  for (const mode of ["route-first", "recognized-send", "other-chat"]) {
+  for (const mode of ["route-first", "recognized-send", "other-chat", "late-eligibility"]) {
     const editor = new FakeElement({ tag: "textarea" });
     const elements = [editor], counts = [], claims = [];
+    const feedbackKey = "context-generator-summary-feedback-v1";
+    const state = { attempt: "deepseek-current", since: Date.now(), ready: mode !== "late-eligibility" };
+    let onFeedbackChange;
     const hooks = loadPlatformContent(elements, "chat.deepseek.com", {
-      storageGet: async key => ({ [key]: { ready: true, attempt: "deepseek-current", since: Date.now() } }),
+      storageGet: async key => ({ [key]: state }),
+      onStorageListener: listener => { onFeedbackChange = listener; },
       runtimeSendMessage: message => {
         if (message.type === "REPORT_FOLLOW_UP_COUNT") counts.push(message.count);
         if (message.type === "CLAIM_SUMMARY_FEEDBACK") { claims.push(message); return { ok: false }; }
@@ -10694,11 +10698,17 @@ clockTest("follow-up counter recognizes DeepSeek's live user-only wrapper after 
       send(); t.mock.timers.tick(600);
       if (mode !== "other-chat") {
         assert.equal(counts.at(-1), n, mode);
-        assert.equal(claims.length, n === 10 ? 1 : 0, mode);
+        assert.equal(claims.length, n === 10 && mode !== "late-eligibility" ? 1 : 0, mode);
       }
     }
     if (mode === "other-chat") assert.deepEqual(counts, []);
     else assert.deepEqual(counts, Array.from({ length: 11 }, (_, i) => i));
+    if (mode === "late-eligibility") {
+      assert.equal(claims.length, 0, "an unknown approval never permits a claim");
+      onFeedbackChange({ [feedbackKey]: { newValue: { ...state, ready: true } } }, "local");
+      assert.equal(claims.length, 1, "approval recovered after ten turns permits a claim without another send");
+      assert.equal(claims[0].tenth, true);
+    }
     hooks.navigate("/a/chat/s/unrelated");
     send(); t.mock.timers.tick(600);
     assert.equal(counts.at(-1), mode === "other-chat" ? undefined : 10);

@@ -56,7 +56,7 @@ async function loadWorker(t, { installType = "development", alterManifest = m =>
   const { output, manifest } = build(t);
   const local = { [INSTALL]: OLD, [FEEDBACK]: "done", [OUTBOX]: [], "unrelated-preference": { enabled: true } };
   const session = {};
-  const messages = [], writes = [], requests = [];
+  const messages = [], writes = [], requests = [], clearedAlarms = [];
   const environment = { tabs: [], installType, manifest: alterManifest(manifest) };
   const event = { addListener() {} };
   const get = (values, key) => structuredClone(Array.isArray(key)
@@ -82,7 +82,7 @@ async function loadWorker(t, { installType = "development", alterManifest = m =>
         getManifest: () => environment.manifest, setUninstallURL: async () => {},
         onInstalled: event, onStartup: event, onMessage: { addListener: listener => messages.push(listener) } },
       action: { onClicked: event, setBadgeBackgroundColor: async () => {}, setBadgeText: async () => {} },
-      alarms: { onAlarm: event, get: async () => null, create: async () => {}, clear: async () => true },
+      alarms: { onAlarm: event, get: async () => null, create: async () => {}, clear: async name => { clearedAlarms.push(name); return true; } },
       storage: { local: storage(local), session: storage(session), onChanged: event },
       tabs: { onRemoved: event, onUpdated: event, query: async () => structuredClone(environment.tabs), sendMessage: async () => ({}) },
       windows: { update: async () => ({}) },
@@ -98,10 +98,10 @@ async function loadWorker(t, { installType = "development", alterManifest = m =>
   const evaluate = expression => new vm.Script(expression).runInContext(ctx);
   async function settled() {
     for (let i = 0; i < 20; i++) {
-      const promises = evaluate("[telemetryWorkChain, telemetryDeliveryChain]");
+      const promises = evaluate("[telemetryWorkChain, telemetryDeliveryChain, feedbackRetryRunning]");
       await Promise.all(promises);
-      const current = evaluate("[telemetryWorkChain, telemetryDeliveryChain]");
-      if (promises[0] === current[0] && promises[1] === current[1]) return;
+      const current = evaluate("[telemetryWorkChain, telemetryDeliveryChain, feedbackRetryRunning]");
+      if (promises[0] === current[0] && promises[1] === current[1] && promises[2] === current[2]) return;
     }
     throw new Error("worker failed to settle");
   }
@@ -109,7 +109,7 @@ async function loadWorker(t, { installType = "development", alterManifest = m =>
   assert.equal(await evaluate("getOrCreateTelemetryInstallId()"), OLD);
   writes.length = 0;
   requests.length = 0;
-  return { environment, local, session, writes, requests, evaluate, settled,
+  return { environment, local, session, writes, requests, clearedAlarms, evaluate, settled,
     request(message, sender = SENDER) {
       return new Promise(resolve => { for (const callback of messages) callback(message, sender, value => resolve(structuredClone(value))); });
     }
@@ -186,4 +186,36 @@ test("dev reset refuses packaged builds, other origins, open chats, pending repo
   assert.deepEqual(w.local, before);
   assert.deepEqual(w.writes, []);
   assert.deepEqual(w.requests, []);
+});
+
+// #662 persists a separate retry candidate when approval headers are missing.
+test("reset waits for pending approval and fences old retries after rotating identity", async t => {
+  const w = await loadWorker(t);
+  const attempt = "44444444-4444-4444-8444-444444444444";
+  const pending = { attempt, scope: "production", since: Date.now(), retryInstall: OLD, retries: 0, retryAt: Date.now() + 60000 };
+  w.local[FEEDBACK] = structuredClone(pending);
+  assert.equal((await w.request(RESET)).reason, "pending_feedback");
+  assert.deepEqual(w.local[FEEDBACK], pending);
+  assert.equal(w.local[INSTALL], OLD);
+  assert.deepEqual(w.writes, []);
+  assert.deepEqual(w.requests, []);
+  // Let the approved production retry path finish using the old identity.
+  w.local[FEEDBACK].retryAt = Date.now() - 1;
+  await w.evaluate("retryFeedbackEligibility()");
+  await w.settled();
+  assert.deepEqual(w.requests.map(r => r.body), [{ kind: "summary_feedback_check", attempt_id: attempt, install_id: OLD }]);
+  assert.equal(w.local[FEEDBACK].ready, true);
+  w.writes.length = 0;
+  // An in-flight check is refused even if storage is otherwise safe.
+  w.evaluate("feedbackRetryRunning = Promise.resolve()");
+  assert.equal((await w.request(RESET)).reason, "pending_feedback");
+  w.evaluate("feedbackRetryRunning = null");
+  assert.deepEqual(await w.request(RESET), { allowed: true, ready: true, reset: true });
+  assert.deepEqual(w.writes, [{ [INSTALL]: FRESH, [FEEDBACK]: null }]);
+  assert.ok(w.clearedAlarms.includes("retry-summary-feedback-eligibility"));
+  await w.evaluate("retryFeedbackEligibility()");
+  await w.settled();
+  assert.equal(w.requests.length, 1, "an obsolete alarm cannot carry the old attempt into the new installation");
+  assert.equal(w.local[INSTALL], FRESH);
+  assert.equal(w.local[FEEDBACK], null);
 });

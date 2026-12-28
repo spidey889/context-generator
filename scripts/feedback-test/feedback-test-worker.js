@@ -37,6 +37,14 @@ async function checkDevFeedbackTestReset() {
     TELEMETRY_INSTALL_ID_STORAGE_KEY, FEEDBACK_KEY, TELEMETRY_OUTBOX_STORAGE_KEY, TELEMETRY_ACTIVE_STORAGE_KEY
   ]);
   const session = chrome.storage.session ? await chrome.storage.session.get(TELEMETRY_ACTIVE_STORAGE_KEY) : {};
+  const feedback = local[FEEDBACK_KEY];
+  const pendingFeedback = feedback && feedback.retryInstall === local[TELEMETRY_INSTALL_ID_STORAGE_KEY]
+    && feedback.scope === TELEMETRY_DELIVERY_SCOPE && !feedback.ready && feedback.claimed === undefined
+    && isUuid(feedback.attempt) && isUuid(feedback.retryInstall)
+    && Number.isInteger(feedback.retries) && feedback.retries >= 0 && feedback.retries < FEEDBACK_RETRY_LIMIT
+    && Number.isFinite(feedback.retryAt);
+  if (feedbackRetryRunning || pendingFeedback)
+    return { allowed: true, ready: false, reason: "pending_feedback" };
   const outbox = local[TELEMETRY_OUTBOX_STORAGE_KEY];
   if (outbox !== undefined && (!Array.isArray(outbox) || outbox.length))
     return { allowed: true, ready: false, reason: "pending_outbox", pending: Array.isArray(outbox) ? outbox.length : null };
@@ -61,6 +69,9 @@ async function handleDevFeedbackTest(message, sender) {
     // the normal worker still asks the server to approve the first success.
     await chrome.storage.local.set({ [TELEMETRY_INSTALL_ID_STORAGE_KEY]: installId, [FEEDBACK_KEY]: null });
     telemetryInstallIdPromise = Promise.resolve(installId);
+    // An exhausted/obsolete retry alarm may remain. The reset write already
+    // fences old approval responses by install and attempt even if clear fails.
+    try { await chrome.alarms.clear(FEEDBACK_RETRY_ALARM); } catch {}
     return { allowed: true, ready: true, reset: true };
   });
 }
