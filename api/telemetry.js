@@ -66,7 +66,7 @@ async function handler(req, res) {
         "X-Cap-Context-Relay": relaySecret,
         ...(getHeader(req, "x-check-feedback") === "1" && validation.payload.status === "succeeded" ? { "X-Check-Feedback": "1" } : {})
       },
-      body: JSON.stringify(validation.payload.follow_up_count !== undefined || validation.payload.rating !== undefined ? validation.payload : { ...validation.payload, diagnostics: { version: 1, ...validation.payload.diagnostics,
+      body: JSON.stringify(validation.payload.follow_up_count !== undefined || validation.payload.rating !== undefined || validation.payload.kind === "summary_feedback_check" ? validation.payload : { ...validation.payload, diagnostics: { version: 1, ...validation.payload.diagnostics,
         location: fromHeaders(name => getHeader(req, name)) } })
     }), new Promise((_, reject) => {
       timer = setTimeout(() => { controller.abort(); reject(new Error("telemetry_timeout")); }, RELAY_TIMEOUT_MS);
@@ -87,9 +87,10 @@ async function handler(req, res) {
       console.warn("cap_context_telemetry", { reason: configuration ? "upstream_configuration" : "upstream_unavailable" });
       return res.status(503).json({ code: configuration ? "telemetry_unavailable" : "telemetry_upstream_unavailable", error: "Telemetry service is unavailable" });
     }
-    if (response.headers?.get?.("x-summary-feedback") === "1") {
+    const eligibility = response.headers?.get?.("x-summary-feedback");
+    if (eligibility === "1" || eligibility === "0") {
       res.setHeader("Access-Control-Expose-Headers", "X-Summary-Feedback");
-      res.setHeader("X-Summary-Feedback", "1");
+      res.setHeader("X-Summary-Feedback", eligibility);
     }
     return res.status(204).end();
   } catch {

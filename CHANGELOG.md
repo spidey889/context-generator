@@ -6,6 +6,15 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-28
 
+### Preserve first-transfer feedback when approval acknowledgement is missing
+
+- A fresh installation sent twelve follow-up turns and its first success was approved in the database, but its browser had permanently marked feedback done without displaying or rating the card.
+- The original 500 ms optional eligibility check could time out while its database update still committed. The relay and worker treated a missing approval header like a denial.
+- Forward explicit approval and denial; keep an absent acknowledgement unresolved rather than consuming the prompt. Recover with at most three separate, restart-safe identity-only checks, retaining the first attempt and existing ownership, rate limits and consent.
+- Reuse a previously committed approval for the same successful attempt after a later transfer only if there is no saved rating. New approval still uses the existing first-success RPC; no migration or additional private data is needed.
+- Regression coverage exercises the timeout and late approval, relay response, worker restart, exhausted retry, explicit denial, exact attempt/install binding, consent withdrawal and approval arriving after ten observed turns.
+- Existing consumed local state cannot safely be re-armed after its identity was erased. A new profile with the updated Edge, relay and extension is needed to verify the live behavior; the separate already-claimed-but-not-rendered race is unchanged.
+
 ### Flush healthy follow-up totals sooner
 
 - All five platforms already report confirmed authored user turns to the worker promptly, but healthy count delivery waited on a one-minute browser alarm unless another event flushed the outbox.
