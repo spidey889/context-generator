@@ -1,5 +1,6 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const { stripOwnerReplay, replayArtifact } = require("./strip-owner-replay");
 
 const NAME = "CapContext Feedback Test (unpacked)";
 const MARKER = ".capcontext-feedback-test-build";
@@ -8,7 +9,6 @@ const ASSETS = ["feedback-test-worker.js", "feedback-test.html", "feedback-test.
 
 function prepareFeedbackTestExtension(root = path.resolve(__dirname, "..")) {
   root = fs.realpathSync(root);
-  require("./assert-release-no-replay").assertNoLocalReplay(root);
   const source = path.join(root, "extension");
   if (fs.realpathSync(source) !== source) throw new Error("extension must be inside this checkout.");
   if (fs.existsSync(path.join(source, "local-preview-auth.js")))
@@ -18,6 +18,7 @@ function prepareFeedbackTestExtension(root = path.resolve(__dirname, "..")) {
       || !background.includes('const TELEMETRY_ENDPOINT_URL = "https://context-generator-five.vercel.app/api/telemetry";'))
     throw new Error("Restore the production backend before preparing a real first-use test.");
   const manifest = JSON.parse(fs.readFileSync(path.join(source, "manifest.json"), "utf8"));
+  stripOwnerReplay(manifest);
   if (manifest.manifest_version !== 3 || manifest.background?.service_worker !== "background.js" || manifest.background.type === "module")
     throw new Error("Unexpected release worker entry point.");
 
@@ -36,7 +37,7 @@ function prepareFeedbackTestExtension(root = path.resolve(__dirname, "..")) {
   fs.writeFileSync(path.join(output, MARKER), MARKER_CONTENT);
   fs.cpSync(source, output, { recursive: true, filter(file) {
     if (fs.lstatSync(file).isSymbolicLink()) throw new Error("Refusing a symbolic link in the extension source.");
-    return !file.toLowerCase().endsWith(".zip") && path.basename(file) !== "local-preview-auth.js";
+    return !replayArtifact(file) && !file.toLowerCase().endsWith(".zip") && path.basename(file) !== "local-preview-auth.js";
   } });
   // Deliberately use a separate extension ID and storage namespace. Never
   // share a release key; the regular extension and its user remain intact.

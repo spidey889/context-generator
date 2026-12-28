@@ -1,13 +1,14 @@
 const fs = require("node:fs");
 const path = require("node:path");
+const { stripOwnerReplay, replayArtifact } = require("./strip-owner-replay");
 
 function prepareFirefoxExtension(root = path.resolve(__dirname, "..")) {
   root = fs.realpathSync(root);
-  require("./assert-release-no-replay").assertNoLocalReplay(root);
   const source = path.join(root, "extension");
   if (fs.existsSync(path.join(source, "local-preview-auth.js"))) throw new Error("Restore the production backend before packaging.");
   if (!fs.readFileSync(path.join(source, "background.js"), "utf8").includes('const SUMMARY_BACKEND_URL = "https://context-generator-five.vercel.app/api/summarize";')) throw new Error("Restore the production backend before packaging.");
   const manifest = JSON.parse(fs.readFileSync(path.join(source, "manifest.json"), "utf8"));
+  stripOwnerReplay(manifest);
   // A combined manifest loads, but Chromium reports the Firefox scripts as an
   // MV2 warning. Keep the unpacked/Store source Chromium-only and derive Firefox.
   manifest.background = { scripts: ["transfer-diagnostics.js", "large-transfer.js", "summary-request-limits.js", "user-notices.js", "remote-controls.js", manifest.background.service_worker] };
@@ -28,7 +29,7 @@ function prepareFirefoxExtension(root = path.resolve(__dirname, "..")) {
   if (fs.realpathSync(dist) !== dist) throw new Error("dist must be a directory inside this checkout.");
   const output = path.join(dist, "firefox");
   fs.rmSync(output, { recursive: true, force: true });
-  fs.cpSync(source, output, { recursive: true, filter: file => !file.toLowerCase().endsWith(".zip") && path.basename(file) !== "local-preview-auth.js" });
+  fs.cpSync(source, output, { recursive: true, filter: file => !replayArtifact(file) && !file.toLowerCase().endsWith(".zip") && path.basename(file) !== "local-preview-auth.js" });
   fs.writeFileSync(path.join(output, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
   return output;
 }

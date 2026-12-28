@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-28-feedback-initial-visit-v378";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-28-owner-replay-v379";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -2042,6 +2042,9 @@
       return nextNavigation?.pathname;
     }
     let requireLandingDepth = null;
+    // Recording only resumes after the existing observer verifies a trusted first-send route.
+    // This proof is stricter than the numeric counter’s gestureless recovery.
+    let replayPromotionTrusted = true, replayPromoted = Boolean(firstLocalChat && hasSendIntent());
     const landing = () => DESTINATION_LANDING_PATHS[destination].includes(path.replace(/\/+$/, "") || "/");
     const localPending = () => Boolean(firstLocalChat && localChatId(path) === firstLocalChat);
     const routePhase = () => landing() ? "observing_landing" : requireLandingDepth !== null ? "confirming_first_chat"
@@ -2049,6 +2052,7 @@
     const events = ["keydown", "click", "submit"];
     if (!landing() && !hasSavedSourceConversation()) { phase = "unsupported_route"; return; }
     function stop(reason = "stopped") {
+      try { globalThis.CapContextDevRecorder?.watchEnded(transferId); } catch {}
       if (stopFollowUps === stop) phase = reason?.type === "pagehide" ? "document_left" : typeof reason === "string" ? reason : "stopped";
       clearTimeout(expiry);
       clearInterval(routeTimer);
@@ -2104,6 +2108,9 @@
         // new turns. Otherwise require the exact landing depth (or initial turn).
         // No evidence means a populated unrelated chat must not be credited.
         requireLandingDepth = routeFirstSend && !hasSendIntent() && Date.now() > pendingUntil ? (count ?? 0) + 1 : null;
+        replayPromotionTrusted = replayPromotionTrusted && routeFirstSend && (localPending()
+          ? replayPromoted && Date.now() <= localPromotionUntil : hasSendIntent());
+        replayPromoted = true;
         const enteringLocal = landing() && localChatId(nextPath);
         if (enteringLocal) {
           firstLocalChat = enteringLocal;
@@ -2195,6 +2202,7 @@
       const virtualDepth = virtualUserOrdinals ? getOverlappingUserDepth(virtualUserOrdinals,
         virtualKeys, (count === null || count === 0) && total === 1) : 0;
       const next = Math.max(total, virtualDepth) - 1;
+      try { globalThis.CapContextDevRecorder?.observeFollowUps(transferId, window.location.href, Math.max(count ?? 0, next), replayPromotionTrusted && replayPromoted); } catch {}
       // History can shrink or remount during edits, retries or virtualization.
       // Count only increased depth, not a new DOM node for an old message.
       if (count !== null && next <= count) return;
