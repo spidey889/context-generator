@@ -47,6 +47,9 @@ test("feedback test build is generated separately, repeatable and never changes 
   assert.equal(fs.readFileSync(path.join(root, "extension", "manifest.json"), "utf8"), original);
   assert.equal(fs.readFileSync(path.join(root, "extension", "background.js"), "utf8"), background);
   assert.equal(fs.readFileSync(path.join(output, "background.js"), "utf8"), background);
+  assert.deepEqual(manifest.content_scripts, release.content_scripts);
+  assert.equal(fs.readFileSync(path.join(output, "platform-content.js"), "utf8"),
+    fs.readFileSync(path.join(root, "extension", "platform-content.js"), "utf8"));
   assert.equal(prepareFeedbackTestExtension(root), output);
   fs.unlinkSync(path.join(output, ".capcontext-feedback-test-build"));
   assert.throws(() => prepareFeedbackTestExtension(root), /Refusing to replace/);
