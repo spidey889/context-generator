@@ -35,18 +35,8 @@ test("Firefox: Chromium loads only its worker; packaging preserves identity and 
   } });
   assert.equal(firefox.incognito, "not_allowed");
   const { background, browser_specific_settings, incognito, ...firefoxShared } = firefox;
-  // The unpacked owner self-test is deliberately excluded from Firefox.
-  // Assert the exact exception rather than ignoring arbitrary new permissions.
-  const { background: worker, options_ui, optional_host_permissions, ...chromiumShared } = chromium;
-  assert.deepEqual(options_ui, { page: "posthog-local/record.html", open_in_tab: true });
-  assert.deepEqual(optional_host_permissions, [
-    "https://us.i.posthog.com/*", "https://eu.i.posthog.com/*",
-    "https://us-assets.i.posthog.com/*", "https://eu-assets.i.posthog.com/*"
-  ]);
-  assert.equal(Object.hasOwn(firefox, "options_ui"), false);
-  assert.equal(Object.hasOwn(firefox, "optional_host_permissions"), false);
-  assert.equal(fs.existsSync(path.join(output, "posthog-local")), false);
-  assert.deepEqual(firefoxShared, chromiumShared, "all production permissions, version and injection wiring stay aligned");
+  const { background: worker, ...chromiumShared } = chromium;
+  assert.deepEqual(firefoxShared, chromiumShared, "permissions, version and injection wiring stay aligned");
   for (const file of fs.readdirSync(output, { recursive: true })) {
     if (file === "manifest.json" || fs.statSync(path.join(output, file)).isDirectory()) continue;
     assert.deepEqual(fs.readFileSync(path.join(output, file)), fs.readFileSync(path.join(source, file)), file);
@@ -71,17 +61,9 @@ test("Firefox: packaging loads every Chromium worker helper in order", t => {
   assert.ok(helpers.length > 0, "Expected worker startup helpers");
   const output = prepareFirefoxExtension(root);
   const firefox = JSON.parse(fs.readFileSync(path.join(output, "manifest.json"), "utf8"));
-  const ownerOnly = "posthog-local/worker.js";
-  // Firefox never enables the replay Options entry or contains this helper.
-  // Every other static Chromium helper must still be loaded in the same order.
-  assert.equal(helpers.filter(file => file === ownerOnly).length, 1);
-  assert.ok(workerSource.includes('chrome.runtime.getManifest?.().options_ui?.page === "posthog-local/record.html") importScripts("posthog-local/worker.js")'),
-    "owner-only import must be gated on the stripped Options entry");
-  assert.equal(fs.existsSync(path.join(output, ownerOnly)), false);
-  const productionHelpers = helpers.filter(file => file !== ownerOnly);
-  assert.deepEqual(firefox.background.scripts, [...productionHelpers, worker],
-    "Firefox must load all production Chromium worker helpers before its background script");
-  for (const file of productionHelpers) assert.ok(fs.existsSync(path.join(output, file)), file);
+  assert.deepEqual(firefox.background.scripts, [...helpers, worker],
+    "Firefox must load all Chromium worker helpers before its background script");
+  for (const file of helpers) assert.ok(fs.existsSync(path.join(output, file)), file);
 });
 
 test("the shipped Chrome manifest wires capture and the Orb on every supported chat host", () => {

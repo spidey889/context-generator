@@ -1,5 +1,3 @@
-// Command-free unpacked owner self-test only; no active recorder on normal installs.
-if (typeof importScripts === "function" && chrome.runtime.getManifest?.().options_ui?.page === "posthog-local/record.html") importScripts("posthog-local/worker.js");
 if (!globalThis.CapTransferDiagnostics && typeof importScripts === "function") importScripts("transfer-diagnostics.js");
 // MV3 must discover worker dependencies during startup, before an event tries
 // to use them. Importing a new script lazily from a transfer event can fail.
@@ -323,7 +321,6 @@ function getTransferOperation(transferId, sourceTab, deadlineAt) {
       tabIds: new Set([sourceTab.id]), createdTabIds: new Set(), closeOnEscape: new Map(),
       controller: new AbortController(), deadlineAt, expiresAt: deadlineAt || Date.now() + 360000 };
     transferOperations.set(transferId, operation);
-    try { globalThis.CapLocalReplay?.claim(operation, sourceTab); } catch {}
   }
   if (operation.sourceTabId !== sourceTab.id) throw createTransferCancelledError();
   checkTransferOperation(operation);
@@ -3710,7 +3707,6 @@ async function createDestinationTab(destination, options = {}) {
     }
     options.operation?.tabIds.add(destinationTab.id);
     options.operation?.createdTabIds.add(destinationTab.id);
-    try { globalThis.CapLocalReplay?.adopt(options.operation, destinationTab.id, observed => sameDestinationLanding(destination.url, observed)); } catch {}
     options.operation?.closeOnEscape.set(destinationTab.id, { url: destination.url, loaded: destinationTab.status === "complete" });
     recordDestinationObservation(options.operation, "destination_open", {
       destination_prepared: true, destination_open_ms: Math.round(nowMs() - openedAt), destination_tab_status: destinationTab.status

@@ -808,8 +808,7 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
   remoteControls = false,
   onStorageListener = null,
   initialScript = COMPILED_PLATFORM_CONTENT_SCRIPT,
-  beforeReceiver = null,
-  ownerReplay = null
+  beforeReceiver = null
 } = {}) {
   let hooks = null;
   const sessionValues = new Map();
@@ -948,7 +947,6 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
   if (storageSet || storageGet || onStorageListener) chrome.storage = { local: { get: storageGet, set: storageSet },
     ...(onStorageListener ? { onChanged: { addListener: onStorageListener, removeListener() {} } } : {}) };
   const sandbox = {
-    ...(ownerReplay ? { CapContextDevRecorder: ownerReplay } : {}),
     ...(remoteControls ? { CapRemoteControls: require("../extension/remote-controls") } : {}),
     TextEncoder,
     AbortController,
@@ -11492,31 +11490,3 @@ for (const scenario of ["chatgpt focused", "deepseek background", "receiver gone
     }
   });
 }
-
-clockTest("owner replay route proof follows genuine first send only and terminates at a later conversation", async t => {
-  const local = "/c/local-chatgpt%3A11111111-2222-4333-8444-555555555555";
-  const canonical = "/c/66666666-7777-4888-8999-aaaaaaaaaaaa";
-  for (const verified of [true, false]) {
-    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
-    const elements = [editor], observed = [], ended = [];
-    const hooks = loadPlatformContent(elements, "chatgpt.com", { ownerReplay: {
-      observeFollowUps(...args) { observed.push(args); },
-      watchEnded(id) { ended.push(id); }
-    } });
-    await hooks.watchFollowUps("owner-transfer");
-    if (verified) hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
-    hooks.navigate(local);
-    elements.push(new FakeElement({ attrs: { class: "bg-user-message" } }));
-    t.mock.timers.tick(600);
-    assert.equal(observed.at(-1)[3], verified);
-    if (verified) {
-      hooks.navigate(canonical);
-      for (let i=0; i<10; i++) elements.push(new FakeElement({ attrs:{ class:"group/user-message" } }));
-      t.mock.timers.tick(600);
-      assert.deepEqual(observed.at(-1), ["owner-transfer", "https://chatgpt.com" + canonical, 10, true]);
-      hooks.navigate("/c/bbbbbbbb-cccc-4ddd-8eee-ffffffffffff");
-      assert(ended.includes("owner-transfer"));
-    }
-    hooks.dispatchReload();
-  }
-});

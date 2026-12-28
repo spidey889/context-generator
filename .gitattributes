@@ -1,4 +1,0 @@
-# Preserve pinned third-party generated code and license exactly.
-extension/posthog-local/capture.js linguist-generated=true -whitespace
-extension/posthog-local/record.js linguist-generated=true -whitespace
-extension/posthog-local/LICENSE-posthog-js.txt -whitespace
