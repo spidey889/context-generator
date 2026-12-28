@@ -1,17 +1,19 @@
 # Personal PostHog transfer test
 
-This command creates a separate unpacked Brave extension for the project owner's own chats. Anyone with replay access in US PostHog project 350534 may see **pasted context**, including private information. Use only your own profile and material you intend to share. Do not distribute this build. The normal extension directory, store permissions and shipped telemetry stay unchanged.
+Use only with your own chats in the existing unpacked Brave extension. Anyone with replay access in US PostHog project 350534 may see **pasted context**, including private information. Do not distribute an enabled checkout.
 
-## Run from the repository root
+## Setup
 
-Use the authenticated `hog` CLI for the project and Node 22 or newer.
+Run from the repository root with the authenticated project owner's `hog` CLI and Node 22 or newer.
 
 ```powershell
 npm ci --prefix scripts/transfer-replay --ignore-scripts
-npm run build --prefix scripts/transfer-replay
+npm run enable --prefix scripts/transfer-replay
 ```
 
-Disable the ordinary copy while testing to avoid duplicate orbs. In Brave's extension manager, load the printed folder as unpacked. A different folder has separate extension storage and a different installation identity. Disable or remove the test copy when finished and re-enable the ordinary one. Removing the copy does not delete replays in PostHog.
+Reload the existing extension in Brave. No reinstall is needed. Setup writes two ignored assets alongside the extension and temporarily changes only the script entries in `extension/manifest.json`. It preserves the directory, name, ID, storage and permissions. The generated worker contains the public project token, never the CLI login credential.
+
+To stop, run `npm run disable --prefix scripts/transfer-replay` and reload the extension. Do this before committing manifest edits, packaging or switching branches. Disabling does not delete existing replays.
 
 On each trusted orb click, the test records the picker and transfer UI. Select a destination normally. Only the new tab created for that transfer can claim its replay session. The destination records when visible. The worker sends rrweb snapshots to the project's US ingestion endpoint using the public project token. The CLI login credential never goes into the extension.
 

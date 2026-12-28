@@ -284,6 +284,11 @@ async function createSmokeExtension(tempRoot, origin) {
   await fs.promises.cp(path.join(REPO_ROOT, "extension"), extensionRoot, { recursive: true });
 
   const manifestPath = path.join(extensionRoot, "manifest.json");
+  // Never let the owner's active replay setup forward ordinary fixture data.
+  // Restore only this disposable copy before adapting its hosts.
+  if (fs.existsSync(path.join(extensionRoot, "transfer-replay-worker.js"))) {
+    require("./transfer-replay/setup.cjs").disable(extensionRoot);
+  }
   const manifest = JSON.parse(await fs.promises.readFile(manifestPath, "utf8"));
   const localMatch = "http://127.0.0.1/*";
   addUnique(manifest.host_permissions, localMatch);

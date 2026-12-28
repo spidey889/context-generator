@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const { setTimeout: sleep } = require("node:timers/promises");
-const { instrument, project } = require("./build.cjs");
+const { enable, disable, project, workerName } = require("./setup.cjs");
 const { createSmokeExtension, startFixtureServer, startBrave, waitFor, CdpSession, getTargets,
   SUMMARY_TEXT, waitForProcessExit } = require("../run-extension-smoke");
 
@@ -56,11 +56,11 @@ async function run(live) {
   let browser;
   try {
     const dir = await createSmokeExtension(root, origin);
-    const worker = path.join(dir, "background.js");
+    const worker = path.join(dir, workerName);
     const manifest = () => JSON.parse(fs.readFileSync(path.join(dir, "manifest.json")));
     const before = manifest();
-    instrument(dir, key);
-    for (const name of ["permissions", "host_permissions", "optional_host_permissions"])
+    enable(dir, key);
+    for (const name of ["name", "version", "key", "permissions", "host_permissions", "optional_host_permissions"])
       assert.deepEqual(manifest()[name], before[name]);
     fs.appendFileSync(worker, `
       const originalFetch = fetch;
@@ -88,7 +88,7 @@ async function run(live) {
     }
     const source = await connect(t => t.url.startsWith(origin + "/source"));
     await source.call("Page.reload", { ignoreCache: true });
-    const bg = await connect(t => t.url.endsWith("/background.js"));
+    const bg = await connect(t => t.url.endsWith("/" + workerName));
     const read = () => bg.evaluate("batches");
     await waitFor(() => source.evaluate('!!document.querySelector("#context-generator-bubble")'), "orb", 10000);
     assert.deepEqual(await read(), []);
@@ -130,6 +130,8 @@ async function run(live) {
     assert.ok(batches.every(b => b.status >= 200 && b.status < 300));
     if (live) console.log("Session", batches[0].session);
     await checkPlayback(dest, batches);
+    disable(dir);
+    assert.deepEqual(manifest(), before);
   } catch (error) {
     for (const tab of tabs) {
       for (const {method, params} of tab.events) {

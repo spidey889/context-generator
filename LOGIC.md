@@ -404,7 +404,7 @@ Persist only allowlisted metadata in telemetry. Never add transcript or summary 
 
 ## Verification and diagnosis
 
-The [personal replay test](scripts/transfer-replay/README.md) instruments a separate unpacked Brave copy under `dist/`. It uses the existing destination follow-up counter and stops its replay after five observed follow-ups. Only that test copy sends replay snapshots, potentially including pasted context, to PostHog. The release extension does not include the recorder, key or upload path. Run `node --test test/transfer-replay.test.js` for session ownership and the documented Brave smoke for playback.
+The [personal replay test](scripts/transfer-replay/README.md) temporarily changes the existing unpacked extension's script entries in place. After reload, startup repair uses the same isolated-world dependencies as a fresh page. The recorder can send pasted context to PostHog and stops after five observed follow-ups. The clean manifest has no recorder, project token or uploader. Disable the experiment before packaging or committing manifest changes. Run `node --test test/transfer-replay.test.js` for session ownership and the documented Brave smoke for playback.
 
 Run from the repository root. For the first six rows, pass the listed files to `node --test`. Pick the row for the behavior you changed. Broaden coverage when a shared contract changes.
 

@@ -1,5 +1,5 @@
-// Loaded in the isolated world of the unpacked test build only.
-const transferReplay = (() => {
+// Repair can run twice in one isolated world. Keep the active session.
+globalThis.CapTransferReplay ??= (() => {
   const ui = "#context-generator-destination-sheet,#context-generator-overlay,#context-generator-error-overlay,#context-generator-destination-status,#context-generator-bubble";
   const editor = 'textarea,[contenteditable="true"],[role="textbox"]';
   const styleFields = "display position top left right bottom width height min-width max-width min-height max-height box-sizing border-radius border-width border-style border-color padding margin color background-color font-size font-weight line-height text-align white-space overflow flex-direction flex-wrap align-items justify-content gap opacity z-index transform visibility".split(" ");

@@ -10,6 +10,7 @@
   },
   "scripts": {
     "test": "node smoke.cjs",
-    "build": "node build.cjs"
+    "enable": "node setup.cjs enable",
+    "disable": "node setup.cjs disable"
   }
 }

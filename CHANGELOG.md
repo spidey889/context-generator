@@ -8,7 +8,7 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ### Personal transfer replay experiment
 
-- Kept PostHog out of the shipped extension. A separate build instruments the orb, destination paste and first five follow-ups without adding browser permissions.
+- Replaced the separate test folder with reversible script registration in the existing unpacked extension. Reloading preserves the extension identity, settings and permissions. Release checks reject an enabled checkout.
 - The source can disappear before the destination connects. Preserve the session binding across that disconnect and allow only the transfer's own created tab to claim it once.
 - An isolated Brave transfer verified both windows in the replay player and the stop before follow-up six. PostHog accepted the generated test replay. Hosted chat editors remain unverified.
 

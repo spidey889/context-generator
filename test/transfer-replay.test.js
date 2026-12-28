@@ -74,3 +74,16 @@ test("the orb session survives source disconnect and can be claimed once by the 
   assert.equal(a.$session_id, b.$session_id);
   assert.notEqual(a.$window_id, b.$window_id);
 });
+
+test("enabling in place changes only script entry points and disabling restores exact bytes", () => {
+  const { editManifest, workerName, contentName } = require("../scripts/transfer-replay/setup.cjs");
+  const original = fs.readFileSync(require.resolve("../extension/manifest.json"), "utf8");
+  const enabled = editManifest(original, true);
+  const expected = JSON.parse(original);
+  expected.background.service_worker = workerName;
+  const scripts = expected.content_scripts.find(entry => entry.js.includes("platform-content.js")).js;
+  scripts.splice(scripts.indexOf("platform-content.js"), 0, contentName);
+  assert.deepEqual(JSON.parse(enabled), expected);
+  assert.throws(() => editManifest(enabled, true));
+  assert.equal(editManifest(enabled, false), original);
+});

@@ -9,6 +9,8 @@ const ASSETS = ["feedback-test-worker.js", "feedback-test.html", "feedback-test.
 function prepareFeedbackTestExtension(root = path.resolve(__dirname, "..")) {
   root = fs.realpathSync(root);
   const source = path.join(root, "extension");
+  if (fs.readdirSync(source).some(name => name.startsWith("transfer-replay-")))
+    throw new Error("Disable personal replay before preparing the feedback test.");
   if (fs.realpathSync(source) !== source) throw new Error("extension must be inside this checkout.");
   if (fs.existsSync(path.join(source, "local-preview-auth.js")))
     throw new Error("Restore the production backend before preparing a real first-use test.");

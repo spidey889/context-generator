@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-28-feedback-initial-visit-v378";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-29-transfer-replay-v379";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -1119,6 +1119,7 @@
       }
       const pasteStartedAt = getNow();
       const finishStatus = showDestinationPasteStatus() || (() => {});
+      globalThis.CapTransferReplay?.arrive(message.transferId, message.text);
       const identifyBackupChat = location => getPasteLandingIdentity(location, currentPlatform.id);
       const backupChat = identifyBackupChat(window.location);
       let backupGuard;
@@ -1141,6 +1142,7 @@
             recovery: { transferId: message.transferId, destination: message.destination }, pasteBackup: true, pendingCopy: true,
             onUserDismiss: () => {
               destinationCopyDismissed = true;
+              globalThis.CapTransferReplay?.end(message.transferId, "dismissed");
               const guard = activePasteGuards.get(message.transferId);
               if (guard) guard.copyDismissed = true;
             } });
@@ -1154,6 +1156,7 @@
       pasteIntoPlatform(message.text, message.destination, message.transferId, message.deadlineAt, message.sourceTabId)
         .then(({ diagnostics, userSent, ...timing }) => {
           if (userSent) stopWaitingForBackup();
+          globalThis.CapTransferReplay?.pasted(message.transferId);
           finishStatus(userSent ? null : true);
           const pasteMs = Math.round(getNow() - pasteStartedAt);
           // Timing is copied into the user-visible Latest Run receipt; keep
@@ -1172,6 +1175,7 @@
               hideErrorOverlay(activeCopyNotice, { immediate: true });
           }
           finishStatus(["user_cancelled", "destination_chat_changed"].includes(error.code) || error.destinationCopyShown || isSignInRecovery(error) ? null : false);
+          globalThis.CapTransferReplay?.end(message.transferId, "paste_failed");
           sendResponse({ ok: false, error: error.message, code: error.code || null, diagnostics: error.diagnostics || null });
         })
         .finally(() => {
@@ -2047,8 +2051,13 @@
     const routePhase = () => landing() ? "observing_landing" : requireLandingDepth !== null ? "confirming_first_chat"
       : localPending() ? "observing_provisional" : "observing_saved";
     const events = ["keydown", "click", "submit"];
-    if (!landing() && !hasSavedSourceConversation()) { phase = "unsupported_route"; return; }
+    if (!landing() && !hasSavedSourceConversation()) {
+      phase = "unsupported_route";
+      globalThis.CapTransferReplay?.end(transferId, "unsupported_route");
+      return;
+    }
     function stop(reason = "stopped") {
+      globalThis.CapTransferReplay?.end(transferId, "observation_ended");
       if (stopFollowUps === stop) phase = reason?.type === "pagehide" ? "document_left" : typeof reason === "string" ? reason : "stopped";
       clearTimeout(expiry);
       clearInterval(routeTimer);
@@ -2205,6 +2214,7 @@
         expiry = setTimeout(() => stop("expired"), day);
       }
       count = next;
+      globalThis.CapTransferReplay?.turn(transferId, count);
       if (count >= 10 && (previous === null || previous < 10)) {
         tenthTransfer = transferId;
         maybeShowFeedback();
@@ -3627,6 +3637,7 @@
     stopPendingSourceCopy(trace);
     trace.sourceGuard?.dispose();
     trace.completed = true;
+    globalThis.CapTransferReplay?.finishSource(trace.id, telemetryFailureReason || trace.cancelled);
     const totalMs = Math.round(getNow() - trace.startedAt);
     const captureFailed = trace.captureHadInvalidText === true;
     const failed = captureFailed || trace.marks.some((mark) => mark.label.startsWith("failed:"));
@@ -7636,6 +7647,7 @@
       dismissClaudeLimitNudge();
       const pointer = event.detail > 0 ? { x: event.clientX, y: event.clientY } : null;
       toggleDestinationSheet({ pointer });
+      if (event.isTrusted && isDestinationSheetOpen()) globalThis.CapTransferReplay?.open();
     });
 
     return bubble;
@@ -9306,6 +9318,7 @@
   }
 
   function hideDestinationSheet({ immediate = false, preserveBackdrop = false, restoreFocus = true } = {}) {
+    globalThis.CapTransferReplay?.closePicker();
     clearTimeout(destinationSheetWarmupTimer);
     destinationSheetWarmupTimer = null;
     // The tile click claims its prefetch before the handoff (or controls) can yield.
@@ -9994,6 +10007,7 @@
     const trace = beginTransferAttempt(destinationId, "destination tile", pickerClick);
     if (!trace) return;
     markTransferTrace(trace, "destination click", { destination: destinationId });
+    globalThis.CapTransferReplay?.select(trace.id);
     traceChatGptCapture("selection", { pending: Boolean(pickerJsonCapture), visibility: document.visibilityState });
     // Bind queued prefetch before the handoff yields; cancellation must still
     // prevent its read after the running lock resets or another attempt starts.
