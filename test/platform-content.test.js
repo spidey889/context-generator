@@ -11025,6 +11025,105 @@ clockTest("route promotion recognizes only DeepSeek's owned native Send, not its
   }
 });
 
+clockTest("ChatGPT follow-up depth survives accepted-prompt row virtualization and canonical route promotion", async t => {
+  const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+  const elements = [editor], reports = [], claims = [];
+  const hooks = loadPlatformContent(elements, "chatgpt.com", {
+    storageGet: async key => ({ [key]: { ready: true, attempt: "chatgpt-virtual", since: Date.now() } }),
+    runtimeSendMessage: message => {
+      if (message.type === "REPORT_FOLLOW_UP_COUNT") reports.push(message);
+      if (message.type === "CLAIM_SUMMARY_FEEDBACK") { claims.push(message); return { ok: false }; }
+      return { ok: true };
+    }
+  });
+  installRecoveryDialogDom(hooks);
+  const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+    type: "PASTE_CONTEXT", destination: "chatgpt", transferId: "chatgpt-virtual", text: "Synthetic carry"
+  }, {}, resolve));
+  assert.equal(reply.ok, true);
+  hooks.maybeShowFeedback(editor);
+  await new Promise(setImmediate);
+  hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
+  editor.value = "";
+  const local = "/c/local-chatgpt%3A11111111-2222-4333-8444-555555555555";
+  const canonical = "/c/66666666-7777-4888-8999-aaaaaaaaaaaa";
+  hooks.navigate(local);
+  const transcript = new FakeElement({ attrs: { "data-transcript-key": "synthetic-transcript" } });
+  elements.push(transcript);
+  const baseLength = elements.length;
+  const append = (parent, css, attrs = {}) => {
+    const e = new FakeElement({ attrs: { class: css, ...attrs } });
+    parent.appendChild(e); elements.push(e); return e;
+  };
+  function render(ids, { missing = false, duplicate = false, otherTranscript = false, optimistic = false } = {}) {
+    elements.splice(baseLength).forEach(e => { e.isConnected = false; });
+    transcript.children = [];
+    for (const [i, id] of ids.entries()) {
+      // Live ChatGPT markup has one transcript ancestor, a separate search
+      // unit per accepted prompt, and native user bubbles. Earlier
+      // conversation-turn-* test IDs are absent on this version of the site.
+      const root = otherTranscript && i === ids.length - 1
+        ? append(transcript, "", { "data-transcript-key": "other-transcript" }) : transcript;
+      const unit = append(append(root, ""), "", {
+        "data-chatgpt-search-unit-key": "unit-" + id,
+        "data-chatgpt-search-message-ids": "synthetic-message-" + id,
+        ...(!optimistic && !(missing && i === ids.length - 1) ? {
+          "data-accepted-prompt-id": duplicate && i === ids.length - 1 ? ids[0] : id
+        } : {})
+      });
+      const content = append(unit, "", { "data-content-search-unit-key": "content-" + id });
+      const wrapper = append(content, "group/user-message");
+      append(append(wrapper, "group/user-message"), "bg-user-message", {
+        "data-user-message-bubble": "", "data-user-message-has-prompt": "true"
+      });
+      append(root, "group/assistant-message", { "data-message-author-role": "assistant" });
+    }
+    t.mock.timers.tick(600);
+  }
+  const counts = () => reports.map(message => message.count);
+  render(["optimistic"], { optimistic: true });
+  assert.deepEqual(counts(), [0]);
+  assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, "observing_provisional");
+  render(["local-accepted"]);
+  hooks.navigate(canonical, { navigationType: "replace" });
+  let ids = ["summary-accepted"];
+  render(ids);
+  assert.deepEqual(counts(), [0], "canonical replacement changes the first key, not the count");
+  assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, "observing_saved");
+  for (let n = 1; n <= 15; n++) {
+    ids.push("accepted-" + n * 3);
+    const limit = n < 8 ? 8 : 6; // Live local count stopped at seven and only six bubbles remained.
+    render(ids.slice(-limit));
+    assert.equal(counts().at(-1), n);
+    assert.equal(claims.length, n < 10 ? 0 : 1);
+  }
+  // Old-window scrolls and remounts cannot count again.
+  render(ids.slice(0, 6));
+  render(ids.slice(-6));
+  // Edited/replaced prompt identity remains at the logical position.
+  ids[ids.length - 1] = "edited-last";
+  render(ids.slice(-6));
+  assert.equal(counts().at(-1), 15);
+  render([...ids.slice(-5), "unknown-missing"], { missing: true });
+  render([...ids.slice(-5), "unknown-duplicate"], { duplicate: true });
+  render([...ids.slice(-5), "unknown-scope"], { otherTranscript: true });
+  render(["disjoint-a","disjoint-b","disjoint-c","disjoint-d","disjoint-e","disjoint-f"]);
+  render([ids.at(-1), ids.at(-3), "contradictory"]);
+  assert.equal(counts().at(-1), 15);
+  render([...ids.slice(0, 3), "short-branch-a", "short-branch-b"]);
+  assert.equal(counts().at(-1), 15);
+  ids.push("accepted-after-edit");
+  render(ids.slice(-6));
+  assert.deepEqual(counts(), Array.from({length:17}, (_, i) => i));
+  assert.equal(claims.length, 1);
+  assert.ok(reports.every(m => Object.keys(m).sort().join(",") === "count,destination,transferId,type"));
+  hooks.navigate("/c/bbbbbbbb-cccc-4ddd-8eee-ffffffffffff");
+  render([...ids.slice(-5), "not-this-chat"]);
+  assert.equal(counts().at(-1), 16);
+  assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, "left_chat");
+  hooks.dispatchReload();
+});
+
 clockTest("ChatGPT provisional chat retains actual follow-ups through canonical UUID replacement", async t => {
   const local = "/c/local-chatgpt%3A11111111-2222-4333-8444-555555555555";
   const canonical = "/c/66666666-7777-4888-8999-aaaaaaaaaaaa";

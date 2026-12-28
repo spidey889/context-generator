@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-28-deepseek-virtual-followups-v376";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-28-chatgpt-virtual-followups-v377";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -2016,7 +2016,7 @@
       phase, observed: count, workerAccepted });
     const chatGpt = destination === "chatgpt";
     const deepSeek = destination === "deepseek";
-    const deepSeekVirtualOrdinals = deepSeek ? new Map() : null;
+    const virtualUserOrdinals = chatGpt || deepSeek ? new Map() : null;
     const routeFirstSend = chatGpt || deepSeek;
     // The first saved route and its rendered turns can arrive well after Send.
     // Permit one promotion with fresh, trusted send evidence, never a subsequent chat.
@@ -2047,7 +2047,7 @@
       clearTimeout(expiry);
       clearInterval(routeTimer);
       clearTimeout(probe);
-      deepSeekVirtualOrdinals?.clear();
+      virtualUserOrdinals?.clear();
       for (const type of events) removeOwnedEventListener(document, type, onAction, true);
       removeOwnedEventListener(window, "pagehide", stop);
       removeOwnedEventListener(window, "popstate", onPopState);
@@ -2177,8 +2177,9 @@
       if (requireLandingDepth !== null && total !== requireLandingDepth) return stop("unproven_first_chat");
       requireLandingDepth = null;
       phase = routePhase();
-      const virtualDepth = deepSeek ? getDeepSeekVirtualUserDepth(deepSeekVirtualOrdinals,
-        getDeepSeekVirtualUserKeys(turns), (count === null || count === 0) && total === 1) : 0;
+      const virtualKeys = chatGpt ? getChatGptVirtualUserKeys(turns) : deepSeek ? getDeepSeekVirtualUserKeys(turns) : null;
+      const virtualDepth = virtualUserOrdinals ? getOverlappingUserDepth(virtualUserOrdinals,
+        virtualKeys, (count === null || count === 0) && total === 1) : 0;
       const next = Math.max(total, virtualDepth) - 1;
       // History can shrink or remount during edits, retries or virtualization.
       // Count only increased depth, not a new DOM node for an old message.
@@ -6020,6 +6021,40 @@
     return turns;
   }
 
+  // Current ChatGPT uses accepted-prompt search units inside a transcript,
+  // not the old conversation-turn-* articles. Older inner bubbles unmount as
+  // the user scrolls/sends, but each mounted accepted prompt retains its
+  // identity. Use only native user bubbles inside already-admitted turns.
+  function getChatGptVirtualUserKeys(turns) {
+    const bubbleSelector = "[data-user-message-bubble]", ownerSelector = "[data-accepted-prompt-id]";
+    const transcriptSelector = "[data-transcript-key]", keys = [], seen = new Set(), owners = new Set();
+    let transcript = null;
+    for (const turn of turns) {
+      const bubbles = [...(turn.matches(bubbleSelector) ? [turn] : []), ...turn.querySelectorAll(bubbleSelector)];
+      let owner = null;
+      for (const bubble of bubbles) {
+        const candidate = bubble.closest(ownerSelector), scope = candidate?.closest(transcriptSelector);
+        if (!bubble.matches("[class~='bg-user-message']") || !candidate?.hasAttribute("data-chatgpt-search-unit-key")
+            || !candidate.hasAttribute("data-chatgpt-search-message-ids") || !scope
+            || (transcript && scope !== transcript) || (owner && candidate !== owner)) return null;
+        owner = candidate;
+        transcript = scope;
+      }
+      const key = owner?.getAttribute("data-accepted-prompt-id");
+      if (!key || key.length > 256 || key.trim() !== key || seen.has(key)) return null;
+      seen.add(key);
+      owners.add(owner);
+      keys.push(key);
+    }
+    if (!transcript) return null;
+    // A partially rendered/unknown user bubble in this transcript must not
+    // silently compress the position of the next known prompt.
+    for (const bubble of transcript.querySelectorAll(bubbleSelector)) {
+      if (bubble.closest(transcriptSelector) === transcript && !owners.has(bubble.closest(ownerSelector))) return null;
+    }
+    return keys;
+  }
+
   // DeepSeek mounts only a sliding window of rows. A user row's negative
   // data-virtual-list-item-key pairs with the selected response's positive
   // key; its magnitude is NOT the user's depth. Use only the exact native
@@ -6047,7 +6082,7 @@
     return keys.length === turns.length ? keys : null;
   }
 
-  function getDeepSeekVirtualUserDepth(ordinals, keys, canSeed) {
+  function getOverlappingUserDepth(ordinals, keys, canSeed) {
     if (!keys?.length) return 0;
     let first = null;
     for (let i = 0; i < keys.length; i++) {
