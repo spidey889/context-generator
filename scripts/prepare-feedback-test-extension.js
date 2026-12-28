@@ -8,6 +8,7 @@ const ASSETS = ["feedback-test-worker.js", "feedback-test.html", "feedback-test.
 
 function prepareFeedbackTestExtension(root = path.resolve(__dirname, "..")) {
   root = fs.realpathSync(root);
+  require("./assert-release-no-replay").assertNoLocalReplay(root);
   const source = path.join(root, "extension");
   if (fs.realpathSync(source) !== source) throw new Error("extension must be inside this checkout.");
   if (fs.existsSync(path.join(source, "local-preview-auth.js")))
