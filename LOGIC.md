@@ -419,6 +419,11 @@ ChatGPT/DeepSeek route promotions, suspend RRWeb and wait for the existing
 follow-up watcher to confirm trusted send evidence and rendered turns before
 resuming on the same document. Other navigation fails closed. No production
 backend, telemetry scope, stored identity or release deployment changes.
+The uploader needs a valid initial native full snapshot. Repeated safe
+computed CSS is deduplicated into generated classes; over-complex trees
+retry with offscreen layout boxes only, under the unchanged node/depth and
+800,000-byte event limits. Fixed snapshot/stop codes are local to the Options
+page, not PostHog or production telemetry. SDK submission is not cloud receipt.
 Release check blocks Chrome publication, and Firefox/feedback-test outputs
 omit the recorder. Details: [owner replay experiment](scripts/posthog-replay/README.md).
 

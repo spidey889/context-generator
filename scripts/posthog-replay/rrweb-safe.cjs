@@ -58,7 +58,21 @@ const STYLE = ["display","position","top","left","right","bottom","width","heigh
 const SAFE_VALUE = /^(?:(?:-?\d+(?:\.\d+)?(?:px|%)?)(?:\s+-?\d+(?:\.\d+)?(?:px|%)?){0,3}|rgba?\([\d.,%\s]+\)|transparent|none|auto|normal|block|inline|inline-block|flex|inline-flex|grid|inline-grid|contents|static|relative|absolute|fixed|sticky|border-box|content-box|row|row-reverse|column|column-reverse|wrap|nowrap|wrap-reverse|start|end|flex-start|flex-end|center|stretch|baseline|space-between|space-around|space-evenly|solid|dashed|dotted|double|hidden|visible|scroll|clip|left|right|justify|pre|pre-wrap|pre-line|break-spaces|bold|bolder|lighter)$/i;
 const validId = id => Number.isSafeInteger(id) && id > 0 && id < 10000000;
 const bounded = n => typeof n === "number" && Number.isFinite(n) ? Math.max(-100000, Math.min(100000, n)) : 0;
-function makeSanitizer(mirror) {
+// Generated class names and CSS contain only the already-allowlisted numeric
+// computed styles, never original classes, selectors, URLs or attributes.
+// Preserve the native RRWeb node tree while avoiding repeating hundreds of
+// identical style bytes on every element in a full snapshot.
+const SHEET_NODE = 10000001, SHEET_TEXT = 10000002;
+const MAX_EVENT_BYTES = 800000, MAX_CSS_BYTES = 250000;
+function makeSanitizer(mirror, diagnostic = () => {}) {
+  let included = new Set();
+  const size = event => new TextEncoder().encode(JSON.stringify(event)).length;
+  function outsideViewport(element) {
+    const box = element.getBoundingClientRect();
+    const display = getComputedStyle(element).display;
+    return display === "none" || (display !== "contents" && (box.bottom <= 0 || box.right <= 0 ||
+      box.top >= innerHeight || box.left >= innerWidth));
+  }
   function styleFor(id) {
     const node = mirror.getNode(id);
     if (!node || node.nodeType !== 1) return "";
@@ -74,27 +88,96 @@ function makeSanitizer(mirror) {
     const node = mirror.getNode(id);
     return textAllowed(node?.parentElement, typeof value === "string" ? value : "");
   }
+  function fullSnapshot(d, timestamp, boundedView) {
+    let count = 0, head = null, cssBytes = 0;
+    const ids = new Set(), styles = new Map(), rules = [];
+    function node(n, depth = 0) {
+      if (!n || !validId(n.id)) throw new Error("snapshot_invalid");
+      if (depth > 48 || ++count > 6000) throw new Error("snapshot_complexity");
+      ids.add(n.id);
+      const base = { type: n.type, id: n.id };
+      if (n.type === 0) return { ...base, childNodes: (n.childNodes || []).map(v => node(v, depth + 1)) };
+      if (n.type === 1) return { ...base, name: "html", publicId: "", systemId: "" };
+      if (n.type === 2) {
+        const tagName = TAGS.has(n.tagName) ? n.tagName : "div", actual = mirror.getNode(n.id);
+        // In the bounded recovery pass, preserve offscreen branch boxes but
+        // not their descendants. The next native full snapshot can describe
+        // newly visible branches. This only removes data; it never unmasks it.
+        const omit = actual?.nodeType === 1 && (blocked(actual) ||
+          (boundedView && !["html","head","body"].includes(tagName) && outsideViewport(actual)));
+        const css = styleFor(n.id), attributes = {};
+        if (css) {
+          let name = styles.get(css);
+          if (!name) {
+            const next = "cc-replay-style-" + styles.size;
+            const rule = "." + next + "{" + css + "}";
+            if (cssBytes + rule.length <= MAX_CSS_BYTES) {
+              name = next; styles.set(css, name); rules.push(rule); cssBytes += rule.length;
+            }
+          }
+          if (name) attributes.class = name;
+          else attributes.style = css;
+        }
+        if (tagName === "textarea" && isComposer(actual)) attributes.value = scrubText(actual.value);
+        const result = { ...base, tagName, attributes,
+          childNodes: omit || tagName === "head" ? [] : (n.childNodes || []).map(v => node(v, depth + 1)) };
+        if (tagName === "head") head = result;
+        return result;
+      }
+      if (n.type === 3) return { ...base, textContent: safeText(n.id, n.textContent) };
+      return { ...base, type: 5, textContent: "" };
+    }
+    const root = node(d.node);
+    if (!head) throw new Error("snapshot_invalid");
+    // A normal RRWeb style node. The class table is bounded and generated
+    // exclusively from styleFor's existing property/value whitelist.
+    head.childNodes.push({ type: 2, id: SHEET_NODE, tagName: "style", attributes: {},
+      childNodes: [{ type: 3, id: SHEET_TEXT, textContent: rules.join("\n"), isStyle: true }] });
+    const event = { type: 2, timestamp, data: { node: root,
+      initialOffset: { top: bounded(d.initialOffset?.top), left: bounded(d.initialOffset?.left) } } };
+    if (size(event) > MAX_EVENT_BYTES) throw new Error("snapshot_oversize");
+    included = ids;
+    return event;
+  }
   function redact(event) {
+    if (!event || !Number.isSafeInteger(event.timestamp)) return null;
+    const timestamp = event.timestamp, d = event.data || {}, type = event.type;
+    if (type === 2) {
+      try {
+        const safe = fullSnapshot(d, timestamp, false);
+        diagnostic("snapshot_ready"); return safe;
+      } catch (error) {
+        if (!["snapshot_oversize", "snapshot_complexity"].includes(error?.message)) {
+          diagnostic("snapshot_invalid"); return null;
+        }
+        try {
+          const safe = fullSnapshot(d, timestamp, true);
+          diagnostic("snapshot_compacted"); return safe;
+        } catch (retry) {
+          diagnostic(["snapshot_oversize", "snapshot_complexity"].includes(retry?.message) ? retry.message : "snapshot_invalid");
+          return null;
+        }
+      }
+    }
     try {
-      if (!event || !Number.isSafeInteger(event.timestamp)) return null;
-      const timestamp = event.timestamp, d = event.data || {}, type = event.type;
       let count = 0;
+      const nextIncluded = type === 3 && d.source === 0 ? new Set(included) : included;
+      // Incremental additions keep the original inline allowlisted styles.
+      // Mutated existing elements drop their synthetic class when their
+      // computed inline style is updated, avoiding stale class declarations.
       function node(n, depth = 0) {
         if (!n || !validId(n.id) || depth > 48 || ++count > 6000) throw new Error("snapshot size");
+        nextIncluded.add(n.id);
         const base = { type: n.type, id: n.id };
         if (n.type === 0) return { ...base, childNodes: (n.childNodes || []).map(v => node(v, depth + 1)) };
         if (n.type === 1) return { ...base, name: "html", publicId: "", systemId: "" };
         if (n.type === 2) {
-          const tagName = TAGS.has(n.tagName) ? n.tagName : "div";
-          const actual = mirror.getNode(n.id);
+          const tagName = TAGS.has(n.tagName) ? n.tagName : "div", actual = mirror.getNode(n.id);
           const hideChildren = actual?.nodeType === 1 && blocked(actual);
-          // Do not copy any of rrweb's raw attributes, classes, CSS or URLs.
-          // The real computed safe layout is preserved in a sanitised inline style.
-          const css = styleFor(n.id);
-          const children = hideChildren || tagName === "head" ? [] : (n.childNodes || []).map(v => node(v, depth + 1));
-          const attributes = { style: css };
+          const attributes = { style: styleFor(n.id) };
           if (tagName === "textarea" && isComposer(actual)) attributes.value = scrubText(actual.value);
-          return { ...base, tagName, attributes, childNodes: children };
+          return { ...base, tagName, attributes, childNodes: hideChildren || tagName === "head" ? [] :
+            (n.childNodes || []).map(v => node(v, depth + 1)) };
         }
         if (n.type === 3) return { ...base, textContent: safeText(n.id, n.textContent) };
         return { ...base, type: 5, textContent: "" };
@@ -102,30 +185,39 @@ function makeSanitizer(mirror) {
       let data;
       if (type === 0 || type === 1) data = {};
       else if (type === 4) data = { href: SAFE_URL, width: bounded(d.width), height: bounded(d.height) };
-      else if (type === 2) data = { node: node(d.node), initialOffset: { top: bounded(d.initialOffset?.top), left: bounded(d.initialOffset?.left) } };
+      else if (!included.size) return null;
       else if (type === 3 && d.source === 0) {
+        const adds = [];
+        for (const t of d.adds || []) {
+          const parent = mirror.getNode(t.parentId);
+          if (!nextIncluded.has(t.parentId) || (parent?.nodeType === 1 && blocked(parent))) continue;
+          adds.push({ parentId: t.parentId, nextId: nextIncluded.has(t.nextId) ? t.nextId : null, node: node(t.node) });
+        }
         data = { source: 0,
-          texts: (d.texts || []).filter(t => validId(t.id)).map(t => ({ id: t.id, value: safeText(t.id, t.value) })),
-          attributes: (d.attributes || []).filter(t => validId(t.id)).map(t => ({ id: t.id, attributes: { style: styleFor(t.id) } })),
-          removes: (d.removes || []).filter(t => validId(t.parentId) && validId(t.id)).map(t => ({ parentId: t.parentId, id: t.id })),
-          adds: (d.adds || []).filter(t => validId(t.parentId)).map(t => ({ parentId: t.parentId, nextId: validId(t.nextId) ? t.nextId : null, node: node(t.node) }))
+          texts: (d.texts || []).filter(t => nextIncluded.has(t.id)).map(t => ({ id: t.id, value: safeText(t.id, t.value) })),
+          attributes: (d.attributes || []).filter(t => nextIncluded.has(t.id)).map(t => ({ id: t.id, attributes: { class: null, style: styleFor(t.id) } })),
+          removes: (d.removes || []).filter(t => included.has(t.parentId) && included.has(t.id)).map(t => ({ parentId: t.parentId, id: t.id })),
+          adds
         };
+        for (const t of data.removes) nextIncluded.delete(t.id);
       } else if (type === 3 && (d.source === 1 || d.source === 6)) {
-        data = { source: d.source, positions: (d.positions || []).slice(0, 300).filter(p => validId(p.id))
+        data = { source: d.source, positions: (d.positions || []).slice(0, 300).filter(p => included.has(p.id))
           .map(p => ({ x: bounded(p.x), y: bounded(p.y), id: p.id, timeOffset: bounded(p.timeOffset) })) };
-      } else if (type === 3 && d.source === 2 && validId(d.id)) {
+      } else if (type === 3 && d.source === 2 && included.has(d.id)) {
         data = { source: 2, id: d.id, type: Number.isInteger(d.type) && d.type >= 0 && d.type <= 12 ? d.type : 0, x: bounded(d.x), y: bounded(d.y) };
-      } else if (type === 3 && d.source === 3 && validId(d.id)) {
+      } else if (type === 3 && d.source === 3 && included.has(d.id)) {
         data = { source: 3, id: d.id, x: bounded(d.x), y: bounded(d.y) };
       } else if (type === 3 && d.source === 4) {
         data = { source: 4, width: bounded(d.width), height: bounded(d.height) };
-      } else if (type === 3 && d.source === 5 && validId(d.id)) {
+      } else if (type === 3 && d.source === 5 && included.has(d.id)) {
         const field = mirror.getNode(d.id);
         if (field?.tagName !== "TEXTAREA" || !isComposer(field)) return null;
         data = { source: 5, id: d.id, text: scrubText(field.value), isChecked: false };
-      } else return null; // Other inputs, canvas, CSS mutation, plugin, network, console, etc.
+      } else return null;
       const safe = { type, timestamp, data };
-      return JSON.stringify(safe).length <= 800000 ? safe : null;
+      if (size(safe) > MAX_EVENT_BYTES) return null;
+      included = nextIncluded;
+      return safe;
     } catch { return null; }
   }
   return redact;

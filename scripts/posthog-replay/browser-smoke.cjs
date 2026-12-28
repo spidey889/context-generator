@@ -27,7 +27,9 @@ function decoded(request) {
   return JSON.parse(s);
 }
 (async () => {
-  const record = await bundle("record.js"), capture = await bundle("capture.js");
+  const record = await bundle("record.js"), capture = fs.readFileSync(path.join(__dirname, "../../extension/posthog-local/capture.js"));
+  const playerBundle = (await esbuild.build({ stdin: { contents: 'import { Replayer } from "posthog-js/dist/rrweb"; globalThis.NativeReplayer = Replayer;',
+    resolveDir: __dirname, loader: "js" }, bundle: true, write: false, format: "iife", platform: "browser", target: "chrome120" })).outputFiles[0].contents;
   const files = { "/posthog-local/record.html": ["text/html", fs.readFileSync(path.join(__dirname, "../../extension/posthog-local/record.html"))],
     "/posthog-local/record.css": ["text/css", fs.readFileSync(path.join(__dirname, "../../extension/posthog-local/record.css"))],
     "/posthog-local/record.js": ["application/javascript", record],
@@ -37,6 +39,7 @@ function decoded(request) {
       <main><article data-message-author-role="user" title="CC_PRIVATE_CANARY_ATTR" class="CC_PRIVATE_CANARY_CLASS">This is my synthetic test chat.</article>
       <article data-message-author-role="assistant">This is a dummy response.</article><div id="context-generator-overlay"><button id="trigger">Transfer context</button></div>
       <input type="password" value="CC_PRIVATE_CANARY_PASSWORD"><textarea>CC_PRIVATE_CANARY_INPUT</textarea><textarea id="chat-input">My dummy carry in the composer.</textarea></main>
+      <section style="display:block">${Array.from({length:1700},()=>'<div class="CC_PRIVATE_CANARY_CLASS"><span>CC_PRIVATE_CANARY_OFFSCREEN</span><button>menu</button></div>').join("")}</section>
       <script src="/capture.js"></script></body></html>`],
   };
   const server = http.createServer((req,res) => {
@@ -86,14 +89,19 @@ function decoded(request) {
     const pageErrors = [];
     source.on("pageerror", e => pageErrors.push(e.message));
     await source.addInitScript(() => {
-      globalThis.__events = [];
-      globalThis.chrome = { runtime: { sendMessage(m) { if (m.type === "CC_LOCAL_REPLAY_EVENT") globalThis.__events.push(m.event); return Promise.resolve({ok:true}); } } };
+      globalThis.__events = []; globalThis.__diagnostics = [];
+      globalThis.chrome = { runtime: { sendMessage(m) {
+        if (m.type === "CC_LOCAL_REPLAY_EVENT") globalThis.__events.push(m.event);
+        if (m.type === "CC_LOCAL_REPLAY_DIAGNOSTIC") globalThis.__diagnostics.push(m.code);
+        return Promise.resolve({ok:true});
+      } } };
     });
     await source.goto(origin + "/source");
     await source.bringToFront();
     const result = await source.evaluate(() => ({ ok: CapContextDevRecorder.start("test-run", location.href, Date.now()+60000, "transfer-test"),
        mirror: !!globalThis.__PosthogExtensions__?.rrweb?.record?.mirror, visible: document.visibilityState }));
     assert(result.ok, JSON.stringify({result,pageErrors}));
+    assert.equal(await source.locator("[data-capcontext-owner-replay]").count(), 0, "Recorder must not add a chat-page overlay");
     await source.locator("#trigger").click();
     await source.locator("#chat-input").fill("My next dummy composer text.");
     await source.evaluate(() => {
@@ -132,6 +140,26 @@ function decoded(request) {
     const wire = JSON.stringify(events);
     console.log("Collected", events.length, "native events; full snapshots:", events.filter(v=>v.type===2).length, "pageErrors:", pageErrors);
     assert(events.some(v=>v.type===2), "No native full snapshot");
+    const diagnostics = await source.evaluate(() => __diagnostics);
+    assert(diagnostics.includes("snapshot_compacted"), "Expected bounded recovery of >6000 native nodes");
+    assert(events.every(event => new TextEncoder().encode(JSON.stringify(event)).length <= 800000),
+      "Existing snapshot limit must not be relaxed");
+    const player = await ctx.newPage();
+    await player.setContent("<body><div id='player'></div></body>");
+    await player.addScriptTag({ content: new TextDecoder().decode(playerBundle) });
+    const rendered = await player.evaluate(async events => {
+      const replayer = new NativeReplayer(events, { root: document.getElementById("player"), showWarning: false, mouseTail:false });
+      replayer.pause(0);
+      await new Promise(resolve=>setTimeout(resolve,100));
+      const frame = document.querySelector("iframe"), article = frame?.contentDocument?.querySelector("article");
+      const css = article && frame.contentWindow.getComputedStyle(article);
+      const result = { text: article?.textContent, background: css?.backgroundColor, radius: css?.borderRadius };
+      replayer.destroy();
+      return result;
+    }, events);
+    assert.deepEqual(rendered, { text:"This is my synthetic test chat.", background:"rgb(255, 255, 255)", radius:"10px" },
+      "Native player must rebuild the actual allowlisted layout using generated styles");
+    await player.close();
     assert.match(wire, /This is my synthetic test chat/);
     assert.match(wire, /This is a dummy response/);
     assert.match(wire, /Another real dummy test message/);

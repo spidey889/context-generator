@@ -8,11 +8,12 @@ const root = path.resolve(__dirname, "..");
 function event() { const fns = []; return { addListener(fn) { fns.push(fn); }, fire(...args) { fns.forEach(fn => fn(...args)); } }; }
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function setup(type = "development", granted = true) {
-  const connect = event(), messages = event(), removed = event(), updated = event(), received = [], injections = [], tabs = new Map();
+  const connect = event(), messages = event(), removed = event(), updated = event(), received = [], injections = [], badges = [], tabs = new Map();
   const api = {
     runtime: { id: "test-extension", getURL: p => "chrome-extension://test-extension/" + p, onConnect: connect, onMessage: messages },
     management: { getSelf: async () => ({ installType: type }) },
     permissions: { contains: async () => granted },
+    action: { setBadgeText: async badge => { badges.push(badge); } },
     tabs: { onRemoved: removed, onUpdated: updated, get: async id => tabs.get(id) },
     scripting: { executeScript: async req => { injections.push(req); return req.args?.length===4 ? [{ documentId: "dest-doc", result: true }] : []; } },
   };
@@ -32,7 +33,7 @@ function setup(type = "development", granted = true) {
   const send = (extra={}, who=sender(), reply=()=>{}) => messages.fire({
     nonce:nonce(), type:"CC_LOCAL_REPLAY_EVENT", event:{type:4,timestamp:Date.now(),data:{href:"safe",width:800,height:600}},...extra
   }, who, reply);
-  return { controller, api, port, connect, messages, removed, updated, received, injections, source, operation, dest, landing, arm, start, nonce, events, sender, send };
+  return { controller, api, port, connect, messages, removed, updated, received, injections, badges, source, operation, dest, landing, arm, start, nonce, events, sender, send };
 }
 test("normal, policy, sideload, missing permission and unarmed developer installs inject nothing", async () => {
   for (const type of ["normal", "admin", "sideload", "other", "unknown"]) {
@@ -94,4 +95,29 @@ test("packaged extension has no auto-injected recorder nor new required hosts, r
   assert(!replayArtifact("extension/background.js"));
   assert(!fs.existsSync(path.join(root,"scripts/posthog-replay-dev")));
   assert(!JSON.parse(fs.readFileSync(path.join(root,"package.json"),"utf8")).scripts["dev:posthog-test"]);
+});
+
+test("snapshot diagnostics and stop reasons are fixed-code, local and bound to the authorized document", async () => {
+  const s=setup();await s.arm();await s.start();
+  const diagnostics = () => s.received.filter(m=>m.kind==="diagnostic");
+  s.send({type:"CC_LOCAL_REPLAY_DIAGNOSTIC",code:"snapshot_oversize"}, {...s.sender(),documentId:"different"});
+  s.send({type:"CC_LOCAL_REPLAY_DIAGNOSTIC",code:"unexpected arbitrary content"});
+  assert.deepEqual(diagnostics(),[]);
+  s.send({type:"CC_LOCAL_REPLAY_DIAGNOSTIC",code:"snapshot_oversize",private:"must-not-forward"});
+  assert.deepEqual(diagnostics(),[{kind:"diagnostic",code:"snapshot_oversize"}]);
+  s.send({type:"CC_LOCAL_REPLAY_STOP",code:"ten_followups"});
+  assert(s.received.some(m=>m.kind==="end"&&m.reason==="Ten follow-ups recorded"));
+  s.send({type:"CC_LOCAL_REPLAY_DIAGNOSTIC",code:"snapshot_ready"});
+  assert.equal(diagnostics().length,1);
+});
+
+test("visible browser recording badge is exact-tab scoped and clears on Stop without page UI", async () => {
+  const s=setup();await s.arm();assert.deepEqual(s.badges,[]);await s.start();
+  assert.deepEqual(s.badges,[{tabId:2,text:"REC"}]);
+  s.port.onMessage.fire({kind:"stop"});await tick();
+  assert.deepEqual(s.badges,[{tabId:2,text:"REC"},{tabId:2,text:""}]);
+  const capture = fs.readFileSync(path.join(root,"scripts/posthog-replay/capture.js"),"utf8");
+  assert(!capture.includes('data-capcontext-owner-replay'));
+  assert(!capture.includes('document.documentElement.append'));
+  assert.match(fs.readFileSync(path.join(root,"extension/posthog-local/record.html"),"utf8"), /id="stop"/);
 });
