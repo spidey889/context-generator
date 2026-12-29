@@ -1601,7 +1601,7 @@ clockTest("invalidated page worlds retire on callbacks without deleting replacem
     const messages = [];
     const hooks = loadPlatformContent([], "claude.ai", { runtimeSendMessage: async message => { messages.push(message); return { ok: true }; } });
     let removed = false, prevented = false;
-    for (const id of ["context-generator-bubble", "context-generator-user-feedback"]) {
+    for (const id of ["context-generator-bubble", "context-generator-user-feedback", "context-generator-feedback-reasons"]) {
       const replacement = new FakeElement({ attrs: { id } });
       replacement.remove = () => { removed = true; };
       hooks.registerElementId(replacement.id, replacement);
@@ -1624,6 +1624,20 @@ clockTest("invalidated page worlds retire on callbacks without deleting replacem
     assert.deepEqual(messages, [], `${callback}: stale code must not create or cancel transfers`);
     assert.ok(Object.values(hooks.getOwnedLifecycleResourceCounts()).every(value => value === 0), callback);
   }
+});
+
+test("content-script startup removes an orphaned feedback reasons panel", () => {
+  let removed = false;
+  const hooks = loadPlatformContent([], "chatgpt.com", {
+    beforeReceiver: ({ document }) => {
+      // A previous isolated world can leave its panel in the shared DOM.
+      const getElementById = document.getElementById;
+      document.getElementById = id => id === "context-generator-feedback-reasons" && !removed
+        ? { remove() { removed = true; } } : getElementById(id);
+    }
+  });
+  assert.equal(removed, true);
+  assert.equal(hooks.document.getElementById("context-generator-feedback-reasons"), null);
 });
 
 test("Grok empty-state prompt is not counted or captured as a real message", () => {
