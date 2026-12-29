@@ -492,7 +492,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 initializeBackground({ workerWake: true });
 
 function initializeBackground({ workerWake = false } = {}) {
-  if (!workerWake) queueSessionOrbMenuWork(async () => updateSessionOrbMenu(await isSessionOrbHidden()));
+  queueSessionOrbMenuWork(async () => updateSessionOrbMenu(await isSessionOrbHidden()));
   initializeRemoteControls();
   registerUninstallFeedback();
   injectIntoOpenSupportedTabs(workerWake);
@@ -1912,9 +1912,10 @@ async function isSessionOrbHidden() {
 
 async function updateSessionOrbMenu(hidden) {
   const title = hidden ? "Show orb" : "Hide orb for this session";
-  try {
-    await chrome.contextMenus.update(SESSION_ORB_MENU_ID, { title });
-  } catch {
+  const updated = await new Promise(resolve => {
+    chrome.contextMenus.update(SESSION_ORB_MENU_ID, { title }, () => resolve(!chrome.runtime.lastError));
+  });
+  if (!updated) {
     // Installation or browser startup can leave no native menu item to update.
     await new Promise((resolve, reject) => {
       chrome.contextMenus.create({ id: SESSION_ORB_MENU_ID, contexts: ["action"], title }, () => {

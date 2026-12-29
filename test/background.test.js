@@ -774,14 +774,18 @@ test("toolbar orb menu hides across supported tabs until restored or the browser
   const items = new Map();
   const saved = {};
   let clickMenu;
+  const menuRuntime = {};
   const sourceTab = { id: 31, url: "https://chatgpt.com/c/test", status: "complete" };
   const orbSession = {
+    runtime: menuRuntime,
     menus: {
       onClicked: { addListener: listener => { clickMenu = listener; } },
       create(item, callback) { items.set(item.id, item); callback(); },
-      async update(id, changes) {
-        if (!items.has(id)) throw new Error("missing menu");
-        Object.assign(items.get(id), changes);
+      update(id, changes, callback) {
+        if (items.has(id)) Object.assign(items.get(id), changes);
+        else menuRuntime.lastError = { message: "missing menu" };
+        callback();
+        delete menuRuntime.lastError;
       }
     },
     storage: { get: async () => saved, set: async change => Object.assign(saved, change) },

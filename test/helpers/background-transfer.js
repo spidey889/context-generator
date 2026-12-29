@@ -82,6 +82,7 @@ function loadBackgroundForTransferTest({
       ...(orbSession ? { contextMenus: orbSession.menus } : {}),
       runtime: {
         id: "cap-context-test",
+        get lastError() { return orbSession?.runtime.lastError; },
         setUninstallURL,
         onInstalled: { addListener: listener => { lifecycle.installed = listener; } },
         onStartup: { addListener: listener => { lifecycle.startup = listener; } },
