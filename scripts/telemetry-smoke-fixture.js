@@ -8,6 +8,14 @@ const { pathToFileURL } = require("node:url");
 const telemetryRelay = require("../api/telemetry");
 const { validateTelemetryPayload } = require("../api/telemetry-validation");
 
+// The installed Brave fixture loads an unpacked build with its own Chrome ID.
+// The relay adds this hint after validating the unchanged client payload.
+function savedDiagnostics(report) {
+  assert.equal(report.diagnostics?.traffic, undefined);
+  return { ...report.diagnostics, location: { country: "unknown", region: "unknown", city: "unknown" },
+    traffic: { other_chrome: true } };
+}
+
 const SIGNING_KEY = "smoke-only-signing-key-0123456789abcdef";
 const RELAY_KEY = "smoke-only-private-relay-0123456789abcdef";
 
@@ -161,7 +169,7 @@ async function createTelemetrySmokeFixture(repoRoot, databaseEnabled, summaryMod
       assert.equal(row.follow_up_count, null, "A pasted but unsent draft must have no follow-up count.");
       assert.ok(!columns.includes("file_size_failure_reason"));
       assert.ok(row.diagnostics, "Installed extension diagnostics must survive the actual relay, Edge and SQL path.");
-      assert.deepEqual(row.diagnostics, { ...terminal.diagnostics, location: { country: "unknown", region: "unknown", city: "unknown" } });
+      assert.deepEqual(row.diagnostics, savedDiagnostics(terminal));
       assert.equal(row.diagnostics.version, 1);
       assert.equal(row.diagnostics.diagnostics_revision, 3);
       assert.equal(row.diagnostics.paste_populated, true);
@@ -195,8 +203,7 @@ async function createTelemetrySmokeFixture(repoRoot, databaseEnabled, summaryMod
       await rpcChain;
       const row = (await database.query("select status,last_stage,failure_reason,diagnostics from public.transfers where attempt_id=$1", [terminal.attempt_id])).rows[0];
       assert.deepEqual(row, { status: "failed", last_stage: terminal.last_stage,
-        failure_reason: terminal.failure_reason, diagnostics: { ...terminal.diagnostics,
-          location: { country: "unknown", region: "unknown", city: "unknown" } } });
+        failure_reason: terminal.failure_reason, diagnostics: savedDiagnostics(terminal) });
       assert.equal(row.diagnostics.cancelled, true);
       assert.ok(["conversation_changed", "source_tab_closed"].includes(row.diagnostics.error_code));
     },
@@ -209,7 +216,7 @@ async function createTelemetrySmokeFixture(repoRoot, databaseEnabled, summaryMod
       assert.equal(row.status, "text_box");
       assert.equal(row.failure_reason, null);
       assert.equal(row.summary_verified, Boolean(terminal.summary_proof));
-      assert.deepEqual(row.diagnostics, { ...latest.diagnostics, location: { country: "unknown", region: "unknown", city: "unknown" } });
+      assert.deepEqual(row.diagnostics, savedDiagnostics(latest));
       for (const side of ["source", "destination"]) assert.ok(row.diagnostics.recovery_events.some(event => event.event === "box_shown" && event.side === side));
       assert.equal(row.diagnostics.error_code, "editor_has_draft");
       assert.equal(row.diagnostics.paste_attempts, 1);
@@ -225,7 +232,7 @@ async function createTelemetrySmokeFixture(repoRoot, databaseEnabled, summaryMod
       assert.equal(row.status, "failed");
       assert.equal(row.failure_reason, sizeLimit ? "conversation_too_large" : "capture_failed");
       assert.equal(row.summary_verified, false);
-      assert.deepEqual(row.diagnostics, { ...terminal.diagnostics, location: { country: "unknown", region: "unknown", city: "unknown" } });
+      assert.deepEqual(row.diagnostics, savedDiagnostics(terminal));
       assert.equal(row.diagnostics.error_code, sizeLimit ? "conversation_too_large" : "capture_json_failed");
       assert.equal(row.diagnostics.diagnostics_revision, 3);
       assert.ok(row.diagnostics.capture_detail);
