@@ -254,6 +254,24 @@ async function run() {
         assert.equal(await destination.evaluate("document.getElementById('prompt-textarea').value"), expected);
         assert.equal(await source.evaluate("document.getElementById('context-generator-fallback-text').value"), expected, "Normal completion keeps its original backup box.");
         await source.call("Page.bringToFront");
+        const backup = await source.evaluate(`(() => {
+          const box = document.getElementById("context-generator-fallback-modal");
+          const text = box.querySelector("textarea");
+          const expand = document.getElementById("context-generator-fallback-expand");
+          const height = text.clientHeight;
+          expand.click();
+          const enlarged = text.clientHeight > height && expand.getAttribute("aria-expanded") === "true";
+          const value = text.value;
+          expand.click();
+          return {
+            title: document.getElementById("context-generator-fallback-title").textContent,
+            copy: document.getElementById("context-generator-fallback-copy").textContent,
+            destination: box.textContent.includes("For ChatGPT"),
+            enlarged, value, restored: text.clientHeight === height && text.value === value
+          };
+        })()`);
+        assert.deepEqual(backup, { title: "Your summary is ready", copy: "Copy summary",
+          destination: true, enlarged: true, value: expected, restored: true });
         await source.evaluate("document.getElementById('context-generator-fallback-copy').click()");
         await waitFor(() => source.evaluate("!document.getElementById('context-generator-fallback-modal')"), "source backup closes after copy");
         assert.deepEqual(await source.evaluate("window.__handoffCopied", context), [expected], "The standalone box copies the full summary once.");

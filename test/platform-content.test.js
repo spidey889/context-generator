@@ -4866,7 +4866,7 @@ clockTest("the source reports a completed transfer only after an explicit succes
     assert.equal(messages.filter(x => x.type === "TRANSFER_TO_DESTINATION").length, 1, `${label}: ${receipt.failure}`);
     assert.equal(receipt.status, confirmed ? "completed" : "failed", label);
     assert.equal(copyText.value, carry, label);
-    assert.equal(title.textContent, confirmed ? "In case the paste didn't work" : "Check your destination tab", label);
+    assert.equal(title.textContent, confirmed ? "Your summary is ready" : "Check your destination tab", label);
     const terminal = messages.filter(x => x.type === "RECORD_TRANSFER_TELEMETRY" && x.event.status !== "started");
     assert.equal(terminal.length, 1, label);
     assert.equal(terminal[0].event.status, confirmed ? "succeeded" : "failed", label);
@@ -6163,7 +6163,7 @@ clockTest("accepted draft clipping is private, with identical paste and Copy Sum
     assert.equal(editor.value, draft, label);
     assert.equal(send.clicks, 0, label);
     assert.equal(sourceCopyText.value, carry, label);
-    assert.equal(sourceCopyTitle.textContent, lostReply ? "Check your destination tab" : "In case the paste didn't work", label);
+    assert.equal(sourceCopyTitle.textContent, lostReply ? "Check your destination tab" : "Your summary is ready", label);
     assert.equal(notice["copy-again"].textContent, "Copy Summary", label);
     assert.deepEqual(clipboard, [], label);
     await notice["copy-again"].onclick();
@@ -6729,7 +6729,7 @@ clockTest("source draft recovery keeps its original copy dialog and prepared car
     const summary = "Full prepared conversation\nwith every character retained.";
     hooks.showContextTransferFailure(error, { stage: "paste", destinationId: "chatgpt", summary });
     assert.equal(modal.style.display, "flex");
-    assert.equal(title.textContent, "Context is ready to copy");
+    assert.equal(title.textContent, "Your summary is ready");
     assert.match(desc.textContent, /Auto-paste did not land in ChatGPT/);
     assert.equal(text.value, summary);
     assert.equal(editor.value, "My existing draft");
@@ -7513,6 +7513,7 @@ clockTest("first-use tip respects a legacy site dismissal and recovers if extens
 function installRecoveryDialogDom(hooks) {
   const create = tag => {
     const node = new FakeElement({ tag });
+    node.prepend = child => node.insertBefore(child, node.children[0] || null);
     const listeners = new Map();
     let id = "";
     Object.defineProperty(node, "id", { get: () => id, set: value => { id = value; hooks.registerElementId(id, node); } });
@@ -7692,14 +7693,17 @@ clockTest("replacing a destination recovery dialog with a source copy resets its
   const clipboard = [];
   const hooks = loadPlatformContent([], "chatgpt.com", { clipboardWrite: async text => clipboard.push(text) });
   installRecoveryDialogDom(hooks);
-  const sameNode = showDestinationPasteRecovery(hooks);
+  const oldButton = showDestinationPasteRecovery(hooks);
   hooks.showContextTransferFailure({ code: "paste_unconfirmed" }, {
     destinationId: "gemini", stage: "paste", summary: "Current source recovery", transferId: "source-attempt"
   });
-  assert.equal(sameNode, hooks.document.getElementById("context-generator-fallback-copy"));
+  const sourceButton = hooks.document.getElementById("context-generator-fallback-copy");
+  assert.notEqual(oldButton, sourceButton);
+  oldButton.click();
+  assert.deepEqual(clipboard, [], "A detached destination button cannot copy either payload.");
   hooks.runtimeMessageListeners[0]({ type: "CANCEL_TRANSFER", transferId: "recovery-attempt" }, {}, () => {});
   hooks.navigate("/c/new-chat");
-  sameNode.click();
+  sourceButton.click();
   await new Promise(setImmediate);
   assert.deepEqual(clipboard, ["Current source recovery"]);
 });

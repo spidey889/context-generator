@@ -4,6 +4,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-29
+
+### Expand source summaries without changing what gets copied
+
+- All full source copy boxes use the compact V11 layout with the destination logo and name. Expand resizes the same read-only field. Copy still uses the complete prepared text.
+- Keep pending-paste and recovery instructions specific to the situation. Unsummarized large chats use **Copy conversation**. Destination draft previews keep their separate behavior.
+- Register Inter alongside the picker font. Re-registering it in the frequently updated notice stylesheet left the preloaded picker font unloaded in Brave.
+
 ## 2026-12-28
 
 

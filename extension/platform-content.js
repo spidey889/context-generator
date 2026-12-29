@@ -1640,10 +1640,9 @@
     }
 
     if (summary) {
-      // Source recovery keeps its original copy dialog. The destination owns
-      // the draft-specific explanation where the existing input is visible.
+      const signInRequired = isSignInRecovery(error);
       return showFallbackModal(summary, destinationName, false, error?.code === "paste_unconfirmed", false,
-        { destinationCopy: isSignInRecovery(error), signInRequired: isSignInRecovery(error),
+        { sourceSignIn: signInRequired, destinationCopy: signInRequired, signInRequired,
           destinationClosed: stage === "paste" && error?.diagnostics?.error_code === "destination_tab_closed",
           recovery: { transferId: details.transferId, destination: details.destinationId } });
     }
@@ -8612,6 +8611,13 @@
         font-display: swap;
       }
 
+      @font-face {
+        font-family:"Cap Context Inter";
+        src:url("${getExtensionAssetUrl("fonts/inter-latin-wght-normal.woff2")}") format("woff2");
+        font-weight:100 900;
+        font-display:swap;
+      }
+
       /* Dark Reader can strip importance from colors as it rewrites new inline
          nodes. These ID-scoped fallbacks retain the same palette in that case. */
       #${DESTINATION_SHEET_ID} {
@@ -10217,6 +10223,10 @@
       // Share the notice's CSP-safe, Dark Reader-ignored stylesheet. Don't
       // append another copy of the rating rules when this notice is reused.
       style.textContent = `
+        #context-generator-fallback-modal:is([data-variant="source"],[data-variant="transcript"]) button:hover { filter:brightness(1.12); }
+        #context-generator-fallback-modal:is([data-variant="source"],[data-variant="transcript"]) textarea:focus-visible {
+          outline:2px solid #aaa !important; outline-offset:-2px;
+        }
         #context-generator-feedback-stars {
           display:inline-flex; align-items:center; max-width:100%; box-sizing:border-box;
           gap:4px; margin:8px 0 0 -5px; padding:0;
@@ -12154,7 +12164,7 @@
             recordRecoveryCheckpoint(copiedContext.recovery, "copy_failed", "copy_notice", "clipboard");
             hideErrorOverlay(errorDiv, { immediate: true });
             showFallbackModal(copiedContext.text, copiedContext.destinationName, false, false,
-              copiedContext.draftPresent, { destinationCopy: !copiedContext.destinationChatChanged, signInRequired: copiedContext.signInRequired, recovery: copiedContext.recovery });
+              copiedContext.draftPresent, { sourceSignIn: copiedContext.sourceSignIn, destinationCopy: !copiedContext.destinationChatChanged, signInRequired: copiedContext.signInRequired, recovery: copiedContext.recovery });
           } finally {
             if (ownsNotice()) copyAgain.disabled = Boolean(copiedContext.pasteBackup && !copiedContext.pendingCopy);
           }
@@ -12342,16 +12352,287 @@
     addOwnedEventListener(window, "pagehide", dismiss);
   }
 
+  function createSourceCopyPanel(modal, largeTranscript) {
+    ensureDestinationSheetStyles();
+    const labelText = largeTranscript ? "Conversation" : "Summary";
+    const make = (parent, tag, css, text) => {
+      const node = document.createElement(tag);
+      node.style.cssText = css;
+      if (text) node.textContent = text;
+      parent.appendChild(node);
+      return node;
+    };
+    const svg = (parent, tag, attributes) => {
+      const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+      for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+      parent.appendChild(node);
+      return node;
+    };
+    const icon = (parent, d, size = 18) => {
+      const drawing = svg(parent, "svg", { viewBox: "0 0 24 24", "aria-hidden": "true" });
+      drawing.style.cssText = `width:${size}px;height:${size}px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round`;
+      return svg(drawing, "path", { d });
+    };
+    const control = (parent, id, label, css) => {
+      const button = make(parent, "button", "appearance:none;box-sizing:border-box;display:flex;align-items:center;justify-content:center;cursor:pointer;flex:none;margin:0;padding:0;border:0;font:inherit;letter-spacing:normal;text-transform:none;" + css);
+      button.id = "context-generator-fallback-" + id;
+      button.type = "button";
+      if (label) button.setAttribute("aria-label", label);
+      return button;
+    };
+
+    const content = make(modal, "div", [
+      "position:relative;box-sizing:border-box;display:flex;flex-direction:column;max-height:calc(100dvh - 36px);overflow:auto",
+      "font:400 14px/1.4 'Cap Context Inter',sans-serif;text-align:left;letter-spacing:normal;color:#fafafa",
+      "border:1px solid #ffffff28;border-radius:26px;box-shadow:0 25px 75px #0009,inset 0 1px #ffffff12",
+      "background:radial-gradient(ellipse 48% 43% at 50% -9%,#ffffff1b,transparent 78%),linear-gradient(#222224,#111113 55%,#0a0a0c)"
+    ].join(";"));
+    const header = make(content, "div", "position:relative;isolation:isolate;flex:none;overflow:hidden;padding:23px clamp(16px,4vw,25px) 18px");
+    const wave = svg(header, "svg", { viewBox: "0 0 640 170", preserveAspectRatio: "none", "aria-hidden": "true" });
+    wave.style.cssText = "position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:-1;fill:none;stroke-width:.8;opacity:.56;filter:grayscale(1);mask-image:linear-gradient(95deg,transparent 40%,#000c 82%);transform:translateY(-4px)";
+    for (let i = 0; i < 36; i++) {
+      svg(wave, "path", {
+        stroke: `hsl(${260 + i} 90% 75% / ${0.11 + 0.18 * Math.sin(i / 35 * Math.PI)})`,
+        d: `M200 ${18 + i * 2} C400 ${-90 + i * 3} 460 ${155 - i * 4} 660 ${8 + i * 2.7}`
+      });
+    }
+    const brand = make(header, "div", "display:flex;align-items:center;gap:8px;font-size:13px;font-weight:560;color:#eee");
+    const orb = make(brand, "img", "width:29px;height:29px;margin:-3px;filter:drop-shadow(0 0 10px #a96cff52)");
+    orb.alt = "";
+    orb.src = getExtensionAssetUrl("icon128.png");
+    make(brand, "span", "", "Cap Context");
+    const dismissBtn = control(header, "dismiss", "Close", "position:absolute;top:17px;right:19px;width:34px;height:34px;border-radius:50%;border:1px solid #ffffff24;color:#c2c2c2;background:#272729");
+    icon(dismissBtn, "M6 6l12 12M18 6 6 18");
+    const title = make(header, "div", "margin:14px 0 4px;background:transparent;color:#fafafa;font:400 clamp(30px,6vw,35px)/1.1 'Cap Context EB Garamond',Georgia,serif;letter-spacing:-1px");
+    title.id = "context-generator-fallback-title";
+    const desc = make(header, "div", "color:#afafaf;line-height:1.6");
+    desc.id = "context-generator-fallback-desc";
+
+    const panel = make(content, "div", [
+      "display:flex;flex-direction:column;min-height:120px;overflow:hidden;margin:0 clamp(12px,3.5vw,22px)",
+      "border:1px solid #ffffff20;border-radius:16px;background:linear-gradient(#101012,#09090b);box-shadow:inset 0 1px #ffffff08"
+    ].join(";"));
+    const previewLabel = make(panel, "div", "display:flex;align-items:center;justify-content:space-between;flex:none;padding:6px 10px 6px 18px;background:#ffffff04;border-bottom:1px solid #ffffff18");
+    const label = make(previewLabel, "span", "display:flex;align-items:center;gap:9px;color:#cecece;font-size:13px;font-weight:540");
+    icon(label, "M4 7V4h16v3M12 4v16m-4 0h8", 17);
+    make(label, "span", "", labelText);
+    const expand = control(previewLabel, "expand", "Expand", "width:34px;height:34px;border-radius:50%;color:#c2c2c2;background:transparent");
+    const corners = icon(expand, "", 16);
+    const textarea = make(panel, "textarea", [
+      "all:unset;display:block;box-sizing:border-box;width:100%;min-height:0;resize:none;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap",
+      "padding:15px 19px 24px;font:inherit;line-height:1.6;color:#eee;background:transparent;scrollbar-width:thin;scrollbar-color:#777 transparent"
+    ].join(";"));
+    textarea.id = "context-generator-fallback-text";
+    textarea.readOnly = true;
+    textarea.setAttribute("aria-label", labelText);
+    expand.setAttribute("aria-controls", textarea.id);
+    // Resize only. The same complete, selectable text remains available in both views.
+    modal.contextGeneratorSetExpanded = expanded => {
+      expand.setAttribute("aria-expanded", String(expanded));
+      expand.title = expanded ? "Collapse" : "Expand";
+      expand.setAttribute("aria-label", expand.title);
+      corners.setAttribute("d", expanded ? "M10 4v6H4m16 0h-6V4m0 16v-6h6M4 14h6v6" : "M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6");
+      content.style.width = expanded ? "min(900px,100%)" : "min(580px,100%)";
+      textarea.style.height = expanded ? "65dvh" : "clamp(145px,22dvh,184px)";
+    };
+    addOwnedEventListener(expand, "click", () => modal.contextGeneratorSetExpanded(expand.getAttribute("aria-expanded") !== "true"));
+
+    const footer = make(content, "div", "display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:17px clamp(12px,3.6vw,23px) 19px");
+    const destination = make(footer, "div", "display:flex;align-items:center;gap:7px;color:#afafaf;font-size:13px");
+    const logo = make(destination, "img", "width:23px;height:23px;object-fit:contain");
+    logo.alt = "";
+    const caption = make(destination, "span", "", "For ");
+    const name = make(caption, "span", "color:#ddd;font-weight:540");
+    modal.contextGeneratorSetDestination = (id, text) => {
+      const platform = getPlatform(id) || Object.values(PLATFORMS).find(item => item.name === text);
+      logo.hidden = !platform?.logo;
+      if (platform?.logo) logo.src = getExtensionAssetUrl(platform.logo);
+      name.textContent = text;
+    };
+    const copyBtn = control(footer, "copy", "", "box-sizing:border-box;max-width:100%;gap:9px;min-height:46px;margin-left:auto;padding:0 clamp(12px,3vw,21px);border-radius:30px;font-weight:620;box-shadow:inset 0 1px 1px #fff,0 4px 12px #0004");
+    return { content, dismissBtn, textarea, previewLabel, copyBtn };
+  }
+
+
+  function createRecoveryPanel(modal, draftPresent, copyBackground, copyColor) {
+    const content = document.createElement("div");
+    content.style.cssText = [
+      "position:relative",
+      draftPresent ? "width:min(400px,100%)" : "width:min(560px,100%)",
+      "box-sizing:border-box",
+      "display:flex",
+      "flex-direction:column",
+      draftPresent ? "gap:0" : "gap:16px",
+      draftPresent ? "padding:22px" : "padding:26px",
+      draftPresent ? "border-radius:16px" : "border-radius:26px",
+      draftPresent ? "border:1px solid rgba(255,255,255,0.07)" : "border:1px solid rgba(255,255,255,0.14)",
+      draftPresent ? "background:#18181c" : "background:linear-gradient(180deg,#171719 0%,#101012 58%,#09090b 100%)",
+      "color:#f5f5f5",
+      draftPresent ? "box-shadow:0 18px 45px rgba(0,0,0,0.33)" : "box-shadow:0 28px 84px rgba(0,0,0,0.58),0 0 0 1px rgba(0,0,0,0.72),inset 0 1px 0 rgba(255,255,255,0.08)",
+      "max-height:calc(100dvh - 36px);overflow:auto"
+    ].join(";");
+    const accent = document.createElement("div");
+    accent.style.cssText = [
+      "position:absolute",
+      "inset:0",
+      "pointer-events:none",
+      "background:radial-gradient(circle at 50% -18%,rgba(255,255,255,0.12),transparent 36%),linear-gradient(180deg,rgba(255,255,255,0.045),transparent 48%)"
+    ].join(";");
+    if (draftPresent) accent.style.display = "none";
+
+    const header = document.createElement("div");
+    header.style.cssText = `position:relative;z-index:1;display:flex;align-items:${draftPresent ? "center" : "flex-start"};justify-content:space-between;gap:16px`;
+
+    const copyWrap = document.createElement("div");
+    copyWrap.style.cssText = draftPresent ? "display:flex;align-items:center;gap:9px;min-width:0" : "display:flex;flex-direction:column;gap:7px;min-width:0";
+    if (draftPresent) {
+      const mark = document.createElement("img");
+      mark.src = getExtensionAssetUrl("icon128.png");
+      mark.alt = "";
+      mark.draggable = false;
+      mark.setAttribute("aria-hidden", "true");
+      mark.style.cssText = "width:24px;height:24px;flex-shrink:0;object-fit:contain;display:block";
+      copyWrap.appendChild(mark);
+    }
+
+    const title = document.createElement("div");
+    title.id = "context-generator-fallback-title";
+    // Protect the absent fill too: page/theme CSS can otherwise paint a strip.
+    title.style.cssText = [
+      "background:transparent",
+      draftPresent ? "font-family:inherit" : "font-family:Georgia,'Times New Roman',serif",
+      draftPresent ? "font-size:19px" : "font-size:22px",
+      draftPresent ? "font-weight:600" : "font-weight:500",
+      draftPresent ? "line-height:1.25" : "line-height:1.1",
+      draftPresent ? "letter-spacing:-0.25px" : "letter-spacing:0",
+      draftPresent ? "color:#eeedf2" : "color:#ffffff"
+    ].join(";");
+    title.textContent = "Context is ready to copy";
+
+    const desc = document.createElement("div");
+    desc.id = "context-generator-fallback-desc";
+    desc.style.cssText = [
+      "font-size:13px",
+      draftPresent ? "line-height:1.6;margin:10px 0 18px" : "line-height:1.5",
+      draftPresent ? "color:#b0acb8" : "color:rgba(255,255,255,0.64)",
+      "max-width:430px"
+    ].join(";");
+
+    const dismissBtn = document.createElement("button");
+    dismissBtn.id = "context-generator-fallback-dismiss";
+    dismissBtn.type = "button";
+    dismissBtn.textContent = "Close";
+    dismissBtn.setAttribute("aria-label", "Close");
+    dismissBtn.style.cssText = [
+      "height:32px",
+      "flex-shrink:0",
+      "white-space:nowrap",
+      "padding:0 12px",
+      "border-radius:999px",
+      "border:1px solid rgba(255,255,255,0.14)",
+      "background:rgba(255,255,255,0.045)",
+      "color:rgba(255,255,255,0.72)",
+      "font-size:12px",
+      "font-weight:650",
+      "cursor:pointer"
+    ].join(";");
+    if (draftPresent) {
+      dismissBtn.textContent = "×";
+      dismissBtn.style.cssText = "width:26px;height:26px;display:grid;place-items:center;flex-shrink:0;padding:0;border:0;border-radius:5px;background:transparent;color:#a6a1af;font-family:inherit;font-size:22px;line-height:1;cursor:pointer";
+    }
+
+    const textarea = document.createElement("textarea");
+    textarea.id = "context-generator-fallback-text";
+    textarea.readOnly = true;
+    textarea.setAttribute("aria-label", "Generated context to copy");
+    textarea.style.cssText = [
+      "position:relative",
+      "z-index:1",
+      draftPresent ? "height:137px" : "height:min(230px,38vh)",
+      draftPresent ? "min-height:100px;width:100%;margin:0 0 16px" : "min-height:150px",
+      "box-sizing:border-box",
+      draftPresent ? "resize:none;scrollbar-width:thin;scrollbar-color:#47434e #101013" : "resize:vertical",
+      draftPresent ? "padding:12px 13px" : "padding:14px",
+      draftPresent ? "border-radius:9px" : "border-radius:14px",
+      draftPresent ? "border:1px solid rgba(255,255,255,0.04)" : "border:1px solid rgba(255,255,255,0.13)",
+      draftPresent ? "background:#101013" : "background:rgba(0,0,0,0.34)",
+      draftPresent ? "box-shadow:none" : "box-shadow:inset 0 1px 0 rgba(255,255,255,0.04)",
+      draftPresent ? "color:#dbd8e1" : "color:#f0f0f0",
+      draftPresent ? "font-family:inherit" : "font-family:'SFMono-Regular',Consolas,'Liberation Mono',monospace",
+      "font-size:12px",
+      draftPresent ? "line-height:1.65" : "line-height:1.5",
+      "outline:none"
+    ].join(";");
+
+    const buttonContainer = document.createElement("div");
+    buttonContainer.style.cssText = "position:relative;z-index:1;display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap";
+
+    let previewLabel;
+    if (draftPresent) {
+      previewLabel = document.createElement("div");
+      previewLabel.style.cssText = "display:flex;align-items:center;justify-content:space-between;margin:0 0 7px;color:#a6a2ad;font-size:11px";
+      const label = document.createElement("span");
+      label.textContent = "Conversation preview";
+      const more = document.createElement("button");
+      more.id = "context-generator-fallback-more";
+      more.type = "button";
+      more.setAttribute("aria-controls", textarea.id);
+      more.style.cssText = "border:0;padding:3px 0;background:transparent;color:#b9accf;font-family:inherit;font-size:11px;cursor:pointer";
+      modal.contextGeneratorSetExpanded = (expanded) => {
+        more.setAttribute("aria-expanded", String(expanded));
+        more.textContent = expanded ? "Show less" : "Show more";
+        textarea.value = expanded ? modal.contextGeneratorCopyText : modal.contextGeneratorPreviewText;
+        textarea.style.height = expanded ? "min(210px,40vh)" : "137px";
+        textarea.scrollTop = 0;
+      };
+      addOwnedEventListener(more, "click", () => modal.contextGeneratorSetExpanded(more.getAttribute("aria-expanded") !== "true"));
+      previewLabel.appendChild(label);
+      previewLabel.appendChild(more);
+    }
+
+    const copyBtn = document.createElement("button");
+    copyBtn.id = "context-generator-fallback-copy";
+    copyBtn.type = "button";
+    copyBtn.style.cssText = [
+      "height:38px",
+      "padding:0 16px",
+      "border-radius:999px",
+      "border:1px solid rgba(255,255,255,0.18)",
+      `background:${copyBackground}`,
+      "box-shadow:0 10px 24px rgba(0,0,0,0.24),inset 0 1px 0 rgba(255,255,255,0.7)",
+      `color:${copyColor}`,
+      "font-size:13px",
+      "font-weight:750",
+      "cursor:pointer"
+    ].join(";");
+    copyWrap.appendChild(title);
+    if (!draftPresent) copyWrap.appendChild(desc);
+    header.appendChild(copyWrap);
+    header.appendChild(dismissBtn);
+
+    content.appendChild(accent);
+    content.appendChild(header);
+    if (draftPresent) content.appendChild(desc);
+    if (previewLabel) content.appendChild(previewLabel);
+    content.appendChild(textarea);
+    content.appendChild(buttonContainer);
+    buttonContainer.appendChild(copyBtn);
+    modal.appendChild(content);
+    return { content, dismissBtn, textarea, previewLabel, copyBtn };
+  }
+
   function showFallbackModal(text, destinationName, isBackup = false, pasteUnconfirmed = false, draftPresent = false,
-    { destinationCopy = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false, destinationClosed = false } = {}) {
+    { destinationCopy = false, sourceSignIn = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false, destinationClosed = false } = {}) {
     if (!ensureLiveExtensionInstance()) return false;
     // A new destination recovery owns the carry. A pending Copy again from an
     // older notice must not reopen its text over this dialog after rejection.
     const copyNotice = document.getElementById("context-generator-error-overlay");
     if (destinationCopy && copyNotice?.contextGeneratorCopyNoticeOwner) hideErrorOverlay(copyNotice, { immediate: true });
-    const variant = draftPresent ? "draft" : "default";
-    const copyLabel = draftPresent ? "Copy conversation" : "Copy Context";
-    const copyBackground = draftPresent ? "#e2daef" : "linear-gradient(180deg,#f5f5f5,#d8d8d8)";
+    // Source sign-in uses destination-style copy confirmation, but lives on the source tab.
+    const sourcePanel = !draftPresent && (!destinationCopy || sourceSignIn);
+    const variant = sourcePanel ? (largeTranscript ? "transcript" : "source") : draftPresent ? "draft" : "default";
+    const copyLabel = largeTranscript || draftPresent ? "Copy conversation" : sourcePanel ? "Copy summary" : "Copy Context";
+    const copyBackground = sourcePanel ? "linear-gradient(#fafafa,#d8d8d8)" : draftPresent ? "#e2daef" : "linear-gradient(180deg,#f5f5f5,#d8d8d8)";
     const copyColor = draftPresent ? "#24202d" : "#111114";
     let modal = document.getElementById("context-generator-fallback-modal");
     // A reload can leave shared DOM with a valid ID but no live copy listener.
@@ -12386,160 +12667,12 @@
         "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif"
       ].join(";");
 
-      const content = document.createElement("div");
-      content.style.cssText = [
-        "position:relative",
-        draftPresent ? "width:min(400px,100%)" : "width:min(560px,100%)",
-        "box-sizing:border-box",
-        "display:flex",
-        "flex-direction:column",
-        draftPresent ? "gap:0" : "gap:16px",
-        draftPresent ? "padding:22px" : "padding:26px",
-        draftPresent ? "border-radius:16px" : "border-radius:26px",
-        draftPresent ? "border:1px solid rgba(255,255,255,0.07)" : "border:1px solid rgba(255,255,255,0.14)",
-        draftPresent ? "background:#18181c" : "background:linear-gradient(180deg,#171719 0%,#101012 58%,#09090b 100%)",
-        "color:#f5f5f5",
-        draftPresent ? "box-shadow:0 18px 45px rgba(0,0,0,0.33)" : "box-shadow:0 28px 84px rgba(0,0,0,0.58),0 0 0 1px rgba(0,0,0,0.72),inset 0 1px 0 rgba(255,255,255,0.08)",
-        "max-height:calc(100dvh - 36px);overflow:auto"
-      ].join(";");
-      const accent = document.createElement("div");
-      accent.style.cssText = [
-        "position:absolute",
-        "inset:0",
-        "pointer-events:none",
-        "background:radial-gradient(circle at 50% -18%,rgba(255,255,255,0.12),transparent 36%),linear-gradient(180deg,rgba(255,255,255,0.045),transparent 48%)"
-      ].join(";");
-      if (draftPresent) accent.style.display = "none";
-
-      const header = document.createElement("div");
-      header.style.cssText = `position:relative;z-index:1;display:flex;align-items:${draftPresent ? "center" : "flex-start"};justify-content:space-between;gap:16px`;
-
-      const copyWrap = document.createElement("div");
-      copyWrap.style.cssText = draftPresent ? "display:flex;align-items:center;gap:9px;min-width:0" : "display:flex;flex-direction:column;gap:7px;min-width:0";
-      if (draftPresent) {
-        const mark = document.createElement("img");
-        mark.src = getExtensionAssetUrl("icon128.png");
-        mark.alt = "";
-        mark.draggable = false;
-        mark.setAttribute("aria-hidden", "true");
-        mark.style.cssText = "width:24px;height:24px;flex-shrink:0;object-fit:contain;display:block";
-        copyWrap.appendChild(mark);
-      }
-
-      const title = document.createElement("div");
-      title.id = "context-generator-fallback-title";
-      // Protect the absent fill too: page/theme CSS can otherwise paint a strip.
-      title.style.cssText = [
-        "background:transparent",
-        draftPresent ? "font-family:inherit" : "font-family:Georgia,'Times New Roman',serif",
-        draftPresent ? "font-size:19px" : "font-size:22px",
-        draftPresent ? "font-weight:600" : "font-weight:500",
-        draftPresent ? "line-height:1.25" : "line-height:1.1",
-        draftPresent ? "letter-spacing:-0.25px" : "letter-spacing:0",
-        draftPresent ? "color:#eeedf2" : "color:#ffffff"
-      ].join(";");
-      title.textContent = "Context is ready to copy";
-
-      const desc = document.createElement("div");
-      desc.id = "context-generator-fallback-desc";
-      desc.style.cssText = [
-        "font-size:13px",
-        draftPresent ? "line-height:1.6;margin:10px 0 18px" : "line-height:1.5",
-        draftPresent ? "color:#b0acb8" : "color:rgba(255,255,255,0.64)",
-        "max-width:430px"
-      ].join(";");
-
-      const dismissBtn = document.createElement("button");
-      dismissBtn.id = "context-generator-fallback-dismiss";
-      dismissBtn.type = "button";
-      dismissBtn.textContent = "Close";
-      dismissBtn.setAttribute("aria-label", "Close");
-      dismissBtn.style.cssText = [
-        "height:32px",
-        "flex-shrink:0",
-        "white-space:nowrap",
-        "padding:0 12px",
-        "border-radius:999px",
-        "border:1px solid rgba(255,255,255,0.14)",
-        "background:rgba(255,255,255,0.045)",
-        "color:rgba(255,255,255,0.72)",
-        "font-size:12px",
-        "font-weight:650",
-        "cursor:pointer"
-      ].join(";");
-      if (draftPresent) {
-        dismissBtn.textContent = "×";
-        dismissBtn.style.cssText = "width:26px;height:26px;display:grid;place-items:center;flex-shrink:0;padding:0;border:0;border-radius:5px;background:transparent;color:#a6a1af;font-family:inherit;font-size:22px;line-height:1;cursor:pointer";
-      }
-
-      const textarea = document.createElement("textarea");
-      textarea.id = "context-generator-fallback-text";
-      textarea.readOnly = true;
-      textarea.setAttribute("aria-label", "Generated context to copy");
-      textarea.style.cssText = [
-        "position:relative",
-        "z-index:1",
-        draftPresent ? "height:137px" : "height:min(230px,38vh)",
-        draftPresent ? "min-height:100px;width:100%;margin:0 0 16px" : "min-height:150px",
-        "box-sizing:border-box",
-        draftPresent ? "resize:none;scrollbar-width:thin;scrollbar-color:#47434e #101013" : "resize:vertical",
-        draftPresent ? "padding:12px 13px" : "padding:14px",
-        draftPresent ? "border-radius:9px" : "border-radius:14px",
-        draftPresent ? "border:1px solid rgba(255,255,255,0.04)" : "border:1px solid rgba(255,255,255,0.13)",
-        draftPresent ? "background:#101013" : "background:rgba(0,0,0,0.34)",
-        draftPresent ? "box-shadow:none" : "box-shadow:inset 0 1px 0 rgba(255,255,255,0.04)",
-        draftPresent ? "color:#dbd8e1" : "color:#f0f0f0",
-        draftPresent ? "font-family:inherit" : "font-family:'SFMono-Regular',Consolas,'Liberation Mono',monospace",
-        "font-size:12px",
-        draftPresent ? "line-height:1.65" : "line-height:1.5",
-        "outline:none"
-      ].join(";");
-
-      const buttonContainer = document.createElement("div");
-      buttonContainer.style.cssText = "position:relative;z-index:1;display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap";
-
-      let previewLabel;
-      if (draftPresent) {
-        previewLabel = document.createElement("div");
-        previewLabel.style.cssText = "display:flex;align-items:center;justify-content:space-between;margin:0 0 7px;color:#a6a2ad;font-size:11px";
-        const label = document.createElement("span");
-        label.textContent = "Conversation preview";
-        const more = document.createElement("button");
-        more.id = "context-generator-fallback-more";
-        more.type = "button";
-        more.setAttribute("aria-controls", textarea.id);
-        more.style.cssText = "border:0;padding:3px 0;background:transparent;color:#b9accf;font-family:inherit;font-size:11px;cursor:pointer";
-        modal.contextGeneratorSetExpanded = (expanded) => {
-          more.setAttribute("aria-expanded", String(expanded));
-          more.textContent = expanded ? "Show less" : "Show more";
-          textarea.value = expanded ? modal.contextGeneratorCopyText : modal.contextGeneratorPreviewText;
-          textarea.style.height = expanded ? "min(210px,40vh)" : "137px";
-          textarea.scrollTop = 0;
-        };
-        addOwnedEventListener(more, "click", () => modal.contextGeneratorSetExpanded(more.getAttribute("aria-expanded") !== "true"));
-        previewLabel.appendChild(label);
-        previewLabel.appendChild(more);
-      }
-
-      const copyBtn = document.createElement("button");
-      copyBtn.id = "context-generator-fallback-copy";
-      copyBtn.type = "button";
-      copyBtn.textContent = copyLabel;
-      copyBtn.style.cssText = [
-        "height:38px",
-        "padding:0 16px",
-        "border-radius:999px",
-        "border:1px solid rgba(255,255,255,0.18)",
-        `background:${copyBackground}`,
-        "box-shadow:0 10px 24px rgba(0,0,0,0.24),inset 0 1px 0 rgba(255,255,255,0.7)",
-        `color:${copyColor}`,
-        "font-size:13px",
-        "font-weight:750",
-        "cursor:pointer"
-      ].join(";");
+      const { content, dismissBtn, textarea, previewLabel, copyBtn } = sourcePanel
+        ? createSourceCopyPanel(modal, largeTranscript)
+        : createRecoveryPanel(modal, draftPresent, copyBackground, copyColor);
       const resetCopyLabel = () => {
         copyBtn.textContent = copyLabel;
-        if (!draftPresent) return;
+        if (!draftPresent && !sourcePanel) return;
         const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
         icon.setAttribute("viewBox", "0 0 24 24");
         icon.setAttribute("aria-hidden", "true");
@@ -12547,6 +12680,7 @@
         const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
         path.setAttribute("d", "M10 8h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3");
         icon.appendChild(path);
+        if (sourcePanel) icon.style.width = icon.style.height = "18px";
         copyBtn.prepend(icon);
       };
       if (draftPresent) {
@@ -12560,7 +12694,9 @@
       };
 
       const setFocusStyle = (button, active) => {
-        button.style.setProperty("outline", active ? "2px solid rgba(255,255,255,0.42)" : "none", "important");
+        // Chromium rounds outline widths down to device pixels at fractional scaling.
+        const width = sourcePanel ? "2.5px" : "2px";
+        button.style.setProperty("outline", active ? `${width} solid rgba(255,255,255,0.42)` : "none", "important");
         if (active && !draftPresent && !modal.contextGeneratorDestinationCopy && !modal.contextGeneratorLargeTranscript) {
           // Let the browser's :focus-visible rule choose whether to draw the ring.
           // Keep our contrast and offset, including under host/theme CSS.
@@ -12634,7 +12770,7 @@
 
         if (modal.contextGeneratorDestinationCopy) {
           const copiedContext = { text: currentText, destinationName: modal.contextGeneratorDestinationName, draftPresent, recovery,
-            signInRequired: modal.contextGeneratorSignInRequired };
+            signInRequired: modal.contextGeneratorSignInRequired, sourceSignIn: sourcePanel };
           const finish = () => {
             if (!ownsCopy()) return;
             closeModal();
@@ -12710,19 +12846,6 @@
       });
       addOwnedEventListener(dismissBtn, "click", closeModal);
 
-      copyWrap.appendChild(title);
-      if (!draftPresent) copyWrap.appendChild(desc);
-      header.appendChild(copyWrap);
-      header.appendChild(dismissBtn);
-
-      content.appendChild(accent);
-      content.appendChild(header);
-      if (draftPresent) content.appendChild(desc);
-      if (previewLabel) content.appendChild(previewLabel);
-      content.appendChild(textarea);
-      content.appendChild(buttonContainer);
-      buttonContainer.appendChild(copyBtn);
-      modal.appendChild(content);
       protectOverlayPalette(modal);
       document.body.appendChild(modal);
       addOwnedEventListener(document, "keydown", modal.contextGeneratorKeydownHandler);
@@ -12748,35 +12871,38 @@
     modal.contextGeneratorPendingSourceCopy = pendingSourceCopy;
     modal.contextGeneratorSignInRequired = signInRequired;
     modal.contextGeneratorDestinationName = destinationName;
+    modal.contextGeneratorSetDestination?.(recovery?.destination, destinationName);
     modal.contextGeneratorResetCopyFeedback?.();
     modal.style.opacity = "1";
     modal.contextGeneratorPreviousFocus = document.activeElement;
 
     const title = document.getElementById("context-generator-fallback-title");
-    if (title) title.textContent = signInRequired ? `Sign in to ${destinationName}` : draftPresent ? "Your draft is safe" : destinationClosed ? "Destination tab closed" : pasteUnconfirmed ? "Check your destination tab" : pasteFailed ? "Pasting failed" : pendingSourceCopy ? "Your context is ready to copy" : isBackup ? "In case the paste didn't work" : "Context is ready to copy";
+    if (title) title.textContent = signInRequired ? `Sign in to ${destinationName}` : draftPresent ? "Your draft is safe" : destinationClosed ? "Destination tab closed" : pasteUnconfirmed ? "Check your destination tab" : pasteFailed ? "Pasting failed" : largeTranscript ? "Your conversation is ready" : sourcePanel ? "Your summary is ready" : "Context is ready to copy";
 
     const desc = document.getElementById("context-generator-fallback-desc");
     if (desc) {
       desc.textContent = signInRequired
         ? `You're not signed in to ${destinationName}, so we couldn't paste here. Your summary is ready to copy. Sign in, then paste it into a new chat.`
         : pastePaused
-        ? `Automatic paste is temporarily paused. Copy your context and paste it into ${destinationName}'s message box.`
+        ? `Automatic paste is temporarily paused. Copy your summary and paste it into ${destinationName}'s message box.`
         : largeTranscript
         ? "We couldn’t summarize this large chat. Your complete conversation is safe here to copy."
         : draftPresent
         ? "This chat has an unsent draft. Here’s your conversation, ready to be copied."
         : handoffCopyMissed
-        ? "Copy wasn’t confirmed. Check your destination first. If it’s empty, select Copy Context to try again."
+        ? "Copy wasn’t confirmed. Check your destination first. If it’s empty, select Copy summary to try again."
         : destinationClosed
         ? `The ${destinationName} tab closed before we could confirm the paste. Your summary is ready to copy.`
         : pasteUnconfirmed
-        ? `The paste into ${destinationName} wasn't confirmed. Check that tab first. If the context is missing, copy it from here.`
+        ? `The paste into ${destinationName} wasn't confirmed. Check that tab first. If the summary is missing, copy it from here.`
         : pasteFailed
         ? `Your context is ready. Copy it and paste it into ${destinationName}'s message box.`
         : pendingSourceCopy
         ? `Copy stops a pending paste. Check ${destinationName} before pasting it yourself.`
         : isBackup
-        ? `If anything got lost on the way to ${destinationName}, no worries—your context is right here. Copy it from here.`
+        ? `If the paste didn’t work, copy your summary and paste it into ${destinationName}.`
+        : sourcePanel
+        ? `Auto-paste did not land in ${destinationName}. Copy your summary and paste it there.`
         : `Auto-paste did not land in ${destinationName}. The context is safe here - copy it, paste it into the message box, then send when ready.`;
     }
 
