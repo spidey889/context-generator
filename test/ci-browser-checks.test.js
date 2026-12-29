@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const { BROWSER_SLOTS, getBrowserChecks, childEnvironment, runCheck, runChecks } = require("../scripts/run-ci-browser-checks");
-const { startFixtureServer } = require("../scripts/run-extension-smoke");
+const { startFixtureServer, serveEmptyUserFeedback } = require("../scripts/run-extension-smoke");
 
 test("regular CI includes the installed emergency-control flow", () => {
   assert.equal(getBrowserChecks(false).find(check => check.id === "remote-controls")?.script,
@@ -38,7 +38,7 @@ test("the exact 3M installed-browser fixture runs once in the full offline suite
   }
 });
 
-test("ordinary transfer fixtures answer notice polling without counting summary or telemetry requests", async t => {
+test("ordinary transfer fixtures answer notice and feedback polling without counting summary or telemetry requests", async t => {
   const fixture = await startFixtureServer();
   t.after(async () => {
     fixture.state.releasePickerLoad();
@@ -52,11 +52,34 @@ test("ordinary transfer fixtures answer notice polling without counting summary 
   });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { notice: null });
+  const feedback = await fetch(`${fixture.origin}/api/user-feedback`, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Cap-Context-Client": "cap-context-extension/1" },
+    body: JSON.stringify({ install_id: "11111111-1111-4111-8111-111111111111" })
+  });
+  assert.equal(feedback.status, 200);
+  assert.deepEqual(await feedback.json(), { feedback: null });
+  assert.equal(feedback.headers.get("cache-control"), "no-store");
   const controls = await fetch(`${fixture.origin}/extension-controls.json`);
   assert.equal(controls.status, 200);
   assert.deepEqual(await controls.json(), require("../extension/remote-controls").defaults());
   assert.equal(fixture.state.summaryRequests.length, 0);
   assert.equal(fixture.state.telemetryRequests.length, 0);
+  const summary = await fetch(`${fixture.origin}/api/summarize`, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Cap-Context-Client": "cap-context-extension/1" },
+    body: JSON.stringify({ conversation: "Synthetic conversation." })
+  });
+  assert.equal(summary.status, 200);
+  await summary.json();
+  assert.equal(fixture.state.summaryRequests.length, 1);
+  assert.equal(fixture.state.telemetryRequests.length, 0);
+});
+
+test("empty feedback stub only handles the exact feedback POST route", () => {
+  const fail = () => { throw new Error("unrelated request was consumed"); };
+  for (const [method, url] of [
+    ["GET", "/api/user-feedback"], ["POST", "/api/user-feedback-extra"],
+    ["POST", "/api/summarize"], ["POST", "/api/large-summary"], ["POST", "/api/telemetry"]
+  ]) assert.equal(serveEmptyUserFeedback({ method, url, resume: fail }, { writeHead: fail, end: fail }), false);
 });
 
 test("regular CI always includes the incident-shaped DeepSeek many-file transfer", () => {

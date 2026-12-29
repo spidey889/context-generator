@@ -7,13 +7,14 @@ const os = require("node:os");
 const http = require("node:http");
 const { defaults, STORAGE_KEY, ALARM } = require("../extension/remote-controls");
 const { CdpSession, createSmokeExtension, dispatchTrustedFixtureInput, startBrave, getTargets, waitFor,
-  waitForProcessExit, providerPlacementFixture } = require("./run-extension-smoke");
+  waitForProcessExit, providerPlacementFixture, serveEmptyUserFeedback } = require("./run-extension-smoke");
 
 async function run() {
   let config = defaults(), unavailable = false, checks = 0;
   let stall = false, heldResponse;
   const sourceText = "Remember the emergency test decision: keep the exact synthetic context available for manual copying.";
   const server = http.createServer((req, res) => {
+    if (serveEmptyUserFeedback(req, res)) return;
     if (req.url === "/extension-controls.json") {
       checks++;
       if (stall) { heldResponse ??= res; return; }

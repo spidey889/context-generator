@@ -39,6 +39,7 @@ async function run() {
       const chunks = []; for await (const chunk of req) chunks.push(chunk);
       const payload = JSON.parse(Buffer.concat(chunks));
       if (url.pathname === "/api/telemetry") { reports.push(payload); res.writeHead(204); res.end(); return; }
+      assert.equal(url.pathname, "/api/summarize", "Only ordinary summary requests belong in this counter.");
       summaries.push(payload);
       res.writeHead(200, { "Content-Type": "application/json" });
       // Omit the file note so only the real client can restore the upload request.
