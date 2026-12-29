@@ -65,6 +65,9 @@ function fixture(t, {
   t.mock.method(global, "fetch", async (url, options) => {
     const body = JSON.parse(options.body);
     if (url === BUDGET_URL) {
+      // Production shares Redis with the traffic monitor. Its counter must
+      // never consume a simulated provider reservation or delay its reply.
+      if (body[0] === "EVAL" && body[4] === "cap-context:traffic:v1:summary") return Response.json({ result: 1 });
       reservations.push({ time: Date.now() - startedAt, units: body[5] });
       const number = reservations.length;
       if (reserveDelay[number]) await new Promise(resolve => setTimeout(resolve, reserveDelay[number]));
