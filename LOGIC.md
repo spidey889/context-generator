@@ -386,24 +386,12 @@ From `intent_started`, normally defer relay delivery per attempt until success, 
 
 ### Daily counts
 
-Use `public.transfers` for attempt history and `public.users` for current installation counters. Count install IDs as installations, not unique people. Use half-open local-day bounds on `attempted_at`. This read-only query includes days with no attempts.
+Run the read-only [transfer outcome report](supabase/reports/transfer-outcomes.sql) for today and yesterday (IST). It includes days with no attempts and counts each transfer once by attempt day. Install IDs are installations, not unique people.
 
-```sql
-WITH days AS (
-  SELECT (now() AT TIME ZONE 'Asia/Kolkata')::date - i AS day
-  FROM generate_series(0, 1) AS d(i)
-)
-SELECT day, count(t.attempt_id) AS attempts,
-       count(*) FILTER (WHERE status = 'succeeded') AS succeeded,
-       count(*) FILTER (WHERE status = 'failed') AS failed,
-       count(*) FILTER (WHERE status = 'started') AS started
-FROM days LEFT JOIN public.transfers t
-  ON t.attempted_at >= (day::timestamp AT TIME ZONE 'Asia/Kolkata')
- AND t.attempted_at < ((day + 1)::timestamp AT TIME ZONE 'Asia/Kolkata')
-GROUP BY day ORDER BY day DESC;
-```
+- `succeeded` means the recorded automatic paste succeeded; `manual_copy` means a confirmed source Copy instead write and confirmed automatic stop on a cancelled attempt. `failed` excludes these manual handoffs but retains all other raw failures, including empty chats and ordinary cancellations. `started` means no terminal report.
+- `copied` is separate: one count per attempt with a recorded successful clipboard/native copy, including source or destination recovery and copies after a successful paste. An unreported copy is unknown; a displayed box, denied copy or manual selection is not counted. Copy does not prove that a user pasted the content. A failed paste followed by a successful copy remains a paste failure with a copy observed.
+- `today_failed_attempts` remains the legacy stored cancellation/failure counter (excluding `no_conversation`), by the first terminal receipt day. Use the report for failure and copy analysis; do not combine them with that counter or subtract late evidence from a possibly different day.
 
-- `today_failed_attempts` excludes `no_conversation` and uses the day the first terminal failure was received. The query above includes all failures by attempt day.
 - Verified backend summaries count once even if delivery fails. Daily attribution uses the signed day when known. Qualifying successful `local-direct` deliveries use the database transaction day. Failed local carries and unsigned remote successes do not count as summaries. A late signed receipt can add verification without rewriting the terminal outcome.
 - The worker retries a bounded outbox (500 entries, seven days). Inspect queue age and validation before diagnosing missing reports. Preserve attempt identity, the first terminal outcome and authenticated model attribution across retries. [Database operations and rollout](supabase/README.md)
 
