@@ -932,7 +932,7 @@ test(`a confirmed closed prepared tab recovers once when the receiver never got 
   assert.ok(harness.operations.sent.every(({ message }) => message.type !== "CANCEL_TRANSFER"));
 });
 
-for (const scenario of ["prepared", "replacement", "uncertain lookup"]) {
+for (const scenario of ["prepared", "replacement", "uncertain lookup", "Firefox closed"]) {
   test(`DeepSeek to ChatGPT does not replay possible writes after a lost destination reply (${scenario})`, async () => {
     const sourceTab = { id: 9, windowId: 1, index: 0, url: "https://chat.deepseek.com/a/chat/s/source" };
     const preparedTab = { id: 41, url: "https://chatgpt.com/", status: "complete" };
@@ -941,13 +941,14 @@ for (const scenario of ["prepared", "replacement", "uncertain lookup"]) {
     const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab,
       tabGetImpl: id => {
         if (id === failedTab && writeTabs.length && scenario === "uncertain lookup") throw new Error("Temporary lookup failure.");
+        if (id === failedTab && writeTabs.length && scenario === "Firefox closed") throw new Error(`Invalid tab ID: ${id}`);
       },
       sendMessageImpl: async (tabId, message) => {
         if (message.type !== "PASTE_CONTEXT") return { ok: true };
         // The native content listener received the carry and could write it; only its final reply is lost.
         writeTabs.push(tabId);
         if (tabId !== failedTab) return { ok: true };
-        if (scenario !== "uncertain lookup") await worker.closeTab(tabId);
+        if (!["uncertain lookup", "Firefox closed"].includes(scenario)) await worker.closeTab(tabId);
         throw new Error("The message port closed before a response was received.");
       }
     });
@@ -1617,6 +1618,29 @@ clockTest("activation failure is reported and focused delivery never pastes hidd
   const activation = await harness.activateDestination("claude", 41);
   assert.equal(activation.ok, false);
   assert.equal(activation.code, "destination_open_failed");
+});
+
+test("verified activation distinguishes closed Firefox and Chromium tabs from other failures", async () => {
+  const preparedTab = { id: 41, url: "https://claude.ai/new", windowId: 1 };
+  for (const missing of ["Invalid tab ID: 41", "No tab with id: 41."]) {
+    for (const step of ["lookup", "activation"]) {
+      const fail = () => { throw new Error(missing); };
+      const worker = loadBackgroundForTransferTest({ preparedTab,
+        tabGetImpl: id => { if (id === 41 && step === "lookup") fail(); },
+        tabUpdateImpl: () => { if (step === "activation") fail(); }
+      });
+      const reply = await worker.activateDestination("claude", 41);
+      assert.equal(reply.ok, false, step);
+      assert.equal(reply.diagnostics.error_code, "destination_tab_closed", step);
+      assert.equal(worker.operations.updated.length, step === "lookup" ? 0 : 1);
+      assert.equal(worker.operations.sent.length, 0);
+      assert.equal(worker.operations.created.length, 0);
+    }
+  }
+  const unknown = loadBackgroundForTransferTest({ preparedTab,
+    tabUpdateImpl: () => { throw new Error("Temporary activation failure"); } });
+  assert.equal((await unknown.activateDestination("claude", 41)).diagnostics.error_code,
+    "destination_activation_failed");
 });
 
 clockTest("a timed-out paste and its late acknowledgement cannot create a duplicate destination", async (t) => {
