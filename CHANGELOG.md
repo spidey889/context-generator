@@ -4,6 +4,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-29
+
+### Personal transfer replay experiment
+
+- Replaced the separate test folder with reversible script registration in the existing unpacked extension. Reloading preserves the extension identity, settings and permissions. Release checks reject an enabled checkout.
+- The source can disappear before the destination connects. Preserve the session binding across that disconnect and allow only the transfer's own created tab to claim it once.
+- An isolated Brave transfer verified both windows in the replay player and the stop before follow-up six. PostHog accepted the generated test replay. Hosted chat editors remain unverified.
+
 ## 2026-12-28
 
 

@@ -7,6 +7,8 @@ function prepareFirefoxExtension(root = path.resolve(__dirname, "..")) {
   if (fs.existsSync(path.join(source, "local-preview-auth.js"))) throw new Error("Restore the production backend before packaging.");
   if (!fs.readFileSync(path.join(source, "background.js"), "utf8").includes('const SUMMARY_BACKEND_URL = "https://context-generator-five.vercel.app/api/summarize";')) throw new Error("Restore the production backend before packaging.");
   const manifest = JSON.parse(fs.readFileSync(path.join(source, "manifest.json"), "utf8"));
+  if (fs.readdirSync(source).some(name => name.startsWith("transfer-replay-")) ||
+      JSON.stringify(manifest).includes("transfer-replay-")) throw new Error("Disable personal replay before packaging.");
   // A combined manifest loads, but Chromium reports the Firefox scripts as an
   // MV2 warning. Keep the unpacked/Store source Chromium-only and derive Firefox.
   manifest.background = { scripts: ["transfer-diagnostics.js", "large-transfer.js", "summary-request-limits.js", "user-notices.js", "remote-controls.js", manifest.background.service_worker] };

@@ -10,6 +10,7 @@ extension/chrome.zip
 extension/chrome-*.zip
 extension/firefox.zip
 extension/local-preview-auth.js
+/extension/transfer-replay-*.js
 /chrome*.zip
 /.live-site-profile/
 *Backup authentication codes.txt

@@ -4044,7 +4044,13 @@ function saveFirstDestinationInjectionFailure(trace) {
 
 async function ensureContentScript(tabId, file = PLATFORM_CONTENT_SCRIPT, onFailure = null) {
   try {
-    await chrome.scripting.executeScript({ target: { tabId }, files: file === PLATFORM_CONTENT_SCRIPT ? ["transfer-diagnostics.js", "remote-controls.js", file] : ["transfer-diagnostics.js", "json-capture-metrics.js", file] });
+    // Repair already-open tabs after a reload with the same isolated-world
+    // dependencies, in the same order, as a fresh navigation.
+    const files = file === PLATFORM_CONTENT_SCRIPT
+      ? chrome.runtime.getManifest?.().content_scripts?.find(entry => entry.js?.includes(file) && entry.world !== "MAIN")?.js
+        ?? ["transfer-diagnostics.js", "remote-controls.js", file]
+      : ["transfer-diagnostics.js", "json-capture-metrics.js", file];
+    await chrome.scripting.executeScript({ target: { tabId }, files });
     return true;
   } catch (error) {
     const message = String(error?.message || error);

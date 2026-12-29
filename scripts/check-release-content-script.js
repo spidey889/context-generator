@@ -24,6 +24,10 @@ function checkContentScriptUpgrade(previous, candidate) {
 }
 
 function main(args) {
+  const source = path.join(ROOT, "extension");
+  if (fs.readdirSync(source).some(name => name.startsWith("transfer-replay-")) ||
+      fs.readFileSync(path.join(source, "manifest.json"), "utf8").includes("transfer-replay-"))
+    throw new Error("Disable personal replay before packaging with npm run disable --prefix scripts/transfer-replay.");
   if (args.length !== 1) {
     throw new Error("Usage: npm run release:check-content-script -- <previous-shipped-commit-or-tag>");
   }
