@@ -574,6 +574,7 @@ async function main() {
     equal((await db.query("select to_jsonb(u) as row from public.users u order by user_no")).rows, usersBeforeNotice);
     equal((await one("select relrowsecurity from pg_class where oid='public.user_notices'::regclass")).relrowsecurity, true);
     checks += await require("./check-targeted-feedback-db.js").checkTargetedFeedback(db);
+    checks += await require("./check-transfer-outcomes-report-db.js").checkTransferOutcomesReport(db);
     // One default restore at the complete current schema covers file-size
     // reasons and provider evidence together, including the later validators.
     // Backup JSON tooling may reorder nested object keys; array order and all

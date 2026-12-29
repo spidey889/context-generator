@@ -4,6 +4,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-30
+
+### Report confirmed manual copies separately
+
+- Count an observed successful clipboard/native copy once per transfer; showing a copy box or failing to copy does not count.
+- Keep verified automatic pastes distinct. Only a confirmed Copy instead write with confirmed automatic stop removes a cancellation from the operational failure count; a copy after a real paste failure does not erase that failure.
+- Use a read-only SQL report rather than rewriting sticky statuses or historical daily counters. Late copy evidence can change the report, not the original terminal receipt day.
+
 ## 2026-12-29
 
 ### Ask selected users reusable feedback questions

@@ -355,16 +355,34 @@ Deploy the migration and compatible Edge/Vercel validators before releasing
 RPC calls without ambiguous overloads. RLS/service-role-only access stays private.
 Older clients and queued reports without diagnostics remain accepted.
 
+### Operator reports and failure watchers
+
+Use the canonical read-only [transfer outcome report](../supabase/reports/transfer-outcomes.sql). The daily query distinguishes automatic paste success, confirmed manual takeover, other failures and pending attempts. Copy counts are independent: one observed successful clipboard/native write per attempt, even if several copy buttons were pressed. Only a source handoff copy with confirmed automatic stop can turn a cancellation into the report label `manual_copy`. A genuine failure followed by a copy, or any cancellation without that stop proof, keeps its original delivery outcome. Raw statuses, counters, and diagnostics do not change.
+
+For failure triage (including automated issue filing), keep the report's CTEs and replace its final SELECT with:
+
 ```sql
 select attempted_at at time zone 'Asia/Kolkata' as attempted_ist,
        user_no, username, source_platform, destination_platform,
-       failure_reason, last_stage,
+       failure_reason, last_stage, copy_confirmed,
        diagnostics->>'error_code' as observed_error,
        diagnostics->>'last_operation' as last_operation, diagnostics
-from public.transfers
-where status = 'failed'
+from outcomes
+where delivery_outcome = 'failed'
 order by attempted_at desc;
 ```
+
+To list **only observed copies**, replace the final SELECT instead with:
+
+```sql
+select attempted_at at time zone 'Asia/Kolkata' as attempted_ist,
+       user_no, attempt_id, source_platform, destination_platform, delivery_outcome
+from outcomes
+where copy_confirmed is true
+order by attempted_at desc;
+```
+
+No copy record is returned for merely showing the box, starting, failing or not confirming a clipboard write. Missing evidence does not mean the user never copied manually; a reported copy does not establish a later paste. These observations can include a copied unsummarized conversation, not just a summary.
 
 For unknown errors, reproduce the last operation under recorded conditions. Find
 a measurable boundary that separates hypotheses, add a closed observation/code
