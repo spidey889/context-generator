@@ -3430,7 +3430,7 @@ function destinationChatChangedError() {
   });
 }
 
-async function isPreparedDestinationTabUsable(tabId, destinationId, operation = null, diagnostics = null, forDelivery = false) {
+async function isPreparedDestinationTabUsable(tabId, destinationId, operation = null, diagnostics = null, forDelivery = false, forActivation = false) {
   try {
     const tab = await chrome.tabs.get(tabId);
     globalThis.CapTransferDiagnostics?.update(diagnostics, { destination_tab_status: tab?.status });
@@ -3457,6 +3457,10 @@ async function isPreparedDestinationTabUsable(tabId, destinationId, operation = 
     if (error?.code === "destination_chat_changed") throw error;
     // Missing destinations are recoverable even if the removal event was lost.
     checkTransferOperation(operation);
+    if (forActivation && isMissingDestinationTabError(error)
+        && !(operation?.verifiedPaste?.tabId === tabId && operation.verifiedPaste.destination === destinationId)) {
+      throw Object.assign(new Error("The destination tab was closed."), { diagnosticCode: "destination_tab_closed" });
+    }
     return false;
   }
 }
@@ -3749,8 +3753,10 @@ async function activateDestinationTab(tabId, deadlineAt = null, operation = null
   if (operation?.verifiedPaste?.tabId === tabId && sourceChatDeparted(operation, source)) return;
   const activatedAt = nowMs();
   recordDestinationObservation(completionOperation, "destination_activate", {}, { tabId });
+  let tabUpdated = false;
   try {
     const tab = await chrome.tabs.update(tabId, { active: true });
+    tabUpdated = true;
     if (tab?.url) globalThis.CapTransferDiagnostics?.update(diagnostics, {
       claude_page: globalThis.CapTransferDiagnostics.claudePage(tab.url)
     });
@@ -3774,7 +3780,7 @@ async function activateDestinationTab(tabId, deadlineAt = null, operation = null
     // Never report a successful switch or paste into a hidden tab after failure.
     const activationError = new Error("Could not switch to the destination tab. Return to your original tab and try again.");
     activationError.code = "destination_open_failed";
-    activationError.diagnosticCode = "destination_activation_failed";
+    activationError.diagnosticCode = !tabUpdated && isMissingDestinationTabError(error) ? "destination_tab_closed" : "destination_activation_failed";
     recordDestinationObservation(completionOperation, "failure", { activation_ms: Math.round(nowMs() - activatedAt) },
       { tabId, error: activationError, site: "destination_activate" });
     throw activationError;
@@ -3791,7 +3797,7 @@ async function activateVerifiedDestinationTab(tabId, destinationId, deadlineAt =
   }
   if (operation?.verifiedPaste?.tabId === tabId && operation.verifiedPaste.destination === destinationId
       && sourceChatDeparted(operation, source)) return;
-  const usable = await isPreparedDestinationTabUsable(tabId, destinationId, operation);
+  const usable = await isPreparedDestinationTabUsable(tabId, destinationId, operation, null, false, true);
   checkTransferOperation(operation);
   checkTransferDeadline(deadlineAt);
   if (!usable) {
@@ -4300,7 +4306,7 @@ function createUnconfirmedPasteError() {
 }
 
 function isMissingDestinationTabError(error) {
-  return /^No tab with id(?:: *\d+)?[.!]?$/i.test(String(error?.message || ""));
+  return /^(?:No tab with id(?:: *\d+)?|Invalid tab ID: *\d+)[.!]?$/i.test(String(error?.message || ""));
 }
 
 function isRetryableMessageError(error) {
