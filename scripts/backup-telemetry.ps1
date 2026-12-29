@@ -41,6 +41,8 @@ select jsonb_build_object(
   'users',(select coalesce(jsonb_agg(to_jsonb(u) order by user_no),'[]') from public.users u),
   'user_notices',(select coalesce(jsonb_agg(to_jsonb(n) order by user_no),'[]') from public.user_notices n),
   'summary_feedback',(select coalesce(jsonb_agg(to_jsonb(f) order by user_no),'[]') from public.summary_feedback f),
+  'feedback_questions',(select coalesce(jsonb_agg(to_jsonb(q) order by id),'[]') from public.feedback_questions q),
+  'feedback_replies',(select coalesce(jsonb_agg(to_jsonb(r) order by user_no, question_id),'[]') from public.feedback_replies r),
   'users_sequence',(select jsonb_build_object('last_value',last_value::text,'is_called',is_called) from public.users_user_no_seq),
   'migrations',(select jsonb_agg(to_jsonb(m) order by version) from supabase_migrations.schema_migrations m),
   'functions',(select jsonb_agg(pg_get_functiondef(p.oid)) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public'),

@@ -573,6 +573,7 @@ async function main() {
     });
     equal((await db.query("select to_jsonb(u) as row from public.users u order by user_no")).rows, usersBeforeNotice);
     equal((await one("select relrowsecurity from pg_class where oid='public.user_notices'::regclass")).relrowsecurity, true);
+    checks += await require("./check-targeted-feedback-db.js").checkTargetedFeedback(db);
     // One default restore at the complete current schema covers file-size
     // reasons and provider evidence together, including the later validators.
     // Backup JSON tooling may reorder nested object keys; array order and all
@@ -585,11 +586,15 @@ async function main() {
       users: (await db.query("select to_jsonb(u) as row from public.users u")).rows.map(value => value.row),
       user_notices: (await db.query("select to_jsonb(n) as row from public.user_notices n")).rows.map(value => value.row),
       summary_feedback: (await db.query("select * from public.summary_feedback")).rows,
+      feedback_questions: (await db.query("select to_jsonb(q) as row from public.feedback_questions q")).rows.map(value => value.row),
+      feedback_replies: (await db.query("select to_jsonb(r) as row from public.feedback_replies r")).rows.map(value => value.row),
       migrations: appliedMigrations,
       users_sequence: await one("select last_value::text,is_called from public.users_user_no_seq")
     });
     equal(restored.originalValuesPreserved, true);
     equal(restored.summaryFeedback, 2);
+    equal(restored.feedbackQuestions, 2);
+    equal(restored.feedbackReplies, 3);
     console.log(`PASS: ${names.length} real migrations replayed; ${checks} database correctness, data preservation, attribution and privilege checks.`);
     console.log(`Per-install default plan: ${JSON.stringify(plan.rows[0]["QUERY PLAN"][0].Plan["Node Type"])}; retained composite index verified.`);
     console.log("Local pg_cron catalog shim: scheduled SQL tested; hosted scheduling and concurrent sessions require deployment verification.");

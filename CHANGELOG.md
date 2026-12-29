@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-29
 
+### Ask selected users reusable feedback questions
+
+- Add private operator-created questions and assignment/reply rows. Any targeted user can receive a queued question when they return to a supported chat. Submit or Skip resolves it once, including after a failed response acknowledgement.
+- Reuse the existing notice-style delivery and Zen UI; options and typing availability are configured per question. Keep existing transfers, notices and first-use ratings independent.
+- Use fixed error categories in the local worker and existing Vercel/Supabase logs; never log response text or conversation content.
+
 ### Observe unusual backend traffic without blocking transfers
 
 - Use the existing diagnostics JSON for server-observed traffic flags. Keep non-store Chrome origins, installation spikes and global traffic separate so development builds and users caught in a busy minute are not labeled as abusers.

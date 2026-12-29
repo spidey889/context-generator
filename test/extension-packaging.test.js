@@ -27,7 +27,7 @@ test("Firefox: Chromium loads only its worker; packaging preserves identity and 
   assert.equal(fs.existsSync(path.join(output, "stale.js")), false);
   assert.equal(fs.existsSync(path.join(output, "chrome.zip")), false);
   const firefox = JSON.parse(fs.readFileSync(path.join(output, "manifest.json"), "utf8"));
-  assert.deepEqual(firefox.background, { scripts: ["transfer-diagnostics.js", "large-transfer.js", "summary-request-limits.js", "user-notices.js", "remote-controls.js", "background.js"] });
+  assert.deepEqual(firefox.background, { scripts: ["transfer-diagnostics.js", "large-transfer.js", "summary-request-limits.js", "user-notices.js", "user-feedback.js", "remote-controls.js", "background.js"] });
   assert.deepEqual(firefox.browser_specific_settings, { gecko: {
     id: "{8f4d7c20-9f3b-4b7e-9c11-2f4cbe2d41a9}",
     strict_min_version: "153.0",
@@ -102,7 +102,7 @@ test("the shipped Chrome manifest wires capture and the Orb on every supported c
     assert.deepEqual(scripts, [
       { js: ["json-capture-metrics-main.js", ...mainScripts], world: "MAIN", run_at: "document_start" },
       { js: ["transfer-diagnostics.js", "json-capture-metrics.js", captureScript], world: "ISOLATED", run_at: "document_start" },
-      { js: ["transfer-diagnostics.js", "remote-controls.js", "platform-content.js"], world: "ISOLATED", run_at: "document_end" }
+      { js: ["transfer-diagnostics.js", "remote-controls.js", "user-feedback.js", "platform-content.js"], world: "ISOLATED", run_at: "document_end" }
     ], `${host} must get capture and the Orb in the correct worlds at the correct time`);
   }
 });

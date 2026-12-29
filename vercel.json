@@ -11,7 +11,8 @@
     }
   ],
   "rewrites": [
-    { "source": "/api/user-notices", "destination": "/api/telemetry?cap_user_notices=1" }
+    { "source": "/api/user-notices", "destination": "/api/telemetry?cap_user_notices=1" },
+    { "source": "/api/user-feedback", "destination": "/api/telemetry?cap_user_feedback=1" }
   ],
   "redirects": [
     { "source": "/", "destination": "https://spreadz.in/", "permanent": true },

@@ -1,5 +1,6 @@
 import { validateTelemetryPayload } from "./validation.mjs";
 import { lookupNoticeUser } from "./user-notices.mjs";
+import { handleUserFeedback } from "./user-feedback.mjs";
 import { verifySummaryReceipt } from "../_shared/summary-proof.mjs";
 import "../_shared/provider-failure.js";
 import "../_shared/multipart-checkpoint.js";
@@ -33,6 +34,8 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
     try { input = JSON.parse(rawBody); } catch { return failure(400, "invalid_payload"); }
     if (input?.kind === "user_notice_lookup")
       return lookupNoticeUser(input, { createClient, getEnv, timeoutMs: rpcTimeoutMs }, headers);
+    if (input?.kind === "user_feedback")
+      return handleUserFeedback(input, { createClient, getEnv, timeoutMs: rpcTimeoutMs, log }, headers);
     // This branch is reachable only after private relay authentication. Public
     // extension telemetry cannot submit server-observed provider failures.
     const providerEvent = input?.kind === "provider_failure" && Object.keys(input).every(key => ["kind", "event", "context"].includes(key))

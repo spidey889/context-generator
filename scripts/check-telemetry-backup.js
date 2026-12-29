@@ -82,7 +82,7 @@ async function checkSnapshot(snapshot, { applyPending = false, throughVersion } 
     assert.equal(transferKeys.length, 1, "Snapshot must contain exactly one transfer table");
     const transferTable = transferKeys[0];
     const tables = [transferTable, "users"];
-    for (const table of ["provider_failures", "user_notices", "summary_feedback"]) {
+    for (const table of ["provider_failures", "user_notices", "summary_feedback", "feedback_questions", "feedback_replies"]) {
       if (Object.hasOwn(snapshot, table)) {
         assert.ok(Array.isArray(snapshot[table]));
         tables.push(table);
@@ -296,6 +296,8 @@ async function checkSnapshot(snapshot, { applyPending = false, throughVersion } 
       providerFailures: snapshot.provider_failures?.length || 0,
       userNotices: snapshot.user_notices?.length || 0,
       summaryFeedback: snapshot.summary_feedback?.length || 0,
+      feedbackQuestions: snapshot.feedback_questions?.length || 0,
+      feedbackReplies: snapshot.feedback_replies?.length || 0,
       capturedMigrations: captured.length, pendingMigrations: pending.length,
       originalColumnHashes: hashes, originalValuesPreserved: removedColumns.length === 0 && reclassifiedFileSizeFailures === 0,
       removedColumns, retainedValuesPreserved: true, reclassifiedFileSizeFailures,

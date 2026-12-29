@@ -4,6 +4,7 @@ if (!globalThis.CapTransferDiagnostics && typeof importScripts === "function") i
 if (!globalThis.CapLargeTransfer && typeof importScripts === "function") importScripts("large-transfer.js");
 if (!globalThis.CapSummaryRequestLimits && typeof importScripts === "function") importScripts("summary-request-limits.js");
 if (!globalThis.CapUserNotices && typeof importScripts === "function") importScripts("user-notices.js");
+if (!globalThis.CapUserFeedback && typeof importScripts === "function") importScripts("user-feedback.js");
 if (!globalThis.CapRemoteControls && typeof importScripts === "function") importScripts("remote-controls.js");
 const SUMMARY_BACKEND_URL = "https://context-generator-five.vercel.app/api/summarize";
 function localPreviewAuthHeaders(url) {
@@ -58,6 +59,7 @@ const FEEDBACK_RETRY_LIMIT = 3;
 let feedbackRetryRunning = null;
 const TELEMETRY_INSTALL_ID_STORAGE_KEY = "context-generator-install-id-v1";
 let userNoticeDelivery = null;
+let userFeedbackDelivery = null;
 const TELEMETRY_OUTBOX_STORAGE_KEY = "context-generator-telemetry-outbox-v1";
 const TELEMETRY_ACTIVE_STORAGE_KEY = "context-generator-active-transfers-v1";
 const TELEMETRY_DIAGNOSTICS_STORAGE_KEY = "context-generator-telemetry-diagnostics-v1";
@@ -639,6 +641,7 @@ const activeTelemetryRequests = new Set();
 chrome.permissions?.onRemoved?.addListener(permissions => {
   if (!permissions.data_collection?.includes("technicalAndInteraction")) return;
   for (const controller of activeTelemetryRequests) controller.abort();
+  if (globalThis.CapUserFeedback) void getUserFeedbackDelivery().clear();
   // Include watchers still awaiting their initial consent response.
   void chrome.tabs.query({}).then(tabs => Promise.allSettled(tabs
     .filter(tab => tab.id && getPlatformFromUrl(tab.url))
@@ -1334,6 +1337,13 @@ function getUserNoticeDelivery() {
   return userNoticeDelivery;
 }
 
+function getUserFeedbackDelivery() {
+  userFeedbackDelivery ||= globalThis.CapUserFeedback.createDelivery({ chrome,
+    endpoint: () => new URL("/api/user-feedback", SUMMARY_BACKEND_URL).href,
+    headers: localPreviewAuthHeaders, hasConsent: hasTelemetryConsent });
+  return userFeedbackDelivery;
+}
+
 async function getOrCreateTelemetryInstallId() {
   if (telemetryInstallIdPromise) return telemetryInstallIdPromise;
 
@@ -1993,6 +2003,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     remoteControls?.refresh({ proactive: message.prewarm === true }).catch(() => {});
     Promise.resolve(remoteControls?.ready).then(() => sendResponse({ ok: true,
       config: remoteControls?.current() || globalThis.CapRemoteControls?.defaults() })).catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+  if (message?.type === "CHECK_USER_FEEDBACK" || message?.type === "RESPOND_USER_FEEDBACK") {
+    if (!globalThis.CapUserFeedback || !Number.isInteger(sender?.tab?.id) || sender.id !== chrome.runtime.id || sender.frameId !== 0
+        || !getPlatformFromUrl(sender.url || sender.tab.url)) {
+      sendResponse({ ok: false }); return false;
+    }
+    const delivery = getUserFeedbackDelivery();
+    const work = message.type === "RESPOND_USER_FEEDBACK" ? delivery.respond(sender, message.reply || {}) : delivery.check(sender);
+    work.then(result => sendResponse({ ok: true, ...result })).catch(() => sendResponse({ ok: false }));
     return true;
   }
   if (message?.type === "CHECK_USER_NOTICES" || message?.type === "DISMISS_USER_NOTICE") {
@@ -4044,7 +4064,7 @@ function saveFirstDestinationInjectionFailure(trace) {
 
 async function ensureContentScript(tabId, file = PLATFORM_CONTENT_SCRIPT, onFailure = null) {
   try {
-    await chrome.scripting.executeScript({ target: { tabId }, files: file === PLATFORM_CONTENT_SCRIPT ? ["transfer-diagnostics.js", "remote-controls.js", file] : ["transfer-diagnostics.js", "json-capture-metrics.js", file] });
+    await chrome.scripting.executeScript({ target: { tabId }, files: file === PLATFORM_CONTENT_SCRIPT ? ["transfer-diagnostics.js", "remote-controls.js", "user-feedback.js", file] : ["transfer-diagnostics.js", "json-capture-metrics.js", file] });
     return true;
   } catch (error) {
     const message = String(error?.message || error);
