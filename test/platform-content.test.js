@@ -1600,10 +1600,12 @@ clockTest("invalidated page worlds retire on callbacks without deleting replacem
   for (const callback of ["event", "observer", "timer", "dom-ready"]) {
     const messages = [];
     const hooks = loadPlatformContent([], "claude.ai", { runtimeSendMessage: async message => { messages.push(message); return { ok: true }; } });
-    const replacement = new FakeElement({ attrs: { id: "context-generator-bubble" } });
     let removed = false, prevented = false;
-    replacement.remove = () => { removed = true; };
-    hooks.registerElementId(replacement.id, replacement);
+    for (const id of ["context-generator-bubble", "context-generator-user-feedback"]) {
+      const replacement = new FakeElement({ attrs: { id } });
+      replacement.remove = () => { removed = true; };
+      hooks.registerElementId(replacement.id, replacement);
+    }
     hooks.startFloatingButtonMonitoring();
     if (callback === "dom-ready") {
       const body = hooks.document.body;
@@ -11524,8 +11526,12 @@ test("targeted feedback enters only an eligible visible page, never blocks the p
     assert.equal((await receive(offer)).shown, false, "don't show over the open picker");
     hooks.hideDestinationSheet({ immediate: true });
     assert.equal((await receive(offer)).shown, true);
+    await receive({ type: "STOP_FOLLOW_UP_OBSERVATION" });
+    assert.equal((await receive(present)).shown, false, "consent revocation closes an already-visible card");
+    assert.equal(closeCount, 2);
+    assert.equal((await receive(offer)).shown, true);
     hooks.setVisibility("hidden");
     assert.equal((await receive(present)).shown, false);
-    assert.equal(closeCount, 2);
+    assert.equal(closeCount, 3);
   } finally { hooks.teardownContextGeneratorInstance(); }
 });

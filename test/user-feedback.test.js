@@ -14,11 +14,12 @@ function fixture() {
   const data = { [INSTALL]: install }, log = [], calls = [], cards = new Map(), liveTabs = new Set([1, 2]);
   let current = 100000, online = true, consent = true, completed = false;
   let allowDisplay = true, missingRoute = false;
+  let ownerWrite;
   const copy = structuredClone;
   const chrome = {
     storage: { local: {
       get: async keys => Object.fromEntries(keys.map(key => [key, copy(data[key])])),
-      set: async values => Object.assign(data, copy(values)),
+      set: async values => { if (values[STORAGE]?.owner) await ownerWrite?.(); Object.assign(data, copy(values)); },
       remove: async key => { delete data[key]; }
     } },
     tabs: { sendMessage: async (tab, message, options) => {
@@ -48,7 +49,8 @@ function fixture() {
   }
   return { data, log, calls, cards, liveTabs, make, tick: () => { current += 60001; },
     online: value => { online = value; }, consent: value => { consent = value; },
-    allowDisplay: value => { allowDisplay = value; }, missingRoute: value => { missingRoute = value; } };
+    allowDisplay: value => { allowDisplay = value; }, missingRoute: value => { missingRoute = value; },
+    holdOwnerWrite: fn => { ownerWrite = fn; } };
 }
 
 test("one matching question across simultaneous tabs; closure without a reply leaves it pending", async () => {
@@ -134,6 +136,23 @@ test("a missing route during a rollback does not discard a stored reply", async 
   f.tick();
   await f.make().check(sender(2));
   assert.equal(f.data[STORAGE].pending, undefined);
+});
+
+test("revoking consent during the durable card-owner write prevents a late display", async () => {
+  const f = fixture(), worker = f.make();
+  let entered, release;
+  const waiting = new Promise(resolve => { entered = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  f.holdOwnerWrite(async () => { entered(); await held; });
+  const check = worker.check(sender(1));
+  await waiting;
+  f.consent(false);
+  const clear = worker.clear();
+  release();
+  assert.equal((await check).shown, false);
+  await clear;
+  assert.equal(f.cards.size, 0);
+  assert.equal(f.data[STORAGE], undefined);
 });
 
 test("malformed feedback is not displayed", () => {

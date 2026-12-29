@@ -840,7 +840,10 @@
     editorVerificationCache = null;
     releaseCancelledDestinationClose();
     instanceActive = false;
-    closeUserFeedback(true);
+    // A stale extension world may only close the card it still owns.
+    // The replacement world can use the same DOM ID.
+    if (preserveSharedUi) userFeedbackCard?.close(true);
+    else closeUserFeedback(true);
     closeFeedbackReasons?.();
     stopFollowUps?.();
     clearPickerJsonCapture();

@@ -27,6 +27,7 @@
   function createDelivery({ chrome, endpoint, headers = () => ({}), hasConsent, fetchImpl = (...args) => fetch(...args),
     now = Date.now, log = console.warn, timeoutMs = 8000, displayTimeoutMs = 2000 }) {
     let chain = Promise.resolve();
+    let displayGeneration = 0;
     const controllers = new Set();
     const report = reason => log("cap_context_user_feedback", { stage: "extension", reason });
     function serial(work) {
@@ -124,7 +125,9 @@
       }
     }
     function check(sender) {
+      const generation = displayGeneration;
       return serial(async () => {
+        if (generation !== displayGeneration) return { shown: false };
         const state = await read();
         if (!state) return { shown: false };
         await flush(state);
@@ -145,6 +148,8 @@
         // Reserve only local display ownership, not a database response.
         // A normal tab close leaves the server question pending.
         await save(state);
+        // Consent can be revoked while the local owner write is in flight.
+        if (generation !== displayGeneration) return { shown: false };
         try {
           const reply = await message(owner, { type: "SHOW_USER_FEEDBACK", feedback: state.feedback });
           if (reply?.shown === false) { delete state.owner; await save(state); }
@@ -181,6 +186,7 @@
       });
     }
     return { check, respond, clear: () => {
+      displayGeneration++;
       for (const controller of controllers) controller.abort();
       return serial(async () => { await chrome.storage.local.remove(STORAGE); return {}; });
     } };
