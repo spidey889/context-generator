@@ -5,6 +5,7 @@ const {
 } = require("./request-security");
 const { validateTelemetryRequest } = require("./telemetry-validation");
 const { consumeTelemetryRateLimit } = require("./telemetry-rate-limit");
+const { trafficFlags } = require("../backend/traffic");
 const { getHeader } = require("./request-validation");
 const { fromHeaders } = require("../supabase/functions/_shared/request-location");
 const RELAY_TIMEOUT_MS = 5000;
@@ -53,6 +54,8 @@ async function handler(req, res) {
     return res.status(429).json({ code: "telemetry_rate_limited", error: "Please retry telemetry later" });
   }
 
+  // Build a new private relay header. Never forward a client's traffic claims.
+  const flags = trafficFlags(req, rateLimit.usage);
   const controller = new AbortController();
   let timer;
   try {
@@ -64,6 +67,7 @@ async function handler(req, res) {
         "Content-Type": "application/json",
         apikey: upstreamKey,
         "X-Cap-Context-Relay": relaySecret,
+        ...(flags ? { "X-Cap-Traffic": flags } : {}),
         ...(getHeader(req, "x-check-feedback") === "1" && validation.payload.status === "succeeded" ? { "X-Check-Feedback": "1" } : {})
       },
       body: JSON.stringify(validation.payload.follow_up_count !== undefined || validation.payload.rating !== undefined || validation.payload.kind === "summary_feedback_check" ? validation.payload : { ...validation.payload, diagnostics: { version: 1, ...validation.payload.diagnostics,

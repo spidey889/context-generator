@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-29
 
+### Observe unusual backend traffic without blocking transfers
+
+- Use the existing diagnostics JSON for server-observed traffic flags. Keep non-store Chrome origins, installation spikes and global traffic separate so development builds and users caught in a busy minute are not labeled as abusers.
+- Summary counters run in the background. The telemetry relay reads short-lived markers alongside existing Redis limits. A missing monitor does not deny a transfer.
+- Deploy the SQL validator before the Edge handler. The Vercel header is ignored by older handlers. No extension update, table, column or backfill.
+
 ### Expand source summaries without changing what gets copied
 
 - All full source copy boxes use the compact V11 layout with the destination logo and name. Expand resizes the same read-only field. Copy still uses the complete prepared text.

@@ -180,6 +180,34 @@ clockTest("relay times out both stalled headers and stalled error bodies before 
   }
 });
 
+test("only the relay can attach traffic flags, and no raw origin reaches Edge", async t => {
+  relayEnv(t);
+  const edge = await edgeHarness();
+  const forwarded = [];
+  global.fetch = async (url, options) => {
+    forwarded.push(JSON.stringify(options));
+    return edge.handler(new Request(url, options));
+  };
+  const send = async (origin, body = payload()) => {
+    const res = response();
+    await relay({ method: "POST", body, headers: { "content-type": "application/json",
+      "x-cap-context-client": "cap-context-extension/1", "x-cap-traffic": "global_summary_spike", origin } }, res);
+    return res.code;
+  };
+  for (const origin of ["chrome-extension://lpkaciijlhckkdhbgidbjfkldigghnjf", "moz-extension://abcd-1234", "", "null"]) {
+    assert.equal(await send(origin), 204);
+    assert.equal(edge.calls.at(-1).args.p_diagnostics.traffic, undefined);
+  }
+  const unpacked = "chrome-extension://" + "a".repeat(32);
+  assert.equal(await send(unpacked), 204);
+  assert.deepEqual(edge.calls.at(-1).args.p_diagnostics.traffic, { other_chrome: true });
+  assert.ok(forwarded.every(request => !request.includes(unpacked) && !request.includes("global_summary_spike")));
+  assert.equal(await send(unpacked, payload({ diagnostics: { version: 1, traffic: { other_chrome: true } } })), 400);
+  const result = await edge.send(payload(), { "x-cap-traffic": "global_summary_spike,unexpected,install_telemetry_spike" });
+  assert.equal(result.status, 204);
+  assert.deepEqual(edge.calls.at(-1).args.p_diagnostics.traffic, { global_summary_spike: true, install_telemetry_spike: true });
+});
+
 test("distributed limiter is atomic across invocation state, hashes identifiers and expires every budget", async () => {
   const counts = new Map(), commands = [];
   const env = { KV_REST_API_URL: "https://example.invalid/redis", KV_REST_API_TOKEN: "test-private-redis-key", TELEMETRY_RELAY_SECRET: RELAY_KEY };

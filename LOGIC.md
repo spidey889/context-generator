@@ -315,6 +315,21 @@ A native insertion that emits a trusted input event in its composer and passes r
 
 ## Telemetry and local receipts
 
+### Traffic flags
+
+Only the private relay supplies `transfers.diagnostics.traffic`. Missing flags mean no observation was saved. They do not certify the client. Inspect recent flagged attempts with:
+
+```sql
+select attempted_at, attempt_id, diagnostics->'traffic' as traffic
+from public.transfers where diagnostics ? 'traffic'
+order by attempted_at desc limit 50;
+```
+
+- `other_chrome` means the report's Chrome origin differs from the Store ID. Unpacked development builds count too. Firefox and missing origins are not classified. Never infer a fork from this alone.
+- `install_telemetry_spike` starts at 60 admitted relay requests per installation in a UTC minute. `global_telemetry_spike` starts at 300 across the shared telemetry and notice budget.
+- `global_summary_spike` and `global_multipart_spike` flag service-wide traffic reaching 30 ordinary or 100 multipart requests in a UTC minute. These include retries, parts and final merges. The signals stay visible for two minutes. A global flag describes conditions at report time, not the behavior of that user.
+- Counters are best effort. Production Vercel records threshold crossings and non-store Chrome summary requests even without transfer telemetry. Only accepted transfer reports can persist flags in Supabase. No synthetic rows or extra database writes. No extension IDs, IPs or text in the flags. No change to rate limits or permissions.
+
 The relay and Edge accept `extension_version` as the historical Store version `40` or three numeric manifest components such as `40.0.1`. Both reject text suffixes before writing telemetry.
 
 **Start with one attempt ID.** [Client diagnostics](extension/transfer-diagnostics.js) → [worker outbox](extension/background.js) → [Vercel relay](api/telemetry.js) → [Supabase Edge](supabase/functions/transfer-telemetry/handler.mjs) → [SQL migrations](supabase/migrations/). The backend host is `context-generator-five.vercel.app`. The Supabase project is `cap-context-telemetry`.
