@@ -2082,8 +2082,8 @@ async function verifyDraftTransfer({ sourceSession, devToolsPort, origin, state,
   const sourceBox = await waitFor(() => readBox(sourceSession), "the source's original copy box");
   assert.equal(destinationBox.title, "Your draft is safe");
   assert.equal(destinationBox.variant, "draft");
-  assert.equal(sourceBox.title, "Context is ready to copy");
-  assert.equal(sourceBox.variant, "default");
+  assert.equal(sourceBox.title, "Your summary is ready");
+  assert.equal(sourceBox.variant, "source");
   assert.equal(sourceBox.text, SUMMARY_TEXT);
   assert.equal(destinationBox.text, sourceBox.text);
   assert.equal(sourceBox.preview, sourceBox.text, "The source retains its original complete text box.");
