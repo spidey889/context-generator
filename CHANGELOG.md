@@ -6,11 +6,6 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2026-12-29
 
-### Hide the orb for a browser session
-
-- The Cap Context toolbar icon's right-click menu hides the composer orb across open and new supported chats, with **Show orb** in the same menu. Left-click still opens the transfer picker.
-- Keep the choice in browser session storage so the orb starts visible after the browser restarts.
-
 ### Personal transfer replay experiment
 
 - Replaced the separate test folder with reversible script registration in the existing unpacked extension. Reloading preserves the extension identity, settings and permissions. Release checks reject an enabled checkout.

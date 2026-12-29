@@ -26,7 +26,7 @@ const code = new vm.Script(
   + sliceBetween("  const userTurnRoleSelectors = ", "  const authoredTurnBoundarySelector = ")
   + sliceBetween("  const GENERIC_CONVERSATION_SELECTORS = [", "  const FALLBACK_CONVERSATION_ROOT_SELECTORS = [")
   + sliceBetween("  function getConversationCandidateSelector(", "  function getConversationTurns(")
-  + sliceBetween("  function remoteFeatureDisabled(", "  function removeInlineOrb(")
+  + sliceBetween("  function remoteFeatureDisabled(", "  function removeRemoteDisabledOrb(")
   + sliceBetween("  function updateTransferDiagnostics(", "  function markCaptureDone(")
   + sliceBetween("  function ensureLiveExtensionInstance(", "  function setTimeout(")
   + sliceBetween("  function checkTransferDeadline(", "  function createTransferTrace(")

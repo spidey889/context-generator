@@ -568,8 +568,6 @@
   remoteControlsReady.then(() => { remoteControlsReady = null; });
   let remoteControlsStorageListener = null;
   let remoteControlsRequest = 0, remoteControlsApplied = 0;
-  let sessionOrbHidden = false;
-  let sessionOrbVisibilityRequest = 0;
 
   function remoteFeatureDisabled(feature, ...platforms) {
     return globalThis.CapRemoteControls?.disabled(remoteControlConfig, feature, ...(platforms.length ? platforms : [currentPlatform.id])) || false;
@@ -586,7 +584,7 @@
       : currentPlatform.id === "chatgpt" ? chatGptJsonCaptureEnabled : networkJsonCaptureEnabled);
   }
 
-  function removeInlineOrb() {
+  function removeRemoteDisabledOrb() {
     const bubble = document.getElementById(BUBBLE_ID) || inlineBubble || transientComposerPlacement?.bubble;
     releaseClaudeInlineMount();
     releaseChatGptInlineMount();
@@ -601,32 +599,6 @@
     releaseComposerSurface();
   }
 
-  function applySessionOrbVisibility(hidden) {
-    if (!instanceActive || sessionOrbHidden === hidden) return;
-    sessionOrbHidden = hidden;
-    if (hidden) {
-      removeInlineOrb();
-      if (isDestinationSheetOpen()) {
-        destinationSheetWithoutOrb = true;
-        updateDestinationBackdropCutout();
-      }
-    }
-    if (floatingButtonObserver) scheduleFloatingButtonUpdate();
-  }
-
-  async function refreshSessionOrbVisibility() {
-    const request = ++sessionOrbVisibilityRequest;
-    let result, timer;
-    try {
-      result = await Promise.race([extensionRuntime.sendMessage({ type: "GET_SESSION_ORB_VISIBILITY" }),
-        new Promise(resolve => { timer = setTimeout(resolve, 1500); })]);
-    } catch { /* A failed read should leave the orb available by default. */ }
-    finally { clearTimeout(timer); }
-    // A menu click can deliver the new value while this startup reply is in flight.
-    if (request === sessionOrbVisibilityRequest && (typeof result?.hidden === "boolean" || sessionOrbHidden === null))
-      applySessionOrbVisibility(result?.hidden === true);
-  }
-
   function applyRemoteControls(value) {
     const config = globalThis.CapRemoteControls?.validate(value);
     if (!instanceActive || !config || JSON.stringify(config) === JSON.stringify(remoteControlConfig)) return;
@@ -639,7 +611,7 @@
         showErrorOverlay(remoteDisabledError());
       }
     }
-    if (remoteFeatureDisabled("transfers") || remoteFeatureDisabled("inlineOrb")) removeInlineOrb();
+    if (remoteFeatureDisabled("transfers") || remoteFeatureDisabled("inlineOrb")) removeRemoteDisabledOrb();
     scheduleFloatingButtonUpdate();
   }
 
@@ -691,7 +663,6 @@
   let destinationSheetPreloadScheduled = false;
   let incomingPickerWarmupPending = false;
   let destinationSheetPathname = null;
-  let destinationSheetWithoutOrb = false;
   let pickerJsonCapture = null;
   let pendingJsonCapture = Promise.resolve();
   let chatGptDebugSequence = 0;
@@ -979,12 +950,6 @@
   }
 
   function handleRuntimeMessage(message, _sender, sendResponse) {
-    if (message?.type === "SESSION_ORB_VISIBILITY_CHANGED" && _sender?.id === extensionRuntime.id && typeof message.hidden === "boolean") {
-      sessionOrbVisibilityRequest++;
-      applySessionOrbVisibility(message.hidden);
-      sendResponse({ ok: true });
-      return false;
-    }
     if (message?.type === "STOP_FOLLOW_UP_OBSERVATION" && _sender?.id === extensionRuntime.id) {
       stopFollowUps?.();
       feedbackState = null;
@@ -7506,13 +7471,10 @@
 
   function ensureFloatingButton(recalculationReason = "direct") {
     if (remoteFeatureDisabled("transfers") || remoteFeatureDisabled("inlineOrb")) {
-      removeInlineOrb();
+      removeRemoteDisabledOrb();
       return null;
     }
     const input = findPlatformInput();
-    if (input) maybeRequestUserNotice(input);
-    // Wait for the initial session read to avoid flashing a hidden orb on reload.
-    if (sessionOrbHidden !== false) return null;
     const existingBubble = document.getElementById(BUBBLE_ID) || inlineBubble || transientComposerPlacement?.bubble || null;
     if (!input) {
       if (currentPlatform.id === "claude" && retainClaudeInlineMount(existingBubble, null)) return existingBubble;
@@ -7531,6 +7493,7 @@
       releaseComposerSurface();
       return existingBubble;
     }
+    maybeRequestUserNotice(input);
     const bubble = existingBubble || createFloatingButton();
     if (currentPlatform.id === "claude") {
       // Claude stays inline through send/docking; unmatched owners hide until remount.
@@ -9312,7 +9275,6 @@
     sheet.style.display = "block";
     sheet.style.pointerEvents = "auto";
     destinationSheetPathname = window.location.pathname;
-    destinationSheetWithoutOrb = sessionOrbHidden !== false && !document.getElementById(BUBBLE_ID);
     delete sheet.contextGeneratorOpeningPosition;
     resetDestinationTiles(sheet);
     positionDestinationSheet(sheet, pointer);
@@ -9363,7 +9325,6 @@
     const selectionOwnsCapture = isRunning && activeTransferTrace && pickerJsonCapture?.trace === activeTransferTrace;
     if (!preserveBackdrop && !selectionOwnsCapture) clearPickerJsonCapture();
     destinationSheetPathname = null;
-    destinationSheetWithoutOrb = false;
     const sheet = document.getElementById(DESTINATION_SHEET_ID);
     const backdrop = document.getElementById(DESTINATION_SHEET_BACKDROP_ID);
     const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -13593,7 +13554,7 @@
 
   function scheduleFloatingButtonUpdate(reason = "unspecified") {
     if (floatingButtonMonitoringDisabled) return;
-    if (isDestinationSheetOpen() && !shouldPreserveClaudePicker() && !invalidateInlinePicker() && !destinationSheetWithoutOrb) return;
+    if (isDestinationSheetOpen() && !shouldPreserveClaudePicker() && !invalidateInlinePicker()) return;
     pendingFloatingButtonReasons.add(normalizeFloatingButtonUpdateReason(reason));
     if (floatingButtonFrame) return;
     floatingButtonFrame = requestAnimationFrame(() => {
@@ -13601,7 +13562,7 @@
       const recalculationReason = [...pendingFloatingButtonReasons].sort().join("+") || "unspecified";
       pendingFloatingButtonReasons.clear();
       if (floatingButtonMonitoringDisabled) return;
-      if (isDestinationSheetOpen() && !shouldPreserveClaudePicker() && !invalidateInlinePicker() && !destinationSheetWithoutOrb) return;
+      if (isDestinationSheetOpen() && !shouldPreserveClaudePicker() && !invalidateInlinePicker()) return;
       try {
         ensureFloatingButton(recalculationReason);
         refreshOrbBackdropCutouts();
@@ -13621,15 +13582,12 @@
     // Layout and transient discovery loss must not dismiss Claude's picker.
     // Once a tile starts transfer, freeze geometry until the handoff owns it.
     if (currentPlatform.id === "claude" && isDestinationSheetOpen() && (isRunning || shouldPreserveClaudePicker())) return false;
-    if ((currentPlatform.id === "claude" || destinationSheetWithoutOrb) &&
-        destinationSheetPathname !== null && destinationSheetPathname !== window.location.pathname) {
+    if (currentPlatform.id === "claude" && destinationSheetPathname !== null && destinationSheetPathname !== window.location.pathname) {
       // Route ownership survives a composer gap, when no mount remains to
       // compare. Never leave an old chat's picker over the next conversation.
       hideDestinationSheet({ restoreFocus: false });
       return true;
     }
-    // A toolbar picker opened while the orb is hidden has no inline mount to own it.
-    if (isDestinationSheetOpen() && destinationSheetWithoutOrb) return false;
     const input = findPlatformInput();
     const isClaude = currentPlatform.id === "claude";
     const toolbar = isClaude ? findClaudeInlineToolbar(input) : currentPlatform.id === "chatgpt"
@@ -13744,15 +13702,7 @@
   }
 
   function startFloatingButtonMonitoring() {
-    if (floatingButtonObserver) {
-      floatingButtonObserver.disconnect();
-    } else {
-      sessionOrbHidden = null;
-      void refreshSessionOrbVisibility();
-      addOwnedEventListener(window, "pageshow", event => {
-        if (event.persisted) void refreshSessionOrbVisibility();
-      });
-    }
+    if (floatingButtonObserver) floatingButtonObserver.disconnect();
     floatingButtonObserver = createOwnedObserver(MutationObserver, (mutations) => {
       if (floatingButtonMonitoringDisabled) return;
       if (mutations.every(isOwnDomMutation)) return;
