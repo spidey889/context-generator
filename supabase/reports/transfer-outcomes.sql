@@ -25,6 +25,7 @@ SELECT day, count(t.attempt_id) AS attempts,
        count(*) FILTER (WHERE delivery_outcome = 'failed') AS failed,
        count(*) FILTER (WHERE delivery_outcome = 'manual_copy') AS manual_copy,
        count(*) FILTER (WHERE delivery_outcome = 'started') AS started,
+       count(*) FILTER (WHERE delivery_outcome = 'text_box') AS text_box,
        count(*) FILTER (WHERE copy_confirmed IS TRUE) AS copied
 FROM days LEFT JOIN outcomes t
   ON t.attempted_at >= (day::timestamp AT TIME ZONE 'Asia/Kolkata')
