@@ -187,6 +187,7 @@ async function handleValidated(req, res, validation, providerLog, trace) {
     return res.status(trace.status(503)).json({ code: "summary_unavailable", error: "Large summary service is unavailable", providerFailures });
   }
   if (!consumeRateLimit(req)) { res.setHeader("Retry-After", "60"); return res.status(trace.status(429)).json({ code: "rate_limited", error: "Please retry later" }); }
+  require("../backend/traffic").observeSummary(req, "multipart");
   // Only requests admitted by the existing rate limiter may create receipts.
   trace.accept();
   const part = validation.large.phase === "part";

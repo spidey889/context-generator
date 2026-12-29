@@ -473,6 +473,9 @@ async function main() {
         checks += await require("./check-multipart-server-db").checkMultipartServer(db,sql);
       } else if (name.endsWith("_request_location_diagnostics.sql")) {
         checks += await require("./check-request-location-db.js").checkRequestLocation(db, sql);
+      } else if (name.endsWith("_traffic_diagnostics.sql")) {
+        await db.exec(sql);
+        checks += await require("./check-traffic-db.js").checkTraffic(db);
       } else await db.exec(sql);
     }
     const transfer = await one("select * from public.transfers where status='succeeded' limit 1");

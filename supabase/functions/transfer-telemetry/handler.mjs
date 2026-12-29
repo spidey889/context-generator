@@ -60,6 +60,17 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
       payload.diagnostics = { ...payload.diagnostics, location: safe };
     }
 
+    // Only ordinary transfer reports own diagnostics. Earlier Edge versions
+    // simply ignore this private header during a staggered rollout.
+    if (payload?.status && !serverEvent) {
+      const flags = request.headers.get("x-cap-traffic")?.split(",") || [];
+      const traffic = {};
+      for (const name of ["other_chrome", "install_telemetry_spike", "global_telemetry_spike", "global_summary_spike", "global_multipart_spike"]) {
+        if (flags.includes(name)) traffic[name] = true;
+      }
+      if (Object.keys(traffic).length) payload.diagnostics = { version: 1, ...payload.diagnostics, traffic };
+    }
+
     const signingSecret = getEnv("TELEMETRY_SIGNING_KEY");
     if (payload?.summary_proof !== undefined && (!signingSecret || new TextEncoder().encode(signingSecret).length < 32)) {
       report("signing_not_configured");

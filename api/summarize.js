@@ -205,6 +205,7 @@ async function handler(req, res) {
     });
   }
 
+  require("../backend/traffic").observeSummary(req, "summary");
   const releaseSlot = acquireRequestSlot();
   if (!releaseSlot) {
     res.setHeader("Retry-After", "5");
