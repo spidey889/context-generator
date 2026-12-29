@@ -27,10 +27,11 @@ async function checkTransferOutcomesReport(db) {
         .map(([key, value]) => [key, Number(value)]));
     };
     const before = await daily();
-    const write = (n, { status = "failed", reason = "user_cancelled", events = [] } = {}) => db.query(
+    const write = (n, { status = "failed", reason = "user_cancelled", events = [], draft = false } = {}) => db.query(
       "select public.record_transfer_event($1::uuid,$2,$3::timestamptz,'deepseek','chatgpt',9612,$4,$5,$6,'40.0.4',false,null,null,null,null,$7::jsonb)",
       [id(n), install, now, status, status === "succeeded" ? "completed" : "paste_started",
-        status === "failed" ? reason : null, JSON.stringify({ version: 1, recovery_events: events })]);
+        status === "failed" ? reason : null, JSON.stringify({ version: 1, recovery_events: events, ...(draft ? { error_code: "editor_has_draft", draft_present: true,
+          events: [{ event: "local_fallback", at_ms: 100, code: "editor_has_draft" }] } : {}) })]);
     const dialog = { ...copied, surface: "dialog", stop_confirmed: undefined };
     const native = { ...dialog, method: "native", side: "destination" };
     const notice = { ...dialog, surface: "copy_notice", side: "destination" };
@@ -48,6 +49,8 @@ async function checkTransferOutcomesReport(db) {
       [{ events: [{ ...dialog, method: "manual_selection" }] }, "failed", null],
       [{ status: "started" }, "started", null],
       [{ reason: "paste_failed", events: [dialog, native, notice] }, "failed", true],
+      [{ reason: "paste_failed", draft: true }, "text_box", null],
+      [{ reason: "paste_failed", draft: true, events: [dialog] }, "text_box", true],
       [{}, "failed", null]
     ];
     for (let i=0; i<variants.length; i++) await write(i+1, variants[i][0]);
@@ -63,13 +66,13 @@ async function checkTransferOutcomesReport(db) {
     const after = await daily();
     equal(Object.fromEntries(Object.entries(after).map(([key,value]) => [key,value-before[key]])), {
       attempts: variants.length,
-      succeeded: 2, failed: 9, manual_copy: 2, started: 1, copied: 7
+      succeeded: 2, failed: 9, manual_copy: 2, started: 1, text_box: 2, copied: 8
     });
     const failures = (await db.query(ctes + drills[0])).rows;
     const copies = (await db.query(ctes + drills[1])).rows;
     const user = (await db.query("select user_no from public.users where install_id=$1",[install])).rows[0].user_no;
     equal(failures.filter(row => row.user_no === user).length, 9);
-    equal(copies.filter(row => row.user_no === user).length, 7);
+    equal(copies.filter(row => row.user_no === user).length, 8);
   } finally { await db.exec("rollback;"); }
   return checks;
 }

@@ -357,7 +357,7 @@ Older clients and queued reports without diagnostics remain accepted.
 
 ### Operator reports and failure watchers
 
-Use the canonical read-only [transfer outcome report](../supabase/reports/transfer-outcomes.sql). The daily query distinguishes automatic paste success, confirmed manual takeover, other failures and pending attempts. Copy counts are independent: one observed successful clipboard/native write per attempt, even if several copy buttons were pressed. Only a source handoff copy with confirmed automatic stop can turn a cancellation into the report label `manual_copy`. A genuine failure followed by a copy, or any cancellation without that stop proof, keeps its original delivery outcome. Raw statuses, counters, and diagnostics do not change.
+Use the canonical read-only [transfer outcome report](../supabase/reports/transfer-outcomes.sql). The daily query distinguishes automatic paste success, confirmed manual takeover, other failures, pending attempts and `text_box` (a copy box shown for an existing draft, not a confirmed copy). Copy counts are independent: one observed successful clipboard/native write per attempt, even if several copy buttons were pressed. Only a source handoff copy with confirmed automatic stop can turn a cancellation into the report label `manual_copy`. A genuine failure followed by a copy, or any cancellation without that stop proof, keeps its original delivery outcome. Raw statuses, counters, and diagnostics do not change.
 
 For failure triage (including automated issue filing), keep the report's CTEs and replace its final SELECT with:
 
