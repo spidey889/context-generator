@@ -6,7 +6,7 @@ async function checkTransferOutcomesReport(db) {
   const report = fs.readFileSync(path.join(__dirname, "../supabase/reports/transfer-outcomes.sql"), "utf8");
   // Execute the exact shipped report and its documented drill-downs.
   const ctes = report.slice(0, report.indexOf("-- Daily totals"));
-  const docs = fs.readFileSync(path.join(__dirname, "../docs/transfer-diagnostics.md"), "utf8");
+  const docs = fs.readFileSync(path.join(__dirname, "../docs/transfer-diagnostics.md"), "utf8").replace(/\r\n/g, "\n");
   const drills = [...docs.matchAll(/```sql\n([\s\S]*?)\n```/g)].map(match => match[1])
     .filter(query => query.includes("from outcomes\n"));
   assert.equal(drills.length, 2);
