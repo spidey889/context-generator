@@ -800,6 +800,7 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
   innerWidth = 1280,
   innerHeight = 720,
   runtimeSendMessage = async () => ({ ok: true }),
+  readSessionOrbVisibility = async () => ({ hidden: false }),
   clipboardWrite = null,
   userAgent = "Chrome",
   online,
@@ -940,7 +941,7 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
           if (index >= 0) runtimeMessageListeners.splice(index, 1);
         }
       },
-      sendMessage: runtimeSendMessage,
+      sendMessage: message => message.type === "GET_SESSION_ORB_VISIBILITY" ? readSessionOrbVisibility() : runtimeSendMessage(message),
       getURL: (assetPath) => `chrome-extension://test/${assetPath}`
     }
   };
@@ -4183,8 +4184,48 @@ clockTest("an open toolbar picker stays reachable when its viewport shrinks, the
   assert.ok(!messages.includes("PREPARE_DESTINATION"), "resize must not select a destination");
 });
 
+clockTest("session-hidden orb stays unmounted while the toolbar picker remains usable", async () => {
+  const composer = inlineChatGptFixture();
+  const initialVisibility = Promise.withResolvers();
+  const hooks = loadPlatformContent(Object.values(composer), "chatgpt.com", {
+    readSessionOrbVisibility: () => initialVisibility.promise
+  });
+  installRecoveryDialogDom(hooks);
+  hooks.startFloatingButtonMonitoring();
+  const paint = () => hooks.animationFrameCallbacks.splice(0).forEach(callback => callback());
+  const orb = () => hooks.document.getElementById("context-generator-bubble");
+  const send = message => hooks.runtimeMessageListeners[0](message, { id: "cap-context-test" }, () => {});
+  paint();
+  assert.equal(orb(), null, "do not flash an orb while reading the session");
+
+  send({ type: "SESSION_ORB_VISIBILITY_CHANGED", hidden: true });
+  initialVisibility.resolve({ hidden: false });
+  await new Promise(setImmediate);
+  paint();
+  assert.equal(orb(), null, "a stale reply cannot undo a newer menu click");
+
+  send({ type: "OPEN_DESTINATION_PICKER" });
+  const sheet = hooks.document.getElementById("context-generator-destination-sheet");
+  assert.equal(sheet.getAttribute("aria-hidden"), "false");
+  hooks.dispatchWindowEvent("resize");
+  paint();
+  assert.equal(sheet.getAttribute("aria-hidden"), "false", "the hidden orb cannot invalidate the toolbar picker");
+  hooks.navigate("/c/next");
+  hooks.dispatchWindowEvent("resize");
+  paint();
+  assert.equal(sheet.getAttribute("aria-hidden"), "true", "the picker still closes when the chat changes");
+  assert.equal(orb(), null);
+
+  send({ type: "SESSION_ORB_VISIBILITY_CHANGED", hidden: false });
+  paint();
+  assert.equal(orb()?.parentElement, composer.right);
+  send({ type: "SESSION_ORB_VISIBILITY_CHANGED", hidden: true });
+  paint();
+  assert.equal(orb(), null, "the mounted orb is removed immediately");
+});
+
 for (const [platform, host] of [["chatgpt", "chatgpt.com"], ["gemini", "gemini.google.com"], ["grok", "grok.com"], ["deepseek", "chat.deepseek.com"]]) {
-  clockTest(`${platform} inline orb picker survives a window resize but not a chat change`, () => {
+  clockTest(`${platform} inline orb picker survives a window resize but not a chat change`, async () => {
     const f = platform === "chatgpt" ? inlineChatGptFixture() : inlineProviderFixture(platform);
     const messages = [];
     const h = loadPlatformContent(Object.values(f), host, { runtimeSendMessage: async message => {
@@ -4194,6 +4235,7 @@ for (const [platform, host] of [["chatgpt", "chatgpt.com"], ["gemini", "gemini.g
     // These install the actual listeners in production startup order.
     h.startFloatingButtonMonitoring();
     h.scheduleDestinationSheetPreload();
+    await new Promise(setImmediate);
     const paint = () => h.animationFrameCallbacks.splice(0).forEach(callback => callback());
     paint();
     const bubble = h.document.getElementById("context-generator-bubble");
@@ -4223,7 +4265,7 @@ for (const [platform, host] of [["chatgpt", "chatgpt.com"], ["gemini", "gemini.g
   });
 }
 
-clockTest("toolbar opening before the first composer placement survives its queued frame", () => {
+clockTest("toolbar opening before the first composer placement survives its queued frame", async () => {
   const f = inlineChatGptFixture();
   const hooks = loadPlatformContent(Object.values(f));
   hooks.document.createElement = () => new FakeElement();
@@ -4236,6 +4278,7 @@ clockTest("toolbar opening before the first composer placement survives its queu
     hooks.registerElementId(id, new FakeElement({ attrs: { id } }));
   }
   hooks.startFloatingButtonMonitoring();
+  await new Promise(setImmediate);
   assert.equal(bubble.parentElement, null, "toolbar message arrives before the scheduled mount");
   let response;
   hooks.runtimeMessageListeners[0]({ type: "OPEN_DESTINATION_PICKER" }, {}, result => { response = result; });
@@ -9443,8 +9486,9 @@ function openClaudePickerFixture() {
   return { ...f, hooks, bubble, sheet, backdrop, paint };
 }
 
-clockTest("Claude picker stays open at its original position through reflow, resize, remounts and composer loss", () => {
+clockTest("Claude picker stays open at its original position through reflow, resize, remounts and composer loss", async () => {
   const f = openClaudePickerFixture(), { hooks, sheet, bubble, paint } = f;
+  await new Promise(setImmediate);
   const position = () => ({ left: sheet.style.left, top: sheet.style.top, origin: sheet.style.transformOrigin });
   const openingPosition = position();
   bubble.getBoundingClientRect = () => ({ left: 600, right: 636, top: 180, bottom: 216, width: 36, height: 36 });

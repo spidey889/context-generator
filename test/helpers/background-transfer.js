@@ -28,7 +28,8 @@ function loadBackgroundForTransferTest({
   cryptoImpl = null,
   remoteConfig = null,
   remoteRefresh = null,
-  remoteClient = null
+  remoteClient = null,
+  orbSession = null
 } = {}) {
   let messageListener = null;
   let toolbarClickListener = null;
@@ -78,6 +79,7 @@ function loadBackgroundForTransferTest({
         create: () => {},
         onAlarm: { addListener: listener => { lifecycle.alarm = listener; } }
       },
+      ...(orbSession ? { contextMenus: orbSession.menus } : {}),
       runtime: {
         id: "cap-context-test",
         setUninstallURL,
@@ -91,6 +93,7 @@ function loadBackgroundForTransferTest({
       },
       scripting: { executeScript: async options => { operations.injected.push(options); return executeScriptImpl?.(options); } },
       storage: {
+        ...(orbSession ? { session: orbSession.storage } : {}),
         local: {
           get: async () => noticeStorage || ({}),
           set: async values => { if (noticeStorage) Object.assign(noticeStorage, values); }
@@ -118,7 +121,7 @@ function loadBackgroundForTransferTest({
           if (created) return created.tab;
           throw new Error(`No tab with id: ${tabId}`);
         },
-        query: async () => [],
+        query: async () => orbSession?.tabs || [],
         sendMessage: async (tabId, message, options) => {
           if (message.type === "CANCEL_TRANSFER") operations.cancellationOrder.push("notify");
           operations.sent.push({ tabId, message });

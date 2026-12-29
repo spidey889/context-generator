@@ -770,6 +770,56 @@ test("expanded capacity fallback preserves owner cancellation and the original d
   }
 });
 
+test("toolbar orb menu hides across supported tabs until restored or the browser session ends", async () => {
+  const items = new Map();
+  const saved = {};
+  let clickMenu;
+  const sourceTab = { id: 31, url: "https://chatgpt.com/c/test", status: "complete" };
+  const orbSession = {
+    menus: {
+      onClicked: { addListener: listener => { clickMenu = listener; } },
+      create(item, callback) { items.set(item.id, item); callback(); },
+      async update(id, changes) {
+        if (!items.has(id)) throw new Error("missing menu");
+        Object.assign(items.get(id), changes);
+      }
+    },
+    storage: { get: async () => saved, set: async change => Object.assign(saved, change) },
+    tabs: [sourceTab, { id: 32, url: "https://claude.ai/chat/test" }, { id: 33, url: "https://example.com/" }]
+  };
+  const sender = { id: "cap-context-test", frameId: 0, tab: sourceTab };
+  const read = worker => worker.request({ type: "GET_SESSION_ORB_VISIBILITY" }, sender);
+  const changes = worker => worker.operations.sent.filter(entry => entry.message.type === "SESSION_ORB_VISIBILITY_CHANGED");
+  let worker = loadBackgroundForTransferTest({ sourceTab, orbSession });
+  worker.lifecycle.installed();
+  await new Promise(setImmediate);
+  const [item] = items.values();
+  assert.equal(item.title, "Hide orb for this session");
+  assert.deepEqual([...item.contexts], ["action"]);
+  assert.equal((await read(worker)).hidden, false);
+
+  await clickMenu({ menuItemId: item.id });
+  assert.equal(item.title, "Show orb");
+  assert.equal((await read(worker)).hidden, true);
+  assert.deepEqual(changes(worker).map(({ tabId, message }) => [tabId, message.hidden]), [[31, true], [32, true]]);
+  await worker.clickToolbar(sourceTab);
+  assert.equal(worker.operations.sent.at(-1).message.type, "OPEN_DESTINATION_PICKER");
+
+  worker = loadBackgroundForTransferTest({ sourceTab, orbSession });
+  assert.equal((await read(worker)).hidden, true, "worker suspension keeps the preference");
+  await clickMenu({ menuItemId: item.id });
+  assert.equal(item.title, "Hide orb for this session");
+  assert.deepEqual(changes(worker).map(({ tabId, message }) => [tabId, message.hidden]), [[31, false], [32, false]]);
+  await clickMenu({ menuItemId: item.id });
+
+  orbSession.storage = { get: async () => ({}) };
+  worker = loadBackgroundForTransferTest({ sourceTab, orbSession });
+  worker.lifecycle.startup();
+  await new Promise(setImmediate);
+  assert.equal(item.title, "Hide orb for this session");
+  assert.equal((await read(worker)).hidden, false, "a fresh browser session shows the orb");
+});
+
 test("toolbar opens the picker on supported tabs without starting a transfer or RUN badge", async () => {
   for (const url of ["https://chatgpt.com/c/source", "https://claude.ai/chat/source", "https://gemini.google.com/app/source", "https://grok.com/c/source", "https://chat.deepseek.com/a/chat/s/source"]) {
     const { clickToolbar, operations } = loadBackgroundForTransferTest();
