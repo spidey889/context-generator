@@ -923,7 +923,8 @@
       "context-generator-sign-in-backdrop",
       "context-generator-error-mark",
       "context-generator-fallback-modal",
-      "context-generator-user-feedback"
+      "context-generator-user-feedback",
+      "context-generator-feedback-reasons"
     ].forEach((id) => document.getElementById(id)?.remove());
   }
 
