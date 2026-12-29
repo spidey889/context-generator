@@ -278,7 +278,7 @@ test("first-install outage uses bundled defaults and a backward clock triggers a
   await future.client.refresh(); assert.equal(future.calls.length, 1);
 });
 
-test("the published controls are valid, bypass CDN caches and add no host or API permissions", () => {
+test("the published controls are valid, bypass CDN caches and preserve the extension permission allowlist", () => {
   const root = path.join(__dirname, "..");
   assert.notEqual(validate(require("../extension-controls.json")), null,
     "Emergency edits may intentionally disable features; CI must validate them without requiring enabled settings.");
@@ -287,7 +287,8 @@ test("the published controls are valid, bypass CDN caches and add no host or API
   for (const key of ["Cache-Control", "CDN-Cache-Control", "Vercel-CDN-Cache-Control"])
     assert.equal(headers.find(header => header.key === key).value, "no-store");
   const manifest = JSON.parse(fs.readFileSync(path.join(root, "extension/manifest.json")));
-  assert.deepEqual(manifest.permissions, ["alarms", "scripting", "storage"]);
+  // The toolbar orb toggle uses the native action menu.
+  assert.deepEqual(manifest.permissions, ["alarms", "contextMenus", "scripting", "storage"]);
   assert.equal(manifest.host_permissions.length, 6);
   assert.deepEqual(manifest.content_scripts.find(entry => entry.js.includes("platform-content.js")).js,
     ["transfer-diagnostics.js", "remote-controls.js", "platform-content.js"]);

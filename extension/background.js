@@ -31,6 +31,9 @@ const {
   wrappedProviderBytes, fitsSingleProviderRequest
 } = globalThis.CapSummaryRequestLimits;
 const PLATFORM_CONTENT_SCRIPT = "platform-content.js";
+const SESSION_ORB_MENU_ID = "toggle-session-orb";
+const SESSION_ORB_HIDDEN_KEY = "capSessionOrbHidden";
+let sessionOrbMenuWork = Promise.resolve();
 const SOURCE_MESSAGE_TIMEOUT_MS = 12000;
 const DESTINATION_MESSAGE_TIMEOUT_MS = 30000;
 const MESSAGE_RETRY_INTERVAL_MS = 120;
@@ -489,6 +492,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 initializeBackground({ workerWake: true });
 
 function initializeBackground({ workerWake = false } = {}) {
+  queueSessionOrbMenuWork(async () => updateSessionOrbMenu(await isSessionOrbHidden()));
   initializeRemoteControls();
   registerUninstallFeedback();
   injectIntoOpenSupportedTabs(workerWake);
@@ -1901,6 +1905,51 @@ async function setToolbarMessage(tabId, title = "Carry context to another AI") {
 
 chrome.action.onClicked.addListener(handleToolbarClick);
 
+async function isSessionOrbHidden() {
+  const stored = await chrome.storage.session?.get(SESSION_ORB_HIDDEN_KEY);
+  return stored?.[SESSION_ORB_HIDDEN_KEY] === true;
+}
+
+async function updateSessionOrbMenu(hidden) {
+  const title = hidden ? "Show orb" : "Hide orb for this session";
+  const updated = await new Promise(resolve => {
+    chrome.contextMenus.update(SESSION_ORB_MENU_ID, { title }, () => resolve(!chrome.runtime.lastError));
+  });
+  if (!updated) {
+    // Installation or browser startup can leave no native menu item to update.
+    await new Promise((resolve, reject) => {
+      chrome.contextMenus.create({ id: SESSION_ORB_MENU_ID, contexts: ["action"], title }, () => {
+        const error = chrome.runtime.lastError;
+        if (error) reject(new Error(error.message));
+        else resolve();
+      });
+    });
+  }
+}
+
+function queueSessionOrbMenuWork(work) {
+  if (!chrome.contextMenus || !chrome.storage.session) return;
+  // Keep the saved value, native label and page notifications ordered across clicks.
+  sessionOrbMenuWork = sessionOrbMenuWork.then(work).catch(() => {
+    console.debug("[Context Generator] Could not update session orb visibility.");
+  });
+  return sessionOrbMenuWork;
+}
+
+chrome.contextMenus?.onClicked.addListener(({ menuItemId }) => {
+  if (menuItemId !== SESSION_ORB_MENU_ID) return;
+  return queueSessionOrbMenuWork(async () => {
+    const hidden = !await isSessionOrbHidden();
+    await chrome.storage.session.set({ [SESSION_ORB_HIDDEN_KEY]: hidden });
+    const tabs = await chrome.tabs.query({});
+    await Promise.allSettled([
+      updateSessionOrbMenu(hidden),
+      ...tabs.filter(tab => Number.isInteger(tab.id) && getPlatformFromUrl(tab.url))
+        .map(tab => chrome.tabs.sendMessage(tab.id, { type: "SESSION_ORB_VISIBILITY_CHANGED", hidden }, { frameId: 0 }))
+    ]);
+  });
+});
+
 async function handleSummaryFeedback(message, sender) {
   if (sender?.id !== chrome.runtime.id || sender.frameId !== 0 || !Number.isInteger(sender.tab?.id)
       || !getPlatformFromUrl(sender.tab.url) || !TELEMETRY_DELIVERY_SCOPE) return false;
@@ -1956,6 +2005,11 @@ async function reportFollowUps(message, sender) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "GET_SESSION_ORB_VISIBILITY") {
+    if (sender?.id !== chrome.runtime.id || sender.frameId !== 0 || !getPlatformFromUrl(sender.url || sender.tab?.url)) return false;
+    isSessionOrbHidden().then(hidden => sendResponse({ hidden }), () => sendResponse({ hidden: false }));
+    return true;
+  }
   if (message?.type === "CLAIM_SUMMARY_FEEDBACK" || message?.type === "RATE_SUMMARY" || message?.type === "SUMMARY_REASONS") {
     handleSummaryFeedback(message, sender).then(ok => sendResponse({ ok }), () => sendResponse({ ok: false }));
     return true;
