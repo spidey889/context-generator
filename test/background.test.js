@@ -7,6 +7,7 @@ const { clockTest } = require("./helpers/clock");
 const { loadBackgroundForTransferTest } = require("./helpers/background-transfer");
 
 const source = fs.readFileSync(path.join(__dirname, "..", "extension", "user-notices.js"), "utf8") + "\n"
+  + fs.readFileSync(path.join(__dirname, "..", "extension", "user-feedback.js"), "utf8") + "\n"
   + fs.readFileSync(path.join(__dirname, "..", "extension", "summary-request-limits.js"), "utf8") + "\n"
   + fs.readFileSync(path.join(__dirname, "..", "extension", "transfer-diagnostics.js"), "utf8") + "\n"
   + fs.readFileSync(path.join(__dirname, "..", "extension", "background.js"), "utf8");
@@ -125,11 +126,15 @@ test("remote notice requests accept only supported top-frame content scripts", a
     { ...sender, tab: { id: 1, url: "https://example.com/" } }]) {
     assert.equal(worker.message({ type: "CHECK_USER_NOTICES" }, invalid).ok, false);
     assert.equal(worker.message({ type: "DISMISS_USER_NOTICE", noticeId: "a".repeat(64) }, invalid).ok, false);
+    assert.equal(worker.message({ type: "CHECK_USER_FEEDBACK" }, invalid).ok, false);
+    assert.equal(worker.message({ type: "RESPOND_USER_FEEDBACK", reply: {} }, invalid).ok, false);
   }
   const reply = await worker.request({ type: "CHECK_USER_NOTICES" }, sender);
   assert.equal(reply.ok, true);
   assert.equal(reply.shown, false);
   assert.equal((await worker.request({ type: "DISMISS_USER_NOTICE", noticeId: "a".repeat(64) }, sender)).logged, false);
+  assert.equal((await worker.request({ type: "CHECK_USER_FEEDBACK" }, sender)).shown, false);
+  assert.equal((await worker.request({ type: "RESPOND_USER_FEEDBACK", reply: {} }, sender)).accepted, false);
 });
 
 test("production worker never imports the absent local preview dependency", () => {
@@ -794,7 +799,7 @@ test("toolbar repairs a missing receiver but rejects unsupported tabs and failed
   assert.deepEqual(repaired.operations.injected.map(item => [...item.files]), [
     ["json-capture-metrics-main.js", "chatgpt-fetch-main.js"],
     ["transfer-diagnostics.js", "json-capture-metrics.js", "chatgpt-json-capture.js"],
-    ["transfer-diagnostics.js", "remote-controls.js", "platform-content.js"]
+    ["transfer-diagnostics.js", "remote-controls.js", "user-feedback.js", "platform-content.js"]
   ], "repair must restore JSON before opening the picker");
   assert.deepEqual(repaired.operations.sent.map(entry => entry.message.type), ["OPEN_DESTINATION_PICKER", "OPEN_DESTINATION_PICKER"]);
   assert.equal(repaired.operations.created.length, 0);
@@ -2399,7 +2404,7 @@ for (const firstReply of ["missing receiver", "no response"]) {
     const result = await harness.sendMessageWhenReady(41, { type: firstReply === "no response" ? "CONTEXT_GENERATOR_PING" : "PASTE_CONTEXT" }, 1000, "Claude", trace);
     assert.equal(result.ok, true);
     assert.equal(calls, 2);
-    assert.deepEqual(JSON.parse(JSON.stringify(harness.operations.injected)), [{ target: { tabId: 41 }, files: ["transfer-diagnostics.js", "remote-controls.js", "platform-content.js"] }]);
+    assert.deepEqual(JSON.parse(JSON.stringify(harness.operations.injected)), [{ target: { tabId: 41 }, files: ["transfer-diagnostics.js", "remote-controls.js", "user-feedback.js", "platform-content.js"] }]);
     assert.deepEqual(Array.from(trace.marks, mark => mark.label), ["content script inject attempt", "tab ready/message response after inject"]);
     assert.equal(trace.marks.at(-1).detail.attempts, 1);
   });
@@ -2480,14 +2485,14 @@ test("JSON scripts reinstall in MAIN then isolated on the matching platform tabs
   ] });
   await new Promise(resolve => setTimeout(resolve, 0));
   const claude = injections.filter(item => item.target.tabId === 1);
-  assert.deepEqual(claude.map(item => [...item.files]), [["json-capture-metrics-main.js", "claude-fetch-main.js"], ["transfer-diagnostics.js", "json-capture-metrics.js", "claude-json-capture.js"], ["transfer-diagnostics.js", "remote-controls.js", "platform-content.js"]]);
+  assert.deepEqual(claude.map(item => [...item.files]), [["json-capture-metrics-main.js", "claude-fetch-main.js"], ["transfer-diagnostics.js", "json-capture-metrics.js", "claude-json-capture.js"], ["transfer-diagnostics.js", "remote-controls.js", "user-feedback.js", "platform-content.js"]]);
   assert.equal(claude[0].world, "MAIN");
   const chatgpt = injections.filter(item => item.target.tabId === 2);
-  assert.deepEqual(chatgpt.map(item => [...item.files]), [["json-capture-metrics-main.js", "chatgpt-fetch-main.js"], ["transfer-diagnostics.js", "json-capture-metrics.js", "chatgpt-json-capture.js"], ["transfer-diagnostics.js", "remote-controls.js", "platform-content.js"]]);
+  assert.deepEqual(chatgpt.map(item => [...item.files]), [["json-capture-metrics-main.js", "chatgpt-fetch-main.js"], ["transfer-diagnostics.js", "json-capture-metrics.js", "chatgpt-json-capture.js"], ["transfer-diagnostics.js", "remote-controls.js", "user-feedback.js", "platform-content.js"]]);
   assert.equal(chatgpt[0].world, "MAIN");
   for (const id of [3, 4, 5]) {
     const platform = injections.filter(item => item.target.tabId === id);
-    assert.deepEqual(platform.map(item => [...item.files]), [["json-capture-metrics-main.js", "network-json-data.js", "network-fetch-main.js"], ["transfer-diagnostics.js", "json-capture-metrics.js", "network-json-capture.js"], ["transfer-diagnostics.js", "remote-controls.js", "platform-content.js"]]);
+    assert.deepEqual(platform.map(item => [...item.files]), [["json-capture-metrics-main.js", "network-json-data.js", "network-fetch-main.js"], ["transfer-diagnostics.js", "json-capture-metrics.js", "network-json-capture.js"], ["transfer-diagnostics.js", "remote-controls.js", "user-feedback.js", "platform-content.js"]]);
     assert.equal(platform[0].world, "MAIN");
   }
 });

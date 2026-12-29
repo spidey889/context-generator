@@ -7,7 +7,7 @@ const os = require("node:os");
 const http = require("node:http");
 const { createHandler, noticeForUser } = require("../backend/user-notices");
 const { CdpSession, createSmokeExtension, startBrave, getTargets, waitFor,
-  waitForProcessExit, dispatchTrustedFixtureInput } = require("./run-extension-smoke");
+  waitForProcessExit, dispatchTrustedFixtureInput, serveEmptyUserFeedback } = require("./run-extension-smoke");
 
 async function run() {
   const entries = {}, requests = [], dismissals = [], ratings = [];
@@ -22,6 +22,7 @@ async function run() {
     }
   });
   const server = http.createServer(async (req, res) => {
+    if (serveEmptyUserFeedback(req, res)) return;
     if (req.url === "/api/user-notices") {
       const chunks = []; for await (const chunk of req) chunks.push(chunk);
       req.body = Buffer.concat(chunks).toString(); requests.push(JSON.parse(req.body));

@@ -848,9 +848,20 @@ function streamOversizedFixtureResponse(response, prefix, metrics, tailMegabytes
   schedule();
 }
 
-// Transfer fixtures have an empty notice inbox. Keep this separate from model
-// and telemetry counters; the dedicated notice smoke owns nonempty responses.
+// Transfer fixtures have no assigned feedback questions. Intercept only the
+// exact lookup route before generic POST handlers can count it as a summary.
+function serveEmptyUserFeedback(request, response) {
+  if (request.method !== "POST" || new URL(request.url, "http://127.0.0.1").pathname !== "/api/user-feedback") return false;
+  request.resume();
+  response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store", "Access-Control-Allow-Origin": "*" });
+  response.end(JSON.stringify({ feedback: null }));
+  return true;
+}
+
+// Transfer fixtures have empty optional prompt inboxes. Keep them separate
+// from model and telemetry counters; the dedicated notice smoke owns nonempty notices.
 function serveEmptyUserNotice(request, response) {
+  if (serveEmptyUserFeedback(request, response)) return true;
   if (request.method === "GET" && new URL(request.url, "http://127.0.0.1").pathname === "/extension-controls.json") {
     response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
     response.end(JSON.stringify(require("../extension/remote-controls").defaults()));
@@ -4881,4 +4892,4 @@ if (require.main === module) {
 }
 
 module.exports = { CdpSession, dispatchTrustedFixtureInput, waitForProcessExit, findBraveExecutable, createSmokeExtension, startBrave, getTargets, waitFor,
-  startFixtureServer, serveEmptyUserNotice, providerPlacementFixture, expectedChatGptConversation, SUMMARY_TEXT };
+  startFixtureServer, serveEmptyUserNotice, serveEmptyUserFeedback, providerPlacementFixture, expectedChatGptConversation, SUMMARY_TEXT };

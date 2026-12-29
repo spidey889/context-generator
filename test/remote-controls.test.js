@@ -290,5 +290,5 @@ test("the published controls are valid, bypass CDN caches and add no host or API
   assert.deepEqual(manifest.permissions, ["alarms", "scripting", "storage"]);
   assert.equal(manifest.host_permissions.length, 6);
   assert.deepEqual(manifest.content_scripts.find(entry => entry.js.includes("platform-content.js")).js,
-    ["transfer-diagnostics.js", "remote-controls.js", "platform-content.js"]);
+    ["transfer-diagnostics.js", "remote-controls.js", "user-feedback.js", "platform-content.js"]);
 });

@@ -806,6 +806,7 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
   storageSet = null,
   storageGet = null,
   remoteControls = false,
+  userFeedbackClient = null,
   onStorageListener = null,
   initialScript = COMPILED_PLATFORM_CONTENT_SCRIPT,
   beforeReceiver = null
@@ -948,6 +949,7 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
     ...(onStorageListener ? { onChanged: { addListener: onStorageListener, removeListener() {} } } : {}) };
   const sandbox = {
     ...(remoteControls ? { CapRemoteControls: require("../extension/remote-controls") } : {}),
+    ...(userFeedbackClient ? { CapUserFeedback: userFeedbackClient } : {}),
     TextEncoder,
     AbortController,
     navigator: { userAgent, ...(typeof online === "boolean" ? { onLine: online } : {}),
@@ -1598,10 +1600,12 @@ clockTest("invalidated page worlds retire on callbacks without deleting replacem
   for (const callback of ["event", "observer", "timer", "dom-ready"]) {
     const messages = [];
     const hooks = loadPlatformContent([], "claude.ai", { runtimeSendMessage: async message => { messages.push(message); return { ok: true }; } });
-    const replacement = new FakeElement({ attrs: { id: "context-generator-bubble" } });
     let removed = false, prevented = false;
-    replacement.remove = () => { removed = true; };
-    hooks.registerElementId(replacement.id, replacement);
+    for (const id of ["context-generator-bubble", "context-generator-user-feedback"]) {
+      const replacement = new FakeElement({ attrs: { id } });
+      replacement.remove = () => { removed = true; };
+      hooks.registerElementId(replacement.id, replacement);
+    }
     hooks.startFloatingButtonMonitoring();
     if (callback === "dom-ready") {
       const body = hooks.document.body;
@@ -11494,3 +11498,40 @@ for (const scenario of ["chatgpt focused", "deepseek background", "receiver gone
     }
   });
 }
+
+test("targeted feedback enters only an eligible visible page, never blocks the picker, and requeues on departure", async () => {
+  const feedback = { id: "9f5c59ec-8641-4ae1-bee5-dcdc939b020b", question: "Why transfer again?", options: ["Fresh chat"], allow_text: false };
+  const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
+  let closeCount = 0, active = false;
+  const client = { showCard: ({ feedback, onClose }) => {
+    active = true;
+    return { id: feedback.id, shown: () => active, close: () => { active = false; closeCount++; onClose(); } };
+  } };
+  const hooks = loadPlatformContent([editor], "chatgpt.com", { pathname: "/c/feedback-fixture", userFeedbackClient: client });
+  installRecoveryDialogDom(hooks);
+  const receive = (message, id = "cap-context-test") => new Promise(resolve =>
+    hooks.runtimeMessageListeners[0](message, { id }, resolve));
+  const offer = { type: "SHOW_USER_FEEDBACK", feedback };
+  const present = { type: "CHECK_USER_FEEDBACK_CARD", feedbackId: feedback.id };
+  try {
+    assert.equal((await receive(offer, "foreign")).shown, false);
+    hooks.setVisibility("hidden");
+    assert.equal((await receive(offer)).shown, false);
+    hooks.setVisibility("visible");
+    assert.equal((await receive(offer)).shown, true);
+    assert.equal((await receive(present)).shown, true);
+    assert.equal(hooks.showUserNotice({ id: "a".repeat(64), message: "Another notice" }), false);
+    hooks.toggleDestinationSheet();
+    assert.equal(closeCount, 1);
+    assert.equal((await receive(offer)).shown, false, "don't show over the open picker");
+    hooks.hideDestinationSheet({ immediate: true });
+    assert.equal((await receive(offer)).shown, true);
+    await receive({ type: "STOP_FOLLOW_UP_OBSERVATION" });
+    assert.equal((await receive(present)).shown, false, "consent revocation closes an already-visible card");
+    assert.equal(closeCount, 2);
+    assert.equal((await receive(offer)).shown, true);
+    hooks.setVisibility("hidden");
+    assert.equal((await receive(present)).shown, false);
+    assert.equal(closeCount, 3);
+  } finally { hooks.teardownContextGeneratorInstance(); }
+});

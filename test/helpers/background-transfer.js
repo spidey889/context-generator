@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-const source = ["user-notices.js", "summary-request-limits.js", "transfer-diagnostics.js", "background.js"]
+const source = ["user-notices.js", "user-feedback.js", "summary-request-limits.js", "transfer-diagnostics.js", "background.js"]
   .map(name => fs.readFileSync(path.join(__dirname, "..", "..", "extension", name), "utf8")).join("\n");
 const compiledTransferBackground = new vm.Script(`${source}\n;globalThis.__backgroundTestHooks = { getPlatformFromUrl, sendMessageWhenReady };`, {
   filename: "extension/background.js"

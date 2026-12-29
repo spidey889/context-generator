@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-28-feedback-initial-visit-v378";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-29-user-feedback-v379";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -7,6 +7,7 @@
   let userNoticeRequested = false;
   let userNoticeTimer = null;
   let userNoticeCheckedAt = 0;
+  let userFeedbackCard = null;
   const displayedUserNotices = new Set();
   let handoffUserCss = "";
   let handoffUserCssRequest = null;
@@ -839,6 +840,10 @@
     editorVerificationCache = null;
     releaseCancelledDestinationClose();
     instanceActive = false;
+    // A stale extension world may only close the card it still owns.
+    // The replacement world can use the same DOM ID.
+    if (preserveSharedUi) userFeedbackCard?.close(true);
+    else closeUserFeedback(true);
     closeFeedbackReasons?.();
     stopFollowUps?.();
     clearPickerJsonCapture();
@@ -917,7 +922,8 @@
       "context-generator-error-overlay",
       "context-generator-sign-in-backdrop",
       "context-generator-error-mark",
-      "context-generator-fallback-modal"
+      "context-generator-fallback-modal",
+      "context-generator-user-feedback"
     ].forEach((id) => document.getElementById(id)?.remove());
   }
 
@@ -953,10 +959,20 @@
     if (message?.type === "STOP_FOLLOW_UP_OBSERVATION" && _sender?.id === extensionRuntime.id) {
       stopFollowUps?.();
       feedbackState = null;
+      closeUserFeedback(true);
       closeFeedbackReasons?.();
       const card = document.getElementById("context-generator-error-overlay");
       if (card?.contextGeneratorFeedback) hideErrorOverlay(card, { immediate: true });
       sendResponse({ ok: true });
+      return false;
+    }
+    if (message?.type === "SHOW_USER_FEEDBACK" || message?.type === "CHECK_USER_FEEDBACK_CARD") {
+      let shown = false;
+      if (_sender?.id === extensionRuntime.id) {
+        if (message.type === "CHECK_USER_FEEDBACK_CARD") shown = userFeedbackCard?.id === message.feedbackId && userFeedbackCard.shown();
+        else try { shown = showUserFeedback(message.feedback); } catch {}
+      }
+      sendResponse({ shown: Boolean(shown) });
       return false;
     }
     if (message?.type === "SHOW_USER_NOTICE") {
@@ -9214,6 +9230,7 @@
   }
 
   function toggleDestinationSheet({ openOnly = false, pointer = null } = {}) {
+    closeUserFeedback(true);
     if (remoteFeatureDisabled("transfers")) {
       showErrorOverlay(remoteDisabledError());
       return;
@@ -10955,6 +10972,7 @@
   }
 
   function showOverlay(destinationId = null, { replacePicker = false, checkingSource = false, selectedTile = null, pressOrigin = null } = {}) {
+    closeUserFeedback(true);
     if (replacePicker) {
       if (pressOrigin) pendingHandoffOrigin = pressOrigin;
       else rememberDestinationSheetOrigin(selectedTile);
@@ -11645,7 +11663,7 @@
     const chatRoute = hasSavedSourceConversation() || DESTINATION_LANDING_PATHS[currentPlatform.id]?.includes(pathname);
     const notice = document.getElementById("context-generator-error-overlay");
     const copyBox = document.getElementById("context-generator-fallback-modal");
-    return !closeFeedbackReasons && instanceActive && chatRoute && document.visibilityState === "visible" && isEditorReady(input)
+    return !closeFeedbackReasons && !userFeedbackCard?.shown() && instanceActive && chatRoute && document.visibilityState === "visible" && isEditorReady(input)
       && !isRunning && !isDestinationSheetOpen() && !isHandoffOverlayVisible()
       && (!copyBox || copyBox.style.display === "none")
       && (!notice || notice.style.display === "none");
@@ -11867,9 +11885,32 @@
     userNoticeRequested = true;
     userNoticeCheckedAt = Date.now();
     // The worker shares its five-minute backend cache across tabs/restarts.
-    notifyBackground({ type: "CHECK_USER_NOTICES" }).catch(() => {}).finally(() => {
+    notifyBackground({ type: "CHECK_USER_NOTICES" }).catch(() => {}).then(() => {
+      if (globalThis.CapUserFeedback && !checkingFeedback && canShowUserNotice()) return notifyBackground({ type: "CHECK_USER_FEEDBACK" });
+    }).catch(() => {}).finally(() => {
       userNoticeRequested = false;
     });
+  }
+
+  function closeUserFeedback(immediate = false) {
+    userFeedbackCard?.close(immediate);
+    if (immediate) document.getElementById("context-generator-user-feedback")?.remove();
+  }
+
+  function showUserFeedback(feedback) {
+    if (!globalThis.CapUserFeedback || checkingFeedback || !canShowUserNotice()) return false;
+    const onVisibility = () => { if (document.visibilityState !== "visible") closeUserFeedback(true); };
+    userFeedbackCard = globalThis.CapUserFeedback.showCard({ document, feedback,
+      reducedMotion: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
+      requestFrame: requestAnimationFrame, delay: setTimeout,
+      onReply: reply => notifyBackground({ type: "RESPOND_USER_FEEDBACK", reply }),
+      onClose: () => {
+        userFeedbackCard = null;
+        removeOwnedEventListener(document, "visibilitychange", onVisibility);
+      }
+    });
+    if (userFeedbackCard) addOwnedEventListener(document, "visibilitychange", onVisibility);
+    return Boolean(userFeedbackCard);
   }
 
   function showUserNotice(notice) {
@@ -11890,6 +11931,7 @@
 
   function showErrorOverlay(error, copiedContext = null) {
     if (!ensureLiveExtensionInstance()) return;
+    closeUserFeedback(true);
     closeFeedbackReasons?.();
     const userNotice = copiedContext?.userNotice === true;
     const copyConfirmed = copiedContext?.copyConfirmed === true;
@@ -12624,6 +12666,7 @@
   function showFallbackModal(text, destinationName, isBackup = false, pasteUnconfirmed = false, draftPresent = false,
     { destinationCopy = false, sourceSignIn = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false, destinationClosed = false } = {}) {
     if (!ensureLiveExtensionInstance()) return false;
+    closeUserFeedback(true);
     // A new destination recovery owns the carry. A pending Copy again from an
     // older notice must not reopen its text over this dialog after rejection.
     const copyNotice = document.getElementById("context-generator-error-overlay");

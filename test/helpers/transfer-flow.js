@@ -59,6 +59,7 @@ function loadTransferFlow({ document, currentPlatform, ...overrides } = {}) {
     isHandoffOverlayVisible: () => false,
     // Motion belongs to the full-page/browser fixtures. These extracted flows
     // retain real capture/retry ownership while stubbing their UI boundaries.
+    closeUserFeedback() {},
     startHandoffActivityProgress() {}, stopHandoffActivityProgress() {},
     setTimeout: () => 1, setInterval: () => 1, clearTimeout() {}, clearInterval() {},
     notifyBackground: async () => ({ ok: true }), showDomCaptureEstimate() {},
