@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2027-01-01-local-500k-v381";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2027-01-01-wrapped-history-v382";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -2878,16 +2878,22 @@
     return turns.filter((turn) => isDetectedConversationMessage(turn)).length;
   }
 
+  function hasDestinationUserMarker(turn) {
+    if (turn.role !== "User" || !["claude", "grok", "deepseek"].includes(currentPlatform.id)) return false;
+    // Turn selection can prefer a markdown child. Stop at the nearest author
+    // so a nested assistant response cannot inherit an outer user marker.
+    const author = turn.element.closest(authoredTurnBoundarySelector);
+    return author?.matches("[data-role='user' i], [data-role='human' i], [data-message-author-role='user' i], [data-message-author-role='human' i]")
+      || (currentPlatform.id !== "deepseek" && author?.matches("[data-testid='user-message' i]"));
+  }
+
   function getDestinationConversationMessages() {
     return getConversationTurns({ destinationHistory: true }).filter((turn) => {
       if (isUsefulConversationTurn(turn) || hasIdentifiedDestinationTurn(turn.element)) return true;
       // A real user can quote a welcome label. An inferred author class, an
       // assistant-shaped greeting, or the label by itself is still not history.
-      if (turn.role !== "User" || !["claude", "grok", "deepseek"].includes(currentPlatform.id)) return false;
       const el = turn.element;
-      const userMarker = el.matches("[data-role='user' i], [data-role='human' i], [data-message-author-role='user' i], [data-message-author-role='human' i]")
-        || (currentPlatform.id !== "deepseek" && el.matches("[data-testid='user-message' i]"));
-      if (!userMarker || el.closest(SHORT_TURN_CONTROL_SELECTOR)) return false;
+      if (!hasDestinationUserMarker(turn) || el.closest(SHORT_TURN_CONTROL_SELECTOR)) return false;
       const text = el.querySelector(SHORT_TURN_CONTROL_SELECTOR) ? getCleanVisibleText(el, SHORT_TURN_CONTROL_SELECTOR) : turn.text;
       return cleanText(text).toLowerCase().replace(/\u2019/g, "'")
         .split(/[\n.!?…;:|•·–—]+/u).some(part => {
@@ -4447,7 +4453,9 @@
         const error = createDiagnosticError("The destination is no longer a new chat.", "destination_not_new_chat");
         // Only authored turns on a valid landing route own this manual recovery.
         // Keep ambiguous structural guesses and changed routes on their existing path.
-        if (messages.some(({ element }) => isAuthoredTurnBoundary(element))) error.code = "destination_has_history";
+        if (messages.some(turn => isAuthoredTurnBoundary(turn.element) || hasDestinationUserMarker(turn))) {
+          error.code = "destination_has_history";
+        }
         throw error;
       }
       const input = findReadyPlatformInput(destination, diagnostics);
