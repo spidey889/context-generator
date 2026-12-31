@@ -235,7 +235,42 @@ test("OpenCode mode creates no issues when the review finds no problems", async 
   assert.equal(calls.length, 1);
 });
 
-test("OpenCode mode finds its own run comment and opens findings from it", async () => {
+test("OpenCode publishes one structured idea on a clean review and ignores incomplete suggestions", async () => {
+  const idea = [
+    "## Idea — Resume a failed handoff",
+    "Problem: A user loses their prepared transfer after closing a destination.",
+    "Change: Offer to reopen the destination from the existing recovery box.",
+    "Benefit: Users could finish without summarizing the same chat twice.",
+    "Tradeoff: One extra action in the dialog saves a long repeat request."
+  ];
+  const clean = "OpenCode review abc1234\n\nNo issues found in this PR.\n\n";
+  const mixed = parseOpenCodeFindings("OpenCode review abc1234\n- **P1 — Lost draft** (`a.js:1`): Paste overwrites it.\n" + idea.join("\n"));
+  assert.deepEqual(mixed.map(row => row.priority), ["P1", "Idea"]);
+  assert.doesNotMatch(mixed[0].detail, /Tradeoff/);
+  const posts = [];
+  const request = async ({ method, path, body }) => {
+    if (path.includes("/comments?")) return [
+      clean + idea.slice(0, 4).join("\n") + "\n\n[github run](x)",
+      clean + idea.join("\n").replace("Resume a failed handoff", "Short actionable title"),
+      clean + "## Ideas\n- **P1 — Example** (`sample.js:1`): just an example.",
+      clean + "- **P2 — No location**: Something might be wrong.",
+      clean + [...idea, ...idea.map(s => s.replace("Resume", "Repeat"))].join("\n")
+    ].map(body => ({ user: { login: "github-actions[bot]" }, body }));
+    if (path.startsWith("/repos/o/r/issues?")) return posts;
+    assert.equal(method, "POST");
+    posts.push({ ...body, user: { login: "github-actions[bot]" }, number: 99 });
+    return posts.at(-1);
+  };
+  const options = { request, repo: "o/r", prNumber: 32 };
+  await runOpenCode(options);
+  await runOpenCode(options);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].title, "Idea: [PR #32] Resume a failed handoff (by OpenCode)");
+  assert.match(posts[0].body, /Tradeoff: One extra action/);
+  assert.doesNotMatch(posts[0].body, /Priority|Repeat a failed/);
+});
+
+test("OpenCode mode finds its own run comment and skips P3 suggestions", async () => {
   const reviewMarker = buildIssue({
     reviewer: "opencode",
     finding: parseOpenCodeFindings(openCodeBody)[0],
@@ -262,14 +297,13 @@ test("OpenCode mode finds its own run comment and opens findings from it", async
     throw new Error(`unexpected request ${method} ${path}`);
   };
   const result = await runOpenCode({ request, repo: "o/r", prNumber: 32 });
-  assert.equal(result.created.length, 2);
+  assert.equal(result.created.length, 1);
   assert.equal(result.skipped.length, 1);
-  assert.equal(posts.length, 2);
+  assert.equal(posts.length, 1);
   assert.equal(posts[0].title, "P2: [PR #32] Double negatives pass silently (by OpenCode)");
   assert.match(posts[0].body, /Found by OpenCode while reviewing \[#32\]\(https:\/\/github\.com\/o\/r\/pull\/32\)/);
   assert.doesNotMatch(posts[0].body, /api\.github\.com\/repos\/o\/r\/pull\/32/);
-  assert.match(posts[1].title, /^P3: \[PR #32\] Optional wording cleanup \(by OpenCode\)$/);
-  assert.match(posts[1].body, /Opened automatically by OpenCode\.$/);
+  assert.match(posts[0].body, /Opened automatically by OpenCode\.$/);
 });
 
 test("finding identity ignores PR and line moves while separating same-line findings", () => {
