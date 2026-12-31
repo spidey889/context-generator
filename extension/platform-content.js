@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2027-01-01-local-chat-choices-v380";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2027-01-01-local-500k-v381";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -130,7 +130,7 @@
   // Preserve ordinary routing through 2M; larger chats use the worker's bounded part requests.
   const MIN_BACKEND_CONVERSATION_CHARS = 10000;
   const MAX_BACKEND_CONVERSATION_CHARS = 2000000;
-  const LOCAL_COPY_CHOICE_THRESHOLD = 1000000;
+  const LOCAL_COPY_CHOICE_THRESHOLD = 500000;
   const MAX_TRANSFER_CONVERSATION_CHARS = 8000000;
   // Claude, ChatGPT, Gemini and Grok need focus before composer hydration/verification.
   // Their source-side completion cue must finish before the background performs the focused paste.

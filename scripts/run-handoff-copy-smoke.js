@@ -59,7 +59,7 @@ async function run() {
     if (scenario === 'large-local') {
       trace.conversationMessages = [
         { role: 'user', text: 'Help me plan a train trip through Japan.' },
-        { role: 'assistant', text: 'Old timetable '.repeat(75000) },
+        { role: 'assistant', text: 'Old timetable '.repeat(50000) },
         { role: 'user', text: 'Can we stop in Kyoto?' },
         { role: 'assistant', text: 'Yes, we can spend two days there.' }
       ];
