@@ -3628,13 +3628,18 @@ for (const [destination, host, pathname, marker, assistantMarker] of [
   clockTest(`${destination}: a user message mentioning a welcome label protects the destination`, async () => {
     const carry = "Exact fixture carry to keep";
     const text = "If I open a new chat, the export fails with code E42.";
-    const wrapped = value => {
-      const parent = new FakeElement({ attrs: { class: "chat-item", ...marker }, text: value });
-      parent.appendChild(new FakeElement({ attrs: { class: "ds-markdown" }, text: value }));
+    const nativeUser = { class: "ds-message d29f3d7d" };
+    const wrapped = (value, attrs = { class: "chat-item", ...marker }, childClass = "ds-markdown") => {
+      const parent = new FakeElement({ attrs, text: value });
+      parent.appendChild(new FakeElement({ attrs: { class: childClass }, text: value }));
       return parent;
     };
     for (const [name, turn, blocked] of [
       ...(destination === "deepseek" ? [
+        ["native user", new FakeElement({ attrs: nativeUser, text }), true],
+        ["native user body", wrapped(text, nativeUser, "fbb737a4"), true],
+        ["native user quoting only the label", wrapped("New chat", nativeUser), true],
+        ["native assistant greeting", new FakeElement({ attrs: { class: "ds-markdown ds-assistant-message-main-content" }, text: "Welcome! Start chatting by choosing a topic." }), false],
         ["wrapped mention", wrapped(text), true],
         ["wrapped standalone label", wrapped("New chat!"), false]
       ] : []),

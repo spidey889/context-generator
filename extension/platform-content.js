@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2027-01-01-wrapped-history-v382";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2027-01-01-deepseek-history-v383";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -533,12 +533,14 @@
 
   // One set of explicit message markers for source capture and destination counts.
   // These must identify a turn or its contents, not a chat-wide or decorative wrapper.
+  const DEEPSEEK_USER_TURN = ".ds-message.d29f3d7d";
+  const DEEPSEEK_ASSISTANT_TURN = ".ds-assistant-message-main-content";
   const userTurnRoleSelectors = [...currentPlatform.userRoleSelectors,
     "[data-testid='user-message' i]", "[data-test-id='user-message' i]",
     "[class~='user-message']", "[class~='human-message']",
     ...({
       chatgpt: ["[class~='group/user-message']", "[class~='bg-user-message']"],
-      deepseek: [".ds-message.d29f3d7d"]
+      deepseek: [DEEPSEEK_USER_TURN]
     }[currentPlatform.id] || [])];
   // Claude's source scraper also uses broad test IDs to recover legacy
   // content and pasted cards. A user-message-helper/actions sibling is not
@@ -551,13 +553,14 @@
     "[class~='assistant-message']", "[class~='model-message']",
     ...({
       chatgpt: ["[class~='group/assistant-message']"],
-      deepseek: [".ds-assistant-message-main-content"]
+      deepseek: [DEEPSEEK_ASSISTANT_TURN]
     }[currentPlatform.id] || [])];
   const explicitConversationCandidateSelector = [
     AUTHORED_TURN_ROLE_SELECTOR, ...authoredUserTurnRoleSelectors, ...assistantTurnRoleSelectors
   ].join(",");
 
   const authoredTurnBoundarySelector = [AUTHORED_TURN_ROLE_SELECTOR, {
+    deepseek: [DEEPSEEK_USER_TURN, DEEPSEEK_ASSISTANT_TURN].join(","),
     gemini: "user-query, model-response",
     claude: ".font-claude-response, [data-testid='user-message' i], [data-testid='assistant-message' i]",
     grok: "[data-testid='user-message' i], [data-testid='assistant-message' i]"
@@ -2878,13 +2881,14 @@
     return turns.filter((turn) => isDetectedConversationMessage(turn)).length;
   }
 
-  function hasDestinationUserMarker(turn) {
-    if (turn.role !== "User" || !["claude", "grok", "deepseek"].includes(currentPlatform.id)) return false;
+  function getDestinationUserMarker(turn) {
+    if (turn.role !== "User" || !["claude", "grok", "deepseek"].includes(currentPlatform.id)) return null;
     // Turn selection can prefer a markdown child. Stop at the nearest author
     // so a nested assistant response cannot inherit an outer user marker.
     const author = turn.element.closest(authoredTurnBoundarySelector);
-    return author?.matches("[data-role='user' i], [data-role='human' i], [data-message-author-role='user' i], [data-message-author-role='human' i]")
-      || (currentPlatform.id !== "deepseek" && author?.matches("[data-testid='user-message' i]"));
+    if (!author) return null;
+    if (author.matches("[data-role='user' i], [data-role='human' i], [data-message-author-role='user' i], [data-message-author-role='human' i]")) return author;
+    return author.matches(currentPlatform.id === "deepseek" ? DEEPSEEK_USER_TURN : "[data-testid='user-message' i]") ? author : null;
   }
 
   function getDestinationConversationMessages() {
@@ -2893,8 +2897,11 @@
       // A real user can quote a welcome label. An inferred author class, an
       // assistant-shaped greeting, or the label by itself is still not history.
       const el = turn.element;
-      if (!hasDestinationUserMarker(turn) || el.closest(SHORT_TURN_CONTROL_SELECTOR)) return false;
+      const author = getDestinationUserMarker(turn);
+      if (!author || el.closest(SHORT_TURN_CONTROL_SELECTOR)) return false;
       const text = el.querySelector(SHORT_TURN_CONTROL_SELECTOR) ? getCleanVisibleText(el, SHORT_TURN_CONTROL_SELECTOR) : turn.text;
+      // DeepSeek's native user bubble identifies a sent turn even for an exact label.
+      if (currentPlatform.id === "deepseek" && author.matches(DEEPSEEK_USER_TURN)) return Boolean(cleanText(text));
       return cleanText(text).toLowerCase().replace(/\u2019/g, "'")
         .split(/[\n.!?…;:|•·–—]+/u).some(part => {
           const words = part.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
@@ -4453,7 +4460,7 @@
         const error = createDiagnosticError("The destination is no longer a new chat.", "destination_not_new_chat");
         // Only authored turns on a valid landing route own this manual recovery.
         // Keep ambiguous structural guesses and changed routes on their existing path.
-        if (messages.some(turn => isAuthoredTurnBoundary(turn.element) || hasDestinationUserMarker(turn))) {
+        if (messages.some(turn => isAuthoredTurnBoundary(turn.element) || getDestinationUserMarker(turn))) {
           error.code = "destination_has_history";
         }
         throw error;
@@ -6183,7 +6190,7 @@
     const userRows = new Set();
     for (const turn of turns) {
       const row = turn.parentElement;
-      if (!turn.matches(".ds-message.d29f3d7d") || row?.closest(listSelector) !== list || userRows.has(row)) return null;
+      if (!turn.matches(DEEPSEEK_USER_TURN) || row?.closest(listSelector) !== list || userRows.has(row)) return null;
       userRows.add(row);
     }
     const keys = [], seen = new Set();
