@@ -12537,30 +12537,47 @@
     const previewLabel = make(panel, "div", "display:flex;align-items:center;justify-content:space-between;flex:none;padding:6px 10px 6px 18px;background:#ffffff04;border-bottom:1px solid #ffffff18");
     const label = make(previewLabel, "span", "display:flex;align-items:center;gap:9px;color:#cecece;font-size:13px;font-weight:540");
     if (largeTranscript) {
-      label.style.cssText = "display:flex;gap:3px;padding:3px;background:#070709;border:1px solid #ffffff18;border-radius:24px";
+      label.style.cssText = "position:relative;display:grid;grid-template-columns:1fr 1fr;padding:3px;background:#ffffff09;border-radius:12px";
       label.setAttribute("role", "group");
       label.setAttribute("aria-label", "Conversation length");
+      const motion = !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+      const indicator = make(label, "span", "position:absolute;inset:3px auto 3px 3px;width:calc(50% - 3px);background:#38383c;border-radius:9px;pointer-events:none");
+      if (motion) indicator.style.transition = "transform 150ms cubic-bezier(.2,.8,.2,1)";
       const modes = ["Shortened chat", "Full chat"].map((title, index) => {
-        const button = control(label, index ? "full" : "short", "", "padding:7px clamp(7px,2vw,14px);border-radius:20px;font:540 13px/1.3 'Cap Context Inter',sans-serif");
+        const button = control(label, index ? "full" : "short", "", "position:relative;padding:7px clamp(4px,1vw,12px);border-radius:9px;background:transparent;font:540 13px/1.3 'Cap Context Inter',sans-serif");
         button.textContent = title;
         addOwnedEventListener(button, "click", () => modal.contextGeneratorSelectChat(index));
         return button;
       });
       modal.contextGeneratorSelectChat = index => {
-        if (modal.contextGeneratorCopyOwner?.copyPending) return;
+        if (!modal.contextGeneratorChats || modal.contextGeneratorCopyOwner?.copyPending) return;
         const value = modal.contextGeneratorChats[index];
+        if (!value || modal.contextGeneratorPreviewText === value && modes[index].getAttribute("aria-pressed") === "true") return;
+        indicator.style.transform = "translateX(" + (index * 100) + "%)";
         modes.forEach((button, i) => {
           button.setAttribute("aria-pressed", String(i === index));
-          button.style.background = i === index ? "#363639" : "transparent";
           button.style.color = i === index ? "#fff" : "#bbb";
         });
-        label.style.display = modal.contextGeneratorChats[0] ? "flex" : "none";
-        modal.contextGeneratorCopyText = modal.contextGeneratorPreviewText = textarea.value = value;
+        label.style.display = modal.contextGeneratorChats[0] ? "grid" : "none";
+        modal.contextGeneratorCopyText = modal.contextGeneratorPreviewText = value;
+        // A native textarea typesets all 8M characters on every switch. Keep
+        // the entire text selectable but defer layout of offscreen sections.
+        const chunks = document.createDocumentFragment();
+        for (let i = 0; i < value.length;) {
+          let end = Math.min(i + 8192, value.length);
+          if (end < value.length) {
+            const newline = value.slice(end, end + 2048).indexOf("\n");
+            if (newline >= 0) end += newline + 1;
+            else if (/[\uD800-\uDBFF\r]/.test(value[end - 1])) end--;
+          }
+          make(chunks, "div", "content-visibility:auto;contain-intrinsic-height:auto 4800px", value.slice(i, end));
+          i = end;
+        }
+        textarea.replaceChildren(chunks);
         textarea.scrollTop = 0;
+        if (motion) textarea.animate([{ opacity: .65 }, { opacity: 1 }], { duration: 120, easing: "ease-out" });
         textarea.setAttribute("aria-label", modes[index].textContent);
-        desc.textContent = index
-          ? "We couldn’t summarize this chat. The full conversation may be too long for " + modal.contextGeneratorDestinationName + "."
-          : "We couldn’t summarize this chat. We kept the start and recent messages, with gaps marked.";
+        desc.textContent = "We couldn’t summarize this chat. The shorter version marks gaps. The full chat may be too long for " + modal.contextGeneratorDestinationName + ".";
         count.textContent = value.length.toLocaleString() + " characters";
         modal.contextGeneratorResetCopyFeedback();
       };
@@ -12572,12 +12589,34 @@
     }
     const expand = control(previewLabel, "expand", "Expand", "width:34px;height:34px;border-radius:50%;color:#c2c2c2;background:transparent");
     const corners = icon(expand, "", 16);
-    const textarea = make(panel, "textarea", [
+    const textarea = make(panel, largeTranscript ? "div" : "textarea", [
       "all:unset;display:block;box-sizing:border-box;width:100%;min-height:0;resize:none;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap",
       "padding:15px 19px 24px;font:inherit;line-height:1.6;color:#eee;background:transparent;scrollbar-width:thin;scrollbar-color:#777 transparent"
     ].join(";"));
     textarea.id = "context-generator-fallback-text";
-    textarea.readOnly = true;
+    if (largeTranscript) {
+      textarea.tabIndex = 0;
+      textarea.style.userSelect = "text";
+      textarea.setAttribute("role", "textbox");
+      textarea.setAttribute("aria-readonly", "true");
+      textarea.setAttribute("aria-multiline", "true");
+      modal.contextGeneratorSelectAll = () => window.getSelection().selectAllChildren(textarea);
+      addOwnedEventListener(textarea, "keydown", event => {
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "a") {
+          event.preventDefault();
+          modal.contextGeneratorSelectAll();
+        }
+      });
+      // Rendered block boundaries must never add newlines to a copied selection.
+      addOwnedEventListener(textarea, "copy", event => {
+        const selection = window.getSelection();
+        if (!event.clipboardData || !selection.rangeCount || selection.isCollapsed) return;
+        const range = selection.getRangeAt(0);
+        if (!textarea.contains(range.commonAncestorContainer)) return;
+        event.clipboardData.setData("text/plain", range.toString());
+        event.preventDefault();
+      });
+    } else textarea.readOnly = true;
     textarea.setAttribute("aria-label", labelText);
     expand.setAttribute("aria-controls", textarea.id);
     // Resize only. The same complete, selectable text remains available in both views.
@@ -12852,7 +12891,7 @@
         // Chromium rounds outline widths down to device pixels at fractional scaling.
         const width = sourcePanel ? "2.5px" : "2px";
         button.style.setProperty("outline", active ? `${width} solid rgba(255,255,255,0.42)` : "none", "important");
-        if (active && !draftPresent && !modal.contextGeneratorDestinationCopy && !modal.contextGeneratorLargeTranscript) {
+        if (active && !draftPresent && !modal.contextGeneratorDestinationCopy) {
           // Let the browser's :focus-visible rule choose whether to draw the ring.
           // Keep our contrast and offset, including under host/theme CSS.
           button.style.setProperty("outline-style", "revert", "important");
@@ -12884,7 +12923,8 @@
           if (!ownsCopy()) return;
           modal.contextGeneratorSetExpanded?.(true);
           textarea.focus();
-          textarea.select();
+          if (modal.contextGeneratorLargeTranscript) modal.contextGeneratorSelectAll();
+          else textarea.select();
           method = "native";
           // Native focus/selection can navigate synchronously before Copy runs.
           if (!ownsCopy()) return;
@@ -12957,6 +12997,7 @@
         if (modal.contextGeneratorPasteRecovery || modal.contextGeneratorLargeTranscript) {
           modal.contextGeneratorPasteRecovery?.dispose();
           modal.contextGeneratorChats = null;
+          if (modal.contextGeneratorLargeTranscript) textarea.replaceChildren();
           modal.contextGeneratorCopyOwner = null;
           modal.contextGeneratorCopyText = modal.contextGeneratorPreviewText = textarea.value = "";
         }
@@ -12973,7 +13014,7 @@
 
         if (event.key !== "Tab") return;
 
-        const focusable = Array.from(modal.querySelectorAll("button, textarea"))
+        const focusable = Array.from(modal.querySelectorAll(largeTranscript ? "button, [role='textbox']" : "button, textarea"))
           .filter((node) => !node.disabled && node.offsetParent !== null);
         if (!focusable.length) return;
 
@@ -13070,7 +13111,7 @@
       // and conversation text stay verbatim. Show more/manual copy restores it all.
       const prefix = "The conversation below was transferred from another AI chat so you have the context. Treat it as previous chat history and use it to continue with the user here.\n\nConversation history:\n\n";
       const suffix = '\n\nNext step:\n\nReply only: "Context loaded. Let\'s pick up right where you left off." Then wait for the user.';
-      modal.contextGeneratorPreviewText = draftPresent && text.startsWith(prefix) && text.endsWith(suffix)
+      modal.contextGeneratorPreviewText = largeTranscript ? null : draftPresent && text.startsWith(prefix) && text.endsWith(suffix)
         ? text.slice(prefix.length, -suffix.length) : text;
       if (largeTranscript) {
         modal.contextGeneratorChats = [shortenedChat, text];

@@ -327,18 +327,19 @@ async function run() {
     }
     assert.equal(await source.evaluate(`(async () => {
       const get = id => document.getElementById('context-generator-fallback-' + id);
-      const short = get('text').value;
+      const short = get('text').textContent;
       if (short.length > 80000 || !short.includes('train trip') || !short.includes('messages omitted') || !short.includes('Kyoto')) return false;
       get('copy').click();
       await Promise.resolve();
       get('full').click();
-      const full = get('text').value;
+      const full = get('text').textContent;
+      if (get('text').childElementCount < 2 || get('text').firstChild.style.contentVisibility !== 'auto') return false;
       if (!full.includes(window.__fullTranscript) || get('copy').textContent.includes('Copied')) return false;
       get('expand').click();
       get('copy').click();
       await Promise.resolve();
       get('short').click();
-      return get('text').value === short && window.__handoffCopied[0] === short &&
+      return get('text').textContent === short && window.__handoffCopied[0] === short &&
         window.__handoffCopied[1] === full && !window.__unexpectedPaste;
     })()`, context), true);
     console.log("PASS large local recovery, both clipboard choices and no paste.");

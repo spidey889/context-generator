@@ -181,7 +181,15 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
         assert.equal(providerCalls, 0);
         assert.equal(failure.http_status, undefined);
       }
-      const recovery = await source.evaluate(`document.getElementById('context-generator-fallback-modal')?.contextGeneratorCopyText`, context);
+      const recovery = await source.evaluate(`(() => {
+        const get = id => document.getElementById('context-generator-fallback-' + id);
+        if (get('short')?.getAttribute('aria-pressed') !== 'true' ||
+            get('text').textContent !== get('modal').contextGeneratorCopyText ||
+            get('text').textContent.length > 80000) throw new Error('Expected shortened ChatGPT recovery');
+        get('full').click();
+        if (get('text').textContent !== get('modal').contextGeneratorCopyText) throw new Error('Full preview mismatch');
+        return get('modal').contextGeneratorCopyText;
+      })()`, context);
       assert.ok(recovery?.includes(transcript), "Copy recovery must preserve every source character, including CRLF and surrounding whitespace.");
       // Stub only this isolated world's clipboard to avoid touching the owner's
       // clipboard and verify that the actual Copy button bypasses textarea CRLF normalization.
