@@ -160,12 +160,12 @@ The worker routes on the untrimmed captured JavaScript `String.length` before JS
 | --- | --- | --- |
 | Below 10,000 | Exact local carry. No summary request. | Paste recovery still applies. |
 | 10,000–350,000 | `/api/summarize` · ordinary provider chain | Eligible failures retain the verified transcript for delivery |
-| 350,001–2,000,000 | Same endpoint · primary OpenRouter model then the TokenHarbor lane (primary, eligible backup only after failure) | Ordinary recovery through 1M, manual chat choices above 1M on local fallback |
+| 350,001–2,000,000 | Same endpoint · primary OpenRouter model then the TokenHarbor lane (primary, eligible backup only after failure) | Ordinary recovery through 500,000, manual chat choices above 500,000 on local fallback |
 | 2,000,001–3,000,000 | `/api/summarize` · one complete flat transcript if the request and wrapped provider body fit | Signed parallel parts on eligible size or context limits; otherwise manual chat choices |
 | 3,000,001–4,000,000 | `/api/large-summary` · parallel parts | Mixed carry or manual copy as described below |
 | 4,000,001–8,000,000 | `/api/large-summary` · parallel parts up to 2M each | Manual chat choices if any part or the merge fails |
 
-**Local recovery above 1,000,000 characters.** Only when summarization falls back to a local transcript, the source offers **Shortened chat** (default) and **Full chat** in one manual copy dialog. Never auto-paste either. The full carry contains every captured character. The shortened carry, including its instructions and missing-file requests, is capped at 500,000 characters for DeepSeek, 250,000 for Claude and 80,000 for ChatGPT, Gemini and Grok. These are UTF-16 length budgets, not model token guarantees. If the instructions alone leave fewer than 512 characters, only full copy is available.
+**Local recovery above 500,000 characters.** Only when summarization falls back to a local transcript, the source offers **Shortened chat** (default) and **Full chat** in one manual copy dialog. Never auto-paste either. The full carry contains every captured character. The shortened carry, including its instructions and missing-file requests, is capped at 500,000 characters for DeepSeek, 250,000 for Claude and 80,000 for ChatGPT, Gemini and Grok. These are UTF-16 length budgets, not model token guarantees. If the instructions alone leave fewer than 512 characters, only full copy is available.
 
 Use captured turn boundaries. Prioritize the last user message, last assistant reply and first user request once each. Keep both ends of oversized priority messages, then fit other complete messages newest first. Restore chronological order and mark gaps. Without reliable turns keep the beginning and end of the raw text. No additional model call, language heuristics or changes to successful summaries, mixed carries or draft recovery.
 

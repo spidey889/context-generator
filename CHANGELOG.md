@@ -8,9 +8,9 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ### Offer a shorter local copy after large summary failures
 
-- Above 1M characters, a failed summary that falls back to local text now opens a manual choice. This also prevents automatic insertion of 1M–2M raw chats.
+- Lowered the original 1M cutoff to 500,000 characters. Above that limit, a failed summary that falls back to local text now opens a manual choice instead of automatically inserting the raw chat.
 - Keep the original request and recent turns within a destination-specific character limit. Mark omissions and keep the exact full conversation one click away. Local selection cannot identify every important decision in the middle.
-- Successful summaries, existing mixed recoveries and chats through 1M keep their delivery paths.
+- Successful summaries, existing mixed recoveries and chats through 500,000 characters keep their delivery paths.
 - A single textarea spent hundreds of milliseconds laying out a 1.1M-character transcript on each switch in Brave. Defer offscreen layout in this dialog and animate the mode indicator. The 4M and 8M recovery checks explicitly select Full chat before comparing the original text.
 
 ## 2026-12-31

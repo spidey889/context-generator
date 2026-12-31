@@ -4759,7 +4759,7 @@ test("DeepSeek recent messages: exact appended 24k boundary, final carry room, a
   assert.equal(await other.summarizeWithBackend(source, otherTrace), rawSummary);
 });
 
-test("only failed summaries above 1M offer destination-sized local chat choices", async () => {
+test("only failed summaries above 500K offer destination-sized local chat choices", async () => {
   let success = false;
   const hooks = loadPlatformContent([], "chatgpt.com", { runtimeSendMessage: async () => success
     ? { ok: true, summary: "AI result", timing: { source: "backend", backend: { model: "remote" } } }
@@ -4785,24 +4785,28 @@ test("only failed summaries above 1M offer destination-sized local chat choices"
     assert.equal(short.includes("earlier "), cap === 500000);
     assert.equal(short.includes("middle "), cap > 80000);
   }
-  for (const length of [1000000, 1000001]) {
+  for (const length of [500000, 500001, 1000000, 1000001]) {
     const trace = hooks.createTransferTrace("gemini", "test");
-    const flat = "a" + "🌿".repeat(499999) + "z".repeat(length - 999999);
-    await hooks.summarizeWithBackend(flat, trace);
-    assert.equal(!!trace.largeLocalRecovery, length > 1000000);
-    if (length > 1000000) {
+    const flat = "a" + "🌿".repeat(249999) + "z".repeat(length - 499999);
+    const carry = await hooks.summarizeWithBackend(flat, trace);
+    assert.equal(!!trace.largeLocalRecovery, length > 500000);
+    if (length > 500000) {
+      assert.ok(carry.includes(flat));
       assert.ok(trace.shortenedChat.length <= 80000 && trace.shortenedChat.isWellFormed());
       assert.match(trace.shortenedChat, /text omitted.*zz/s);
     } else assert.equal(trace.shortenedChat, undefined);
   }
   success = true;
+  const justOver = hooks.createTransferTrace("gemini", "test");
+  assert.equal(await hooks.summarizeWithBackend("x".repeat(500001), justOver), "AI result");
+  assert.equal(justOver.shortenedChat, undefined);
   const trace = hooks.createTransferTrace("claude", "test");
   assert.equal(await hooks.summarizeWithBackend(text, trace), "AI result");
   assert.equal(trace.shortenedChat, undefined);
 });
 
 test("DOM recovery uses real turn boundaries locally without changing the summary request", async () => {
-  const elements = ["first request", "old log " + "x".repeat(1000000), "last question", "last reply"].map((text, i) =>
+  const elements = ["first request", "old log " + "x".repeat(500000), "last question", "last reply"].map((text, i) =>
     new FakeElement({ text, attrs: { "data-testid": "conversation-turn-" + i, "data-message-author-role": i % 2 ? "assistant" : "user" } }));
   let request;
   const hooks = loadPlatformContent(elements, "chatgpt.com", { runtimeSendMessage: async message => {
