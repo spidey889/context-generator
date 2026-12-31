@@ -39,6 +39,7 @@ function beforeProviderLogging(schema) {
   result.failure_reason.values = result.failure_reason.values.filter(value => value !== "provider_skipped");
   result.phase.values = result.phase.values.filter(value => value !== "route_selection");
   for (const key of ["request_attempt", "max_output_tokens", "budget_ms"]) result[key].min = 1;
+  result.budget_ms.max = result.first_answer_budget_ms.max = 90000;
   return result;
 }
 module.exports = { withoutPasteEditorFields, beforePasteDiagnosis, beforeRetentionRecovery, beforeProviderLogging, historicalProviderModels };

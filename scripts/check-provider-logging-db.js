@@ -27,6 +27,18 @@ async function checkProviderLogging(db, sql) {
       assert.equal(valid, contract.validate(sample) !== null, key); checks++;
     }
   }
+  if (rules.budget_ms.max !== oldRules.budget_ms.max) {
+    const timeout = { ...base, model: "nvidia/nemotron-3.5-super-vl:free", input_chars: 2080893,
+      failure_reason: "provider_timeout", phase: "waiting_answer", timeout_kind: "first_answer",
+      elapsed_ms: 120000, budget_ms: 120000, first_answer_budget_ms: 120000 };
+    for (const [change, expected] of [[{}, true], [{ budget_ms: 120001 }, false],
+      [{ first_answer_budget_ms: 120001 }, false], [{ phase: "answer_stream", timeout_kind: "completion",
+        first_answer_ms: 70641, answer_chars: 3844 }, true]]) {
+      const sample = { ...timeout, ...change };
+      assert.equal((await db.query("select public.is_valid_provider_failure($1::jsonb) valid", [JSON.stringify(sample)])).rows[0].valid, expected);
+      assert.equal(contract.validate(sample) !== null, expected); checks += 2;
+    }
+  }
   if (rules.summary_phase) {
     for (const context of [{ summary_phase: "part", part_index: 0, part_total: 2 },
       { summary_phase: "final", part_index: 2, part_total: 2 }, { summary_phase: "part", part_index: 2, part_total: 2 },
