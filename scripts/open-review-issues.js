@@ -51,7 +51,7 @@ function clip(value, maxLength) {
 
 // OpenCode findings are bullets such as:
 // - **P2 — Title** (`file:line`): detail
-// Every priority including P3 optional suggestions becomes a tracked issue.
+// Keep legacy priorities readable for historical issue markers.
 function parseOpenCodeFindings(body) {
   const lines = String(body || "").split(/\r?\n/);
   const findings = [];
@@ -81,7 +81,19 @@ function parseOpenCodeFindings(body) {
     current = null;
   };
 
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
+    // The optional final section is prose, even if it quotes a finding format.
+    if (/^\s*(?:#{1,6}\s+|\*\*)Ideas?\b/i.test(line)) {
+      flush();
+      const title = line.match(/^## Idea\s+[—–-]\s+(.+)$/i)?.[1]?.trim();
+      if (!title || /^Short actionable title\.?$/i.test(title)) break;
+      const fields = lines.slice(index + 1).filter(row => row.trim()).slice(0, 4);
+      const names = ["Problem", "Change", "Benefit", "Tradeoff"];
+      if (names.every((name, i) => fields[i]?.startsWith(name + ":") && fields[i].slice(name.length + 1).trim())) {
+        findings.push({ priority: "Idea", title, location: "", detail: fields.join("\n\n") });
+      }
+      break;
+    }
     // Some reviews use plain priority paragraphs instead of bold bullets (PR #38).
     const plain = line.match(/^\s*(?:[-*]\s+)?P([0-3])\s*[—–:-]\s*(`[^`]+:\d+(?:-\d+)?`)(.*)$/);
     if (plain) {
@@ -292,7 +304,8 @@ function buildIssue({ reviewer, finding, prNumber, prUrl, commitSha }) {
   const key = findingKey(reviewer, finding);
   const title = `${finding.priority ? `${finding.priority}: ` : ""}[PR #${prNumber}] ${cleanTitle(finding.title)} (by ${name})`;
   const metadata = [];
-  if (finding.priority) metadata.push(`**Priority:** ${finding.priority}`);
+  if (finding.priority === "Idea") metadata.push("**Type:** Product idea");
+  else if (finding.priority) metadata.push(`**Priority:** ${finding.priority}`);
   if (finding.location) metadata.push(`**Location:** \`${finding.location}\``);
   const lines = [
     `Found by ${name} while reviewing [#${prNumber}](${prUrl})${commitSha ? ` at commit \`${String(commitSha).slice(0, 7)}\`` : ""}.`,
@@ -429,7 +442,8 @@ async function runOpenCode({ request, repo, prNumber, verifyRunId, allowUnpublis
   // so a cancelled or partially published earlier run is reconciled on the next one.
   const results = { created: [], skipped: [] };
   for (const review of reviews) {
-    const findings = parseOpenCodeFindings(review.body);
+    const findings = parseOpenCodeFindings(review.body)
+      .filter(finding => finding.priority === "Idea" || (/^P[012]$/.test(finding.priority) && finding.location));
     const result = await createReviewIssues({
       reviewer: "opencode",
       findings,

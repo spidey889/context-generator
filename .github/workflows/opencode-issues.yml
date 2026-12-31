@@ -39,7 +39,7 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # Every OpenCode finding, including P3, becomes a tracked issue signed "(by OpenCode)".
+      # Publish located P0–P2 bugs and at most one structured product idea per review.
       - name: Open issues for findings
         env:
           GITHUB_TOKEN: ${{ github.token }}

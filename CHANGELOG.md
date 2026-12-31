@@ -6,6 +6,11 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-01
 
+### Focus OpenCode reviews on concrete regressions and useful product ideas
+
+- Stop turning optional P3 suggestions into issues. Ask OpenCode to verify a reachable failure, check existing protections and compare with open OpenCode titles before reporting. A complete review can be clean.
+- Allow one separate Idea issue per review when the proposal explains a specific user problem, change, benefit and tradeoff. Existing issues and CodeRabbit publication stay unchanged.
+
 ### Offer a shorter local copy after large summary failures
 
 - Lowered the original 1M cutoff to 500,000 characters. Above that limit, a failed summary that falls back to local text now opens a manual choice instead of automatically inserting the raw chat.
