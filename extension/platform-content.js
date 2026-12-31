@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2026-12-29-user-feedback-v379";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2027-01-01-local-chat-choices-v380";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -130,6 +130,7 @@
   // Preserve ordinary routing through 2M; larger chats use the worker's bounded part requests.
   const MIN_BACKEND_CONVERSATION_CHARS = 10000;
   const MAX_BACKEND_CONVERSATION_CHARS = 2000000;
+  const LOCAL_COPY_CHOICE_THRESHOLD = 1000000;
   const MAX_TRANSFER_CONVERSATION_CHARS = 8000000;
   // Claude, ChatGPT, Gemini and Grok need focus before composer hydration/verification.
   // Their source-side completion cue must finish before the background performs the focused paste.
@@ -1482,7 +1483,9 @@
         checkTransferDeadline(transferTrace);
         if (!instanceActive || activeTransferTrace !== transferTrace || transferTrace.completed || transferTrace.manualCopy) return;
         transferTrace.copyBoxShown = showFallbackModal(summary, getPlatform(destinationId)?.name || "the destination", false, false, false,
-          { recovery: { transferId: transferTrace.id, destination: destinationId }, largeTranscript: true }) === true;
+          { recovery: { transferId: transferTrace.id, destination: destinationId }, largeTranscript: true,
+            shortenedChat: transferTrace.shortenedChat }) === true;
+        delete transferTrace.shortenedChat;
         markTransferTrace(transferTrace, transferTrace.copyBoxShown ? "copy box shown" : "failed: Local recovery could not be shown.");
         finishTransferTrace(transferTrace, transferTrace.manualRecoveryReason || "summary_failed");
         resetRunningFlag();
@@ -1729,7 +1732,7 @@
       }
     }
     checkTransferDeadline(trace);
-    if (largeConversation && timing?.backend?.model === "local-direct") {
+    if (conversationText.length > LOCAL_COPY_CHOICE_THRESHOLD && timing?.backend?.model === "local-direct") {
       // Rebuild from the verified source even if a worker's fallback was trimmed
       // or reformatted. The exact transcript must remain available for copying.
       ({ summary, timing } = createLocalContextCarry(conversationText, "summary_service_unavailable"));
@@ -1762,6 +1765,11 @@
     // The worker's AI result, receipt and cache remain untouched. All copy and
     // paste paths below consume the same locally completed carry.
     summary = appendDeepSeekRecentMessages(summary, footerStart, conversationText.length, timing, trace);
+    if (trace?.largeLocalRecovery) {
+      const turns = trace.conversationMessages || (trace.localRecoverySource?.text === conversationText
+        ? trace.localRecoverySource.turns : null);
+      trace.shortenedChat = shortenLocalCarry(summary, conversationText, turns, trace.destinationId);
+    }
     markTransferTrace(trace, "summary done", {
       chars: summary.length,
       background: timing
@@ -1801,10 +1809,72 @@
     return summary.slice(0, footerStart) + label + "[" + encoded.reverse().join(",") + "]" + summary.slice(footerStart);
   }
 
+  function shortenLocalCarry(full, transcript, turns, destination) {
+    const limit = destination === "deepseek" ? 500000 : destination === "claude" ? 250000 : 80000;
+    // Keep the final instructions, including any local request to reattach missing files.
+    const start = full.indexOf(transcript);
+    if (start < 0) return null;
+    const prefix = "Previous chat (shortened). Some history is missing. Ask if you need more context.\n\n";
+    const suffix = full.slice(start + transcript.length);
+    const budget = limit - prefix.length - suffix.length;
+    if (budget < 512) return null;
+    const gap = "[… messages omitted …]";
+    const clip = (text, size) => {
+      if (text.length <= size) return text;
+      const marker = "\n[… text omitted …]\n";
+      const head = Math.floor((size - marker.length) / 3);
+      const tail = text.length - (size - marker.length - head);
+      return text.slice(0, head).replace(/[\uD800-\uDBFF]$/, "") + marker
+        + text.slice(tail).replace(/^[\uDC00-\uDFFF]/, "");
+    };
+    // Never infer speakers from labels in pasted code, quotes or flat DOM captures.
+    const wrap = body => prefix + body + suffix;
+    if (!turns?.length) return wrap(clip(transcript, budget));
+    const selected = new Map();
+    const anchors = new Set([turns.findLastIndex(t => t.role === "user"),
+      turns.findLastIndex(t => t.role === "assistant"), turns.findIndex(t => t.role === "user")]);
+    anchors.delete(-1);
+    // Reserve a separator and a possible gap per turn, plus a final omission.
+    const overhead = gap.length + 4;
+    let remaining = budget - overhead;
+    function take(index, allowance, partial) {
+      const turn = turns[index];
+      const label = turn.role === "user" ? "User: " : "Assistant: ";
+      const room = allowance - overhead - label.length;
+      if (room < 1 || (!partial && turn.text.length > room)) return;
+      const value = label + clip(turn.text, room);
+      selected.set(index, value);
+      remaining -= value.length + overhead;
+    }
+    // One enormous paste must not crowd out the other anchors. Split remaining
+    // space only between anchors that couldn't fit whole on the first pass.
+    const oversized = [];
+    for (const index of anchors) {
+      take(index, remaining - (anchors.size - selected.size - 1) * 128, false);
+      if (!selected.has(index)) oversized.push(index);
+    }
+    oversized.forEach((index, i) => take(index, Math.floor(remaining / (oversized.length - i)), true));
+    for (let i = turns.length - 1; i >= 0 && remaining > overhead; i--) {
+      if (!selected.has(i)) take(i, remaining, false);
+    }
+    const parts = [];
+    let omitted = false;
+    for (let i = 0; i < turns.length; i++) {
+      if (selected.has(i)) {
+        parts.push(selected.get(i));
+        omitted = false;
+      } else if (!omitted) {
+        parts.push(gap);
+        omitted = true;
+      }
+    }
+    return wrap(parts.join("\n\n"));
+  }
+
   function createLocalContextCarry(conversationText, fallbackReason = null) {
     const startedAt = getNow();
     const inputChars = conversationText.length;
-    const transcript = fallbackReason && inputChars <= MAX_BACKEND_CONVERSATION_CHARS
+    const transcript = fallbackReason && inputChars <= LOCAL_COPY_CHOICE_THRESHOLD
       ? conversationText.replace(/\r\n?/g, "\n").trim().split("\n").map(line => `> ${line}`).join("\n")
       : conversationText;
     // Keep captured speaker labels, paragraphs and code verbatim; parsing turns
@@ -3640,6 +3710,7 @@
     // Cancellation can finish during handoff, before capture consumption owns
     // cleanup. Release only this attempt's snapshot, never a newer picker's.
     if (pickerJsonCapture?.trace === trace) clearPickerJsonCapture();
+    delete trace.localRecoverySource;
     stopPendingSourceCopy(trace);
     trace.sourceGuard?.dispose();
     trace.completed = true;
@@ -5375,11 +5446,19 @@
       .trim();
 
     if (transcript && isUsefulConversationTranscript(turns)) {
-      return createConversationCapture(`${currentPlatform.name} conversation:\n\n${transcript}`, {
+      const text = createConversationCapture(`${currentPlatform.name} conversation:\n\n${transcript}`, {
         ...baseMetrics,
         method: baseMetrics.method || "structured",
         transcriptChars: transcript.length
       });
+      // A virtual scroll can replace an initial capture. Match the final text
+      // before using its turns, and never add DOM messages to the API payload.
+      if (activeTransferTrace && text.length > LOCAL_COPY_CHOICE_THRESHOLD && turns.every(hasExplicitConversationRole)) {
+        activeTransferTrace.localRecoverySource = { text, turns: turns.map(turn => ({
+          role: turn.role === "User" ? "user" : "assistant", text: cleanText(turn.text)
+        })) };
+      }
+      return text;
     }
 
     throw createDiagnosticError("Chat messages were found, but their user/assistant roles could not be verified. Try again in a moment.", "capture_roles_unverified");
@@ -12457,8 +12536,40 @@
     ].join(";"));
     const previewLabel = make(panel, "div", "display:flex;align-items:center;justify-content:space-between;flex:none;padding:6px 10px 6px 18px;background:#ffffff04;border-bottom:1px solid #ffffff18");
     const label = make(previewLabel, "span", "display:flex;align-items:center;gap:9px;color:#cecece;font-size:13px;font-weight:540");
-    icon(label, "M4 7V4h16v3M12 4v16m-4 0h8", 17);
-    make(label, "span", "", labelText);
+    if (largeTranscript) {
+      label.style.cssText = "display:flex;gap:3px;padding:3px;background:#070709;border:1px solid #ffffff18;border-radius:24px";
+      label.setAttribute("role", "group");
+      label.setAttribute("aria-label", "Conversation length");
+      const modes = ["Shortened chat", "Full chat"].map((title, index) => {
+        const button = control(label, index ? "full" : "short", "", "padding:7px clamp(7px,2vw,14px);border-radius:20px;font:540 13px/1.3 'Cap Context Inter',sans-serif");
+        button.textContent = title;
+        addOwnedEventListener(button, "click", () => modal.contextGeneratorSelectChat(index));
+        return button;
+      });
+      modal.contextGeneratorSelectChat = index => {
+        if (modal.contextGeneratorCopyOwner?.copyPending) return;
+        const value = modal.contextGeneratorChats[index];
+        modes.forEach((button, i) => {
+          button.setAttribute("aria-pressed", String(i === index));
+          button.style.background = i === index ? "#363639" : "transparent";
+          button.style.color = i === index ? "#fff" : "#bbb";
+        });
+        label.style.display = modal.contextGeneratorChats[0] ? "flex" : "none";
+        modal.contextGeneratorCopyText = modal.contextGeneratorPreviewText = textarea.value = value;
+        textarea.scrollTop = 0;
+        textarea.setAttribute("aria-label", modes[index].textContent);
+        desc.textContent = index
+          ? "We couldn’t summarize this chat. The full conversation may be too long for " + modal.contextGeneratorDestinationName + "."
+          : "We couldn’t summarize this chat. We kept the start and recent messages, with gaps marked.";
+        count.textContent = value.length.toLocaleString() + " characters";
+        modal.contextGeneratorResetCopyFeedback();
+      };
+      const count = make(content, "div", "flex:none;margin:9px clamp(16px,4vw,25px) -5px;color:#aaa;font-size:12px;font-variant-numeric:tabular-nums");
+      count.setAttribute("aria-live", "polite");
+    } else {
+      icon(label, "M4 7V4h16v3M12 4v16m-4 0h8", 17);
+      make(label, "span", "", labelText);
+    }
     const expand = control(previewLabel, "expand", "Expand", "width:34px;height:34px;border-radius:50%;color:#c2c2c2;background:transparent");
     const corners = icon(expand, "", 16);
     const textarea = make(panel, "textarea", [
@@ -12665,7 +12776,7 @@
   }
 
   function showFallbackModal(text, destinationName, isBackup = false, pasteUnconfirmed = false, draftPresent = false,
-    { destinationCopy = false, sourceSignIn = false, recovery = null, largeTranscript = false, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false, destinationClosed = false } = {}) {
+    { destinationCopy = false, sourceSignIn = false, recovery = null, largeTranscript = false, shortenedChat = null, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false, destinationClosed = false } = {}) {
     if (!ensureLiveExtensionInstance()) return false;
     closeUserFeedback(true);
     // A new destination recovery owns the carry. A pending Copy again from an
@@ -12755,8 +12866,8 @@
           && modal.contextGeneratorCopyOwner === copyOwner && modal.contextGeneratorPasteRecovery?.check() !== false;
         if (!ownsCopy()) return;
         const sourceSummary = !modal.contextGeneratorDestinationCopy && !draftPresent && !modal.contextGeneratorLargeTranscript;
-        if (sourceSummary && copyOwner.copyPending) return;
-        if (sourceSummary) copyOwner.copyPending = true;
+        if (copyOwner.copyPending) return;
+        if (sourceSummary || modal.contextGeneratorLargeTranscript) copyOwner.copyPending = true;
         const recovery = modal.contextGeneratorRecovery;
         if (sourceSummary && modal.contextGeneratorPendingSourceCopy) takeOverPendingSourceCopy(recovery);
         // Copy the original carry rather than a shortened preview or a textarea-normalized value.
@@ -12789,8 +12900,8 @@
         if (!ownsCopy()) return;
         recordRecoveryCheckpoint(recovery, copied ? "copy_succeeded" : "copy_failed", "dialog",
           copied ? method : "manual_selection");
+        copyOwner.copyPending = false;
         if (!copied) {
-          if (sourceSummary) copyOwner.copyPending = false;
           copyBtn.textContent = "Select text and copy manually";
           copyBtn.style.setProperty("background", "linear-gradient(180deg,#ffd980,#e8ad37)", "important");
           copyBtn.style.setProperty("color", "#211500", "important");
@@ -12843,8 +12954,9 @@
         clearTimeout(modal.contextGeneratorCopyCloseTimer);
         removeOwnedEventListener(document, "keydown", modal.contextGeneratorKeydownHandler);
         const previousFocus = modal.contextGeneratorPreviousFocus;
-        if (modal.contextGeneratorPasteRecovery) {
-          modal.contextGeneratorPasteRecovery.dispose();
+        if (modal.contextGeneratorPasteRecovery || modal.contextGeneratorLargeTranscript) {
+          modal.contextGeneratorPasteRecovery?.dispose();
+          modal.contextGeneratorChats = null;
           modal.contextGeneratorCopyOwner = null;
           modal.contextGeneratorCopyText = modal.contextGeneratorPreviewText = textarea.value = "";
         }
@@ -12960,7 +13072,10 @@
       const suffix = '\n\nNext step:\n\nReply only: "Context loaded. Let\'s pick up right where you left off." Then wait for the user.';
       modal.contextGeneratorPreviewText = draftPresent && text.startsWith(prefix) && text.endsWith(suffix)
         ? text.slice(prefix.length, -suffix.length) : text;
-      textarea.value = modal.contextGeneratorPreviewText;
+      if (largeTranscript) {
+        modal.contextGeneratorChats = [shortenedChat, text];
+        modal.contextGeneratorSelectChat(shortenedChat ? 0 : 1);
+      } else textarea.value = modal.contextGeneratorPreviewText;
       modal.contextGeneratorSetExpanded?.(false);
       textarea.scrollTop = 0;
     }

@@ -54,8 +54,18 @@ async function run() {
       if (scenario.startsWith('clipboard-failure')) return Promise.reject(new Error('Synthetic clipboard denial'));
       window.__handoffCopied.push(text); return Promise.resolve();
     } } });
-    const text = scenario === 'stalled-tab' || scenario.startsWith('clipboard-failure') ? 'User: Preserve this exact short conversation.' : 'Verified synthetic conversation. '.repeat(400);
+    let text = scenario === 'stalled-tab' || scenario.startsWith('clipboard-failure') ? 'User: Preserve this exact short conversation.' : 'Verified synthetic conversation. '.repeat(400);
     const trace = beginTransferAttempt('chatgpt', 'test');
+    if (scenario === 'large-local') {
+      trace.conversationMessages = [
+        { role: 'user', text: 'Help me plan a train trip through Japan.' },
+        { role: 'assistant', text: 'Old timetable '.repeat(75000) },
+        { role: 'user', text: 'Can we stop in Kyoto?' },
+        { role: 'assistant', text: 'Yes, we can spend two days there.' }
+      ];
+      text = trace.conversationMessages.map(t => (t.role === 'user' ? 'User: ' : 'Assistant: ') + t.text).join('\\n\\n');
+      window.__fullTranscript = text;
+    }
     window.__handoffTrace = trace;
     window.__handoffExpected = text.length < MIN_BACKEND_CONVERSATION_CHARS ? createLocalContextCarry(text).summary : ${JSON.stringify(SUMMARY)};
     showOverlay('chatgpt'); markCaptureDone(trace, text);
@@ -73,6 +83,11 @@ async function run() {
       "}, window.__handoffScenario === 'slow-paste-landed' ? 1200 : PASTE_SOURCE_COPY_DELAY_MS);");
     // A lost delivery reply must still reach the source's own timeout recovery.
     installed = installed.replace("  async function notifyBackground(message) {", `  async function notifyBackground(message) {
+    if (window.__handoffScenario === 'large-local') {
+      if (message.type === 'SUMMARIZE_WITH_BACKEND') throw new Error('Synthetic summary outage');
+      if (message.type === 'PREPARE_DESTINATION') return new Promise(() => {});
+      if (message.type === 'TRANSFER_TO_DESTINATION') window.__unexpectedPaste = true;
+    }
     if (window.__handoffScenario === 'stalled-tab' && message.type === 'PREPARE_DESTINATION') {
       const reply = await extensionRuntime.sendMessage(message);
       await new Promise(resolve => { window.__releaseTab = resolve; });
@@ -302,6 +317,31 @@ async function run() {
       console.log(`PASS handoff ${scenario}: complete text, preserved destination, no late paste, no Send.`);
     }
     assert.equal(summaryRequests, 1, "The existing summary cache is reused by later attempts.");
+    await source.call("Page.bringToFront");
+    await source.evaluate("document.getElementById('context-generator-fallback-dismiss')?.click()");
+    await source.evaluate("window.__handoffStart('large-local')", context);
+    await waitFor(() => source.evaluate("document.getElementById('context-generator-fallback-short')?.getAttribute('aria-pressed') === 'true'"), "shortened recovery");
+    if (process.env.CAP_CONTEXT_LOCAL_SCREENSHOT) {
+      const shot = await source.call("Page.captureScreenshot", { format: "png" });
+      await fs.writeFile(process.env.CAP_CONTEXT_LOCAL_SCREENSHOT, Buffer.from(shot.data, "base64"));
+    }
+    assert.equal(await source.evaluate(`(async () => {
+      const get = id => document.getElementById('context-generator-fallback-' + id);
+      const short = get('text').value;
+      if (short.length > 80000 || !short.includes('train trip') || !short.includes('messages omitted') || !short.includes('Kyoto')) return false;
+      get('copy').click();
+      await Promise.resolve();
+      get('full').click();
+      const full = get('text').value;
+      if (!full.includes(window.__fullTranscript) || get('copy').textContent.includes('Copied')) return false;
+      get('expand').click();
+      get('copy').click();
+      await Promise.resolve();
+      get('short').click();
+      return get('text').value === short && window.__handoffCopied[0] === short &&
+        window.__handoffCopied[1] === full && !window.__unexpectedPaste;
+    })()`, context), true);
+    console.log("PASS large local recovery, both clipboard choices and no paste.");
   } finally {
     if (source) { try { await source.call("Browser.close", {}, 5000); } catch {} }
     source?.close(); destinationSessions.forEach(({ session }) => session.close()); child?.kill();
