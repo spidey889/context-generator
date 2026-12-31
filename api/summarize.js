@@ -30,6 +30,7 @@ const {
 const { SINGLE_PROVIDER_MAX_BYTES: SINGLE_LARGE_PROVIDER_MAX_BYTES, COMPRESSED_PROVIDER_MAX_BYTES, LARGE_CONVERSATION_THRESHOLD } = require("../extension/summary-request-limits");
 const PROVIDER_RETRY_INTERVAL_MS = 450;
 const PROVIDER_ATTEMPT_TIMEOUT_MS = 90000;
+const EXPANDED_SINGLE_OPENROUTER_TIMEOUT_MS = 120000;
 const PROVIDER_FIRST_ANSWER_TIMEOUT_MS = 30000;
 const SUMMARY_HEARTBEAT_INTERVAL_MS = 15000;
 const SUMMARY_HEARTBEAT_CHUNK = `\n${" ".repeat(2048)}\n`;
@@ -742,7 +743,12 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
       const startedAt = Date.now();
       const remainingMs = deadline - startedAt;
       if (remainingMs <= 0) { skipRemaining(plannedIndex, "route_budget_exhausted"); break; }
-      let routeBudgetMs = index === 0 ? PROVIDER_ATTEMPT_TIMEOUT_MS : fallbackBudgetMs;
+      const extendedOpenRouter = provider.id === "openrouter"
+        && conversation.length > LEGACY_MAX_CONVERSATION_CHARS && conversation.length <= MAX_CONVERSATION_CHARS;
+      const attemptTimeoutMs = extendedOpenRouter ? EXPANDED_SINGLE_OPENROUTER_TIMEOUT_MS : PROVIDER_ATTEMPT_TIMEOUT_MS;
+      // The single-upload NVIDIA route gets more time, not a renewed chain.
+      // A silent full 120s attempt leaves at most 60s for TokenHarbor.
+      let routeBudgetMs = extendedOpenRouter ? attemptTimeoutMs : index === 0 ? PROVIDER_ATTEMPT_TIMEOUT_MS : fallbackBudgetMs;
       if (largeInput && provider.id === "tokenharbor") {
         // Both keys share the first TokenHarbor attempt's existing 90-second
         // lane, even if the earlier NVIDIA attempt failed immediately.
@@ -798,7 +804,7 @@ async function createSummaryWithFallback({ conversation, messages, platform, pro
               context.onStart?.();
             }, ...(geminiAttempt.requireComplete ? { rejectResult: candidate => /^STOP$/i.test(candidate.finishReason)
               ? null : "stream_incomplete" } : {}) } : {}),
-            ...(largeInput ? { maxAttempts: 1, firstAnswerTimeoutMs: PROVIDER_ATTEMPT_TIMEOUT_MS } : {}),
+            ...(largeInput ? { maxAttempts: 1, firstAnswerTimeoutMs: attemptTimeoutMs, attemptTimeoutMs } : {}),
             ...(tokenharborPair && route.keySlot === "primary" ? tokenHarborNetworkRetry(tokenharborDeadline, singleLarge) : {}),
             ...(isSecondary ? { maxAttempts: 1 } : {}),
             ...(singleLarge ? { allowEndpointContextError: provider.id === "openrouter", rejectResult: candidate => /^(?:length|max_tokens|max_output_tokens)$/i.test(candidate.finishReason)
@@ -1204,6 +1210,7 @@ function requestProviderSummary(provider, apiKey, messages, profile, model, opti
     retryBefore: options.retryBefore,
     maxAttempts: oversizedRetry ? 1 : options.maxAttempts,
     firstAnswerTimeoutMs: options.firstAnswerTimeoutMs,
+    attemptTimeoutMs: options.attemptTimeoutMs,
     networkRetryDeadline: options.networkRetryDeadline,
     stopNetworkRetryAfterAnswer: options.stopNetworkRetryAfterAnswer,
     canRetryNetwork: options.canRetryNetwork,
@@ -1544,12 +1551,12 @@ async function fetchWithRetry(url, options, requestBudgetMs, context = {}) {
 
     const controller = new AbortController();
     const attemptStartedAt = Date.now();
-    const attemptDeadline = Math.min(effectiveDeadline, Date.now() + PROVIDER_ATTEMPT_TIMEOUT_MS);
+    const attemptDeadline = Math.min(effectiveDeadline, attemptStartedAt + (context.attemptTimeoutMs ?? PROVIDER_ATTEMPT_TIMEOUT_MS));
     const timeout = setTimeout(() => controller.abort(), Math.max(0, attemptDeadline - Date.now()));
     // Headers/heartbeats are not generated answers. Only real answer text
     // disarms this watchdog; the full completion deadline stays in force.
     // DeepSeek thinking stays on. The larger-chat policy explicitly overrides
-    // the normal 30s/45s first-answer limits with its full 90s attempt budget.
+    // the normal 30s/45s first-answer limits with its full attempt budget.
     const firstAnswerBudgetMs = context.firstAnswerTimeoutMs
       ?? getModelSettings(context.provider, context.model).firstAnswerTimeoutMs ?? PROVIDER_FIRST_ANSWER_TIMEOUT_MS;
     const firstAnswerDeadline = context.onDelta ? Math.min(attemptDeadline, Date.now() + firstAnswerBudgetMs) : null;

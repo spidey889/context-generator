@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const test = require("node:test");
+const { clockTest } = require("./helpers/clock");
 const handler = require("../api/summarize");
 const { resetRequestSecurityForTests } = require("../api/request-security");
 const summaryLimits = require("../extension/summary-request-limits");
@@ -63,6 +64,100 @@ function sse(wire) { return new Response(wire, { headers: { "content-type": "tex
 function success(text = answer) { return sse(delta(text, "stop") + "data: [DONE]\n\n"); }
 const contextError = { code: "context_length_exceeded", message: "Maximum context length exceeded" };
 function capacityRefusal() { return Response.json({ error: contextError }, { status: 413 }); }
+
+
+clockTest("expanded single upload lets NVIDIA start after 90s and finish before 120s", { tickMs: 1000, maxElapsedMs: 125000 }, async t => {
+  configure(t);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, { signal }) => {
+    calls.push({ host: new URL(url).hostname, signal });
+    assert.equal(calls.length, 1, "NVIDIA must not fall back before its new deadline");
+    return new Response(new ReadableStream({ start(controller) {
+      setTimeout(() => controller.enqueue(new TextEncoder().encode(delta(answer.slice(0, 30)))), 100000);
+      setTimeout(() => {
+        controller.enqueue(new TextEncoder().encode(delta(answer.slice(30), "stop") + "data: [DONE]\n\n"));
+        controller.close();
+      }, 115000);
+      signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } });
+  });
+  const { result } = await post(flatThreeMillion, null);
+  assert.equal(result.summary.includes(answer), true);
+  assert.deepEqual(calls.map(call => call.host), [providerHosts[0]]);
+  assert.equal(calls[0].signal.aborted, false);
+});
+
+clockTest("silence until 120s allows TokenHarbor inside the original 180s chain", { tickMs: 1000, maxElapsedMs: 190000 }, async t => {
+  configure(t, { SUPABASE_TELEMETRY_FUNCTION_URL: "https://edge.invalid",
+    SUPABASE_TELEMETRY_PUBLISHABLE_KEY: "offline-public",
+    TELEMETRY_RELAY_SECRET: "OFFLINE_ONLY_TEST_RANDOM_RELAY_SECRET" });
+  const calls = [], events = [];
+  t.mock.method(globalThis, "fetch", async (url, { signal, body }) => {
+    const host = new URL(url).hostname;
+    if (host === "edge.invalid") {
+      events.push(JSON.parse(body).event);
+      return new Response(null, { status: 204 });
+    }
+    calls.push({ host, at: Date.now(), signal });
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  });
+  const accept = "application/x-ndjson; cap-bound-models=1; cap-network-parts=1";
+  const expanded = flatThreeMillion.slice(0, 2080893);
+  const { result } = await post(expanded, telemetry(expanded.length), accept);
+  assert.deepEqual(calls.map(call => call.host), providerHosts);
+  assert.equal(calls[1].at - calls[0].at, 120000);
+  assert.ok(calls.every(call => call.signal.aborted));
+  assert.equal(result.status, 502);
+  assert.equal(result.retryAsParts, true, "preserve existing pre-answer transport recovery");
+  const timeouts = events.filter(event => event.failure_reason === "provider_timeout");
+  assert.deepEqual(timeouts.map(event => [event.provider, event.timeout_kind, event.elapsed_ms, event.budget_ms, event.first_answer_budget_ms]),
+    [["openrouter", "first_answer", 120000, 120000, 120000], ["tokenharbor", "first_answer", 60000, 60000, 60000]]);
+});
+
+clockTest("an expanded partial answer stops at 120s without replaying it", { tickMs: 1000, maxElapsedMs: 125000 }, async t => {
+  configure(t, { SUPABASE_TELEMETRY_FUNCTION_URL: "https://edge.invalid",
+    SUPABASE_TELEMETRY_PUBLISHABLE_KEY: "offline-public",
+    TELEMETRY_RELAY_SECRET: "OFFLINE_ONLY_TEST_RANDOM_RELAY_SECRET" });
+  const calls = [], events = [];
+  t.mock.method(globalThis, "fetch", async (url, { signal, body }) => {
+    const host = new URL(url).hostname;
+    if (host === "edge.invalid") {
+      events.push(JSON.parse(body).event);
+      return new Response(null, { status: 204 });
+    }
+    calls.push(host);
+    assert.equal(calls.length, 1, "Never replay an already exposed answer");
+    return new Response(new ReadableStream({ start(controller) {
+      setTimeout(() => controller.enqueue(new TextEncoder().encode(delta(answer))), 100000);
+      signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+    } }), { headers: { "content-type": "text/event-stream" } });
+  });
+  const accept = "application/x-ndjson; cap-bound-models=1; cap-network-parts=1";
+  const { result } = await post(flatThreeMillion, telemetry(flatThreeMillion.length), accept);
+  assert.equal(result.status, 502);
+  assert.notEqual(result.retryAsParts, true);
+  assert.deepEqual(calls, [providerHosts[0]]);
+  const timeouts = events.filter(event => event.failure_reason === "provider_timeout");
+  assert.equal(timeouts.length, 1);
+  assert.equal(timeouts[0].timeout_kind, "completion");
+  assert.equal(timeouts[0].first_answer_ms, 100000);
+  assert.equal(timeouts[0].elapsed_ms, 120000);
+  assert.equal(timeouts[0].budget_ms, 120000);
+});
+
+clockTest("a 2M single request retains the 90-second NVIDIA timeout", { tickMs: 1000, maxElapsedMs: 110000 }, async t => {
+  configure(t);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, { signal }) => {
+    calls.push({ host: new URL(url).hostname, at: Date.now() });
+    if (calls.length > 1) return success();
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  });
+  const { result } = await post(flatThreeMillion.slice(0, 2_000_000), null);
+  assert.equal(result.summary.includes(answer), true);
+  assert.deepEqual(calls.map(call => call.host), providerHosts);
+  assert.equal(calls[1].at - calls[0].at, 90000);
+});
 
 test("gzip preserves the complete model prompt, proof and independent provider byte ceiling", async t => {
   configure(t);

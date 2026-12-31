@@ -4,6 +4,17 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2026-12-31
+
+### Give very large single uploads more time (#712)
+
+- A 2,080,893-character DeepSeek-to-Gemini transfer received its first NVIDIA answer at about 71 seconds but hit the 90-second completion deadline with only 3,844 answer characters.
+- Let the OpenRouter route for single chats above 2M through 3M use 120 seconds to start and complete, including time for request setup.
+- Keep the original 180-second chain; a silent 120-second attempt leaves up to 60 seconds for TokenHarbor, while earlier failure can leave up to the original 90 seconds. Partial answers still never trigger a replacement or multipart replay.
+- Leave smaller chats, multipart requests, the extension's transfer deadline, and paste/manual recovery unchanged.
+- Existing provider failure evidence accepts both 120-second budget fields after a matching additive SQL migration and Edge validator deployment. No new data or permissions.
+- Offline request tests exercise a late answer, full silence, the shared deadline and the 2M boundary; database replay checks the new diagnostics. These tests establish the timeout behavior, not whether the original live provider would have finished in 120 seconds.
+
 ## 2026-12-30
 
 ### Report confirmed manual copies separately
