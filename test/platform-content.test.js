@@ -3628,7 +3628,16 @@ for (const [destination, host, pathname, marker, assistantMarker] of [
   clockTest(`${destination}: a user message mentioning a welcome label protects the destination`, async () => {
     const carry = "Exact fixture carry to keep";
     const text = "If I open a new chat, the export fails with code E42.";
+    const wrapped = value => {
+      const parent = new FakeElement({ attrs: { class: "chat-item", ...marker }, text: value });
+      parent.appendChild(new FakeElement({ attrs: { class: "ds-markdown" }, text: value }));
+      return parent;
+    };
     for (const [name, turn, blocked] of [
+      ...(destination === "deepseek" ? [
+        ["wrapped mention", wrapped(text), true],
+        ["wrapped standalone label", wrapped("New chat!"), false]
+      ] : []),
       ["authored mention", new FakeElement({ attrs: marker, text }), true],
       ["standalone label", new FakeElement({ attrs: marker, text: "New chat!" }), false],
       ["quoted label only", new FakeElement({ attrs: marker, text: "“New chat”" }), false],
@@ -3639,7 +3648,7 @@ for (const [destination, host, pathname, marker, assistantMarker] of [
       const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
       const send = new FakeElement({ tag: "button", attrs: { type: "submit", "aria-label": "Send" } });
       const writes = []; editor.onValueSet = value => writes.push(value);
-      const hooks = loadPlatformContent([turn, editor, send], host, { pathname });
+      const hooks = loadPlatformContent([turn, ...turn.children, editor, send], host, { pathname });
       hooks.document.createElement = () => new FakeElement();
       const modal = new FakeElement(), manual = new FakeElement({ tag: "textarea" });
       hooks.registerElementId("context-generator-fallback-modal", modal);
