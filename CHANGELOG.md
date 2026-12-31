@@ -6,13 +6,16 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-01
 
-### Protect wrapped user messages during auto-paste (#373)
+### Protect wrapped user messages during auto-paste (#373, #722)
 
 - A DeepSeek message mentioning “new chat” could slip through the welcome-screen filter and allow a paste into an existing conversation.
 - Turn selection preferred the inner markdown element while its parent held the user marker.
 - Destination detection and manual copy recovery now check the nearest authored turn on Claude, Grok and DeepSeek.
 - The regression fixture checks that a wrapped message leaves the editor untouched and preserves the full carry for manual copy. A standalone “New chat!” label still permits paste.
 - Reproduced the unwanted paste in an isolated Brave fixture and verified both blocked and empty-chat cases after the fix. Live provider pages were not tested.
+- The first fixture relied on a user role attribute. Replaying DeepSeek’s native markup without that attribute reproduced the unwanted paste again.
+- Destination checks now share the native user and assistant selectors with capture. A sent “New chat” inside a native user bubble also blocks paste.
+- Added native message and greeting cases and verified the original failing message in isolated Brave. Manual copy retained the carry and the empty composer still accepted paste.
 
 ### Focus OpenCode reviews on concrete regressions and useful product ideas
 
