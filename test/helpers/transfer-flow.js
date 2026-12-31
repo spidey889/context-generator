@@ -20,6 +20,8 @@ const code = new vm.Script(
   + source.match(/  const PASTE_STABILITY_MS = .+;/)[0] + "\n"
   + source.match(/  const CHATGPT_PASTE_RETRY_TIMEOUT_MS = .+;/)[0] + "\n"
   + source.match(/  const CHATGPT_PASTE_VERIFY_TIMEOUT_MS = .+;/)[0] + "\n"
+  + source.match(/  const DEEPSEEK_USER_TURN = .+;/)[0] + "\n"
+  + source.match(/  const DEEPSEEK_ASSISTANT_TURN = .+;/)[0] + "\n"
   + sliceBetween("  const AUTHORED_TURN_ROLE_SELECTOR = ", "  const PROMPT_SUGGESTION_SELECTOR = ")
   + sliceBetween("  const PLATFORMS = {", "  const currentPlatform = getCurrentPlatform();")
   + "\nObject.assign(currentPlatform, PLATFORMS[currentPlatform.id], { ...currentPlatform });\n"
