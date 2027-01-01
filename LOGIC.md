@@ -4,10 +4,6 @@ Use this guide to trace one transfer in the current source. Start with the sympt
 
 ## Find the failing step
 
-### CI timing and coverage
-
-For full offline runs, GitHub runs code/SQL, the six long Brave fixtures, and the remaining Brave fixtures on three parallel runners. Each Brave runner allows three isolated displays. Native input and the short rendered sweep run alone on their runner. `scripts/run-ci-browser-checks.js` without `CI_BROWSER_GROUP` still runs the entire selected set. The required **Offline checks** job accepts only successful scope selection plus either successful full checks or an intentional lightweight skip. Compare browser wall times by taking the slower group, not their sum.
-
 | Symptom | First question | Code to inspect |
 | --- | --- | --- |
 | Orb missing, toolbar still works | [Is the composer supported and enabled?](#composer-and-controls) | [platform-content.js](extension/platform-content.js) · `findPlatformInput` |
@@ -437,6 +433,10 @@ Run from the repository root. For the first six rows, pass the listed files to `
 | Release | `npm run gate` for offline coverage. Before packaging the extension, run `npm run release:check-content-script -- <previous-shipped-commit-or-tag>` against the last version actually published for that browser. It checks the candidate working tree, not just the latest commit, so a changed content script cannot reuse the old tab's load ID. Ordinary pull requests do not run this release check. `npm run eval` calls production and uses provider quota. |
 
 The optional [Firefox checks workflow](.github/workflows/firefox-checks.yml) runs on relevant PRs and can be started manually before a Firefox release. It runs Firefox-focused code tests and installed Firefox transfers against local fixtures, including exact Quill model comparisons for ordinary text and code with tabs. It runs independently of Brave and does not gate merges.
+
+### CI timing and coverage
+
+For full offline runs, GitHub runs code/SQL, the six long Brave fixtures, and the remaining Brave fixtures on three parallel runners. Each Brave runner allows three isolated displays. Native input and the short rendered sweep run alone on their runner. `scripts/run-ci-browser-checks.js` without `CI_BROWSER_GROUP` still runs the entire selected set. The required **Offline checks** job accepts only successful scope selection plus either successful full checks or an intentional lightweight skip. Compare browser wall times by taking the slower group, not their sum.
 
 ### Reproduce the failure at the right layer
 

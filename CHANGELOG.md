@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-01
 
+### Run full CI in parallel while retaining one required result
+
+- Run code and database checks alongside two Brave groups. The six longest browser cases overlap the remaining fixtures. The partition test covers standard, targeted recovery and extended selections.
+- The handoff test used the first matching copy delay, which belonged to tab preparation. Both delayed paste cases waited ten seconds. Target the pending copy offer for the already-inserted case and retain real tab and paste deadlines in their dedicated cases.
+- Compare the second full recovery string inside Brave to avoid moving millions of characters over DevTools twice. Keep real notice expiry, progress animation and the 30-second file stall.
+
 ### Protect wrapped user messages during auto-paste (#373, #722)
 
 - A DeepSeek message mentioning “new chat” could slip through the welcome-screen filter and allow a paste into an existing conversation.
