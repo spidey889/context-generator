@@ -66,6 +66,8 @@ const TELEMETRY_OUTBOX_MAX_ENTRIES = 500;
 const TELEMETRY_OUTBOX_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const TELEMETRY_ACTIVE_MAX_AGE_MS = 6 * 60 * 1000;
 const TELEMETRY_DIAGNOSTICS_MAX_ENTRIES = 100;
+const TELEMETRY_REJECTION_CODES = new Set(["invalid_schema", "invalid_json", "invalid_payload", "invalid_summary_proof",
+  "attempt_identity_mismatch", "request_too_large", "unsupported_content_type"]);
 const FOLLOW_UP_RETRY_ALARM = "retry-transfer-counts";
 const FOLLOW_UP_ALARM = "flush-transfer-counts";
 const FOLLOW_UP_FLUSH_DELAY_MS = 3000;
@@ -1529,9 +1531,19 @@ async function flushTelemetryOutbox() {
           } else if (result.kind === "quarantined") updates[FEEDBACK_KEY] = "done";
         }
       }
+      if (result.kind === "quarantined") {
+        // Preserve the bounded rejection evidence in the same commit that drops
+        // the report, even if the worker stops immediately after the write.
+        const diagnostics = await readTelemetryDiagnostics();
+        appendTelemetryDiagnostic(diagnostics, "quarantined_remote", next.payload, result);
+        if (currentTelemetryRetry(diagnostics)) delete diagnostics.retry;
+        updates[TELEMETRY_DIAGNOSTICS_STORAGE_KEY] = diagnostics;
+        await chrome.storage.local.set(updates);
+        return;
+      }
       await chrome.storage.local.set(updates);
       if (updates[FEEDBACK_KEY]?.retryAt) await chrome.alarms.create(FEEDBACK_RETRY_ALARM, { when: updates[FEEDBACK_KEY].retryAt });
-      await recordTelemetryDiagnostic(result.kind === "delivered" ? "delivered" : "quarantined_remote", next.payload, result);
+      await recordTelemetryDiagnostic("delivered", next.payload, result);
       const diagnostics = await readTelemetryDiagnostics();
       if (currentTelemetryRetry(diagnostics)) delete diagnostics.retry;
       await chrome.storage.local.set({ [TELEMETRY_DIAGNOSTICS_STORAGE_KEY]: diagnostics });
@@ -1675,6 +1687,11 @@ async function readTelemetryDiagnostics() {
 
 async function recordTelemetryDiagnostic(reason, payload, result = {}) {
   const diagnostics = await readTelemetryDiagnostics();
+  appendTelemetryDiagnostic(diagnostics, reason, payload, result);
+  await chrome.storage.local.set({ [TELEMETRY_DIAGNOSTICS_STORAGE_KEY]: diagnostics });
+}
+
+function appendTelemetryDiagnostic(diagnostics, reason, payload, result = {}) {
   diagnostics.counts = diagnostics.counts || {};
   diagnostics.counts[reason] = Math.min(Number.MAX_SAFE_INTEGER, (diagnostics.counts[reason] || 0) + 1);
   // Only fixed enums and bounded metadata enter diagnostics. Rejected arbitrary
@@ -1695,11 +1712,12 @@ async function recordTelemetryDiagnostic(reason, payload, result = {}) {
     ...(TELEMETRY_STAGES.has(payload?.last_stage) ? { lastStage: payload.last_stage } : {}),
     ...(TELEMETRY_FAILURE_REASONS.has(payload?.failure_reason) ? { failureReason: payload.failure_reason } : {}),
     ...(typeof payload?.summary_proof === "string" && /^[0-9a-f]{64}$/.test(payload.summary_proof) ? { summaryConfirmed: true } : {}),
-    ...(Number.isInteger(result.status) && result.status >= 100 && result.status <= 599 ? { httpStatus: result.status } : {})
+    ...(Number.isInteger(result.status) && result.status >= 100 && result.status <= 599 ? { httpStatus: result.status } : {}),
+    ...(reason === "quarantined_remote" ? { rejectionCode: TELEMETRY_REJECTION_CODES.has(result.rejectionCode)
+      ? result.rejectionCode : "unknown" } : {})
   };
   if (reason !== "delivered") diagnostics.recent = [...(diagnostics.recent || []), event].slice(-TELEMETRY_DIAGNOSTICS_MAX_ENTRIES);
   diagnostics.lastDelivery = reason === "delivered" ? event : diagnostics.lastDelivery;
-  await chrome.storage.local.set({ [TELEMETRY_DIAGNOSTICS_STORAGE_KEY]: diagnostics });
 }
 
 function currentTelemetryRetry(diagnostics) {
@@ -1763,7 +1781,7 @@ async function deliverTelemetryPayload(payload) {
       return { kind: "retry", status, retryAfterMs: TELEMETRY_RETRY_MAX_MS };
     }
     if ([400, 413, 415, 422].includes(status) || (status === 409 && code === "attempt_identity_mismatch")) {
-      return { kind: "quarantined", status };
+      return { kind: "quarantined", status, rejectionCode: TELEMETRY_REJECTION_CODES.has(code) ? code : "unknown" };
     }
     const retryAfter = response.headers?.get?.("retry-after");
     const seconds = Number(retryAfter);
