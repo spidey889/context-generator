@@ -1171,7 +1171,7 @@
         addOwnedEventListener(document, "visibilitychange", showCopyBackup);
       } else showCopyBackup();
       pasteIntoPlatform(message.text, message.destination, message.transferId, message.deadlineAt, message.sourceTabId)
-        .then(({ diagnostics, userSent, ...timing }) => {
+        .then(({ diagnostics, userSent, verifiedNativeSend, ...timing }) => {
           if (userSent) stopWaitingForBackup();
           finishStatus(userSent ? null : true);
           const pasteMs = Math.round(getNow() - pasteStartedAt);
@@ -1180,7 +1180,7 @@
           sendResponse({ ok: true, timing: { pasteMs, ...timing }, diagnostics: diagnostics || null,
             ...(userSent ? { userSent: true } : {}) });
           // Send the paste acknowledgement before doing any optional analytics.
-          void watchFollowUps(message.transferId, userSent === true).catch(() => {});
+          void watchFollowUps(message.transferId, userSent === true || verifiedNativeSend === true).catch(() => {});
         })
         .catch((error) => {
           if (released) return;
@@ -4243,7 +4243,8 @@
         schedulePostActivationPasteRecheck(trimmedText, destination, deadlineAt, guard);
         retainedGuard = true;
       }
-      return timing;
+      // A DeepSeek click is evidence for the first chat, not a delivery receipt.
+      return guard.verifiedNativeSend ? { ...timing, verifiedNativeSend: true } : timing;
     } finally {
       globalThis.CapTransferDiagnostics?.update(diagnostics, { ...observeDestinationPageState(),
         document_ready_state: document.readyState });
@@ -4290,6 +4291,7 @@
           // stop recovery, and only while it still holds the verified carry.
           handledInputs = [...new Set(inputs)].filter(input => isEditorReady(input)
             && findProviderInlineToolbar(input)?.nativeSend === button && editorContainsText(input, text));
+          guard.verifiedNativeSend = handledInputs.length > 0;
         } else return;
         maySend = true;
       } else if (event.type === "submit") {
@@ -4318,6 +4320,7 @@
       ...routeGuard,
       recovery: { transferId, destination: destination.id },
       verifiedInput: null,
+      verifiedNativeSend: false,
       // observe() pins the first editor before any write, even if it later detaches.
       get waitingForFirstEditor() { return !editor && !verified && !writing && this.diagnostics?.editor_seen === false; },
       get userHandled() { return userHandled; },
