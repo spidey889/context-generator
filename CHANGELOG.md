@@ -6,6 +6,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-01
 
+### Ask for summary ratings only after ten follow-ups
+
+Returning to an AI tab or opening another chat no longer triggers a rating question. The existing one-time rating is offered only after ten follow-ups in the eligible transfer’s destination chat. Existing ratings are unchanged.
+
 ### Keep Gemini, Grok and DeepSeek orbs inline during native button changes
 
 - Brave fixtures showed the 36 px orb moving to the 42 px backup while its slot remained visible.

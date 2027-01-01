@@ -716,9 +716,7 @@
   let instanceActive = true;
   let stopFollowUps = null;
   const feedbackKey = "context-generator-summary-feedback-v1";
-  let feedbackState, feedbackPath, tenthTransfer, checkingFeedback = false;
-  let feedbackVisit = window.performance?.timeOrigin || Date.now();
-  let feedbackTransferVisit = null;
+  let feedbackState, ratingAfterTen, checkingFeedback = false, feedbackSubscribed = false;
   const ownedTimeouts = new Set();
   const ownedIntervals = new Set();
   const ownedAnimationFrames = new Set();
@@ -2095,11 +2093,6 @@
   async function watchFollowUps(transferId, verifiedSend = false) {
     stopFollowUps?.();
     if (!transferId || !instanceActive) return;
-    // A verified paste begins this attempt's original visit. A stale generic
-    // navigation timestamp from destination preparation must not qualify it.
-    // A previous attempt's candidate still uses the ordinary visit clock.
-    const feedbackOrigin = { attempt: transferId, path: getFeedbackRouteIdentity(), visit: 0, ownsRoute: null };
-    feedbackTransferVisit = feedbackOrigin;
     const destination = currentPlatform.id;
     const report = async (type, count) => extensionRuntime.sendMessage({ type, transferId, destination, count });
     const day = 24 * 60 * 60 * 1000;
@@ -2147,7 +2140,7 @@
       removeOwnedEventListener(window, "pagehide", stop);
       removeOwnedEventListener(window, "popstate", onPopState);
       removeOwnedEventListener(window.navigation, "navigate", onNavigate);
-      feedbackOrigin.ownsRoute = null;
+      if (ratingAfterTen?.attempt === transferId) ratingAfterTen = null;
       if (stopFollowUps === stop) stopFollowUps = null;
     }
     function canPromote(nextPath) {
@@ -2211,13 +2204,6 @@
       return false;
     }
     stopFollowUps = stop;
-    // Share the observer's accepted initial promotions with feedback. This
-    // is a read-only route check, not another way to advance the observer.
-    feedbackOrigin.ownsRoute = () => {
-      const nextPath = window.location.pathname, pending = pendingPath();
-      return stopFollowUps === stop && (sameRoute(nextPath, path)
-        || (canPromote(nextPath) && hasSavedSourceConversation() && (!pending || sameRoute(pending, nextPath))));
-    };
     for (const type of events) addOwnedEventListener(document, type, onAction, true);
     addOwnedEventListener(window, "pagehide", stop);
     addOwnedEventListener(window, "popstate", onPopState);
@@ -2295,7 +2281,7 @@
       }
       count = next;
       if (count >= 10 && (previous === null || previous < 10)) {
-        tenthTransfer = transferId;
+        ratingAfterTen = { attempt: transferId, inChat: () => sameRoute(window.location.pathname, path) };
         maybeShowFeedback();
       }
       const reporting = count;
@@ -11939,63 +11925,22 @@
     maybeShowFeedback();
   }
 
-  function getFeedbackRouteIdentity() {
-    // A native landing alias or a trailing slash is not a different visit.
-    return getPasteLandingIdentity({ pathname: window.location.pathname }, currentPlatform.id);
-  }
-
-  function isFeedbackRouteVisit(previous, next) {
-    return previous !== undefined && previous !== next
-      && !(previous === "new-chat" && hasSavedSourceConversation());
-  }
-
   function maybeShowFeedback(input) {
-    const path = getFeedbackRouteIdentity();
-    if (feedbackPath === undefined) {
-      // A background destination becoming visible for the first time is still the transfer visit.
-      let wasVisible = document.visibilityState === "visible", leftAt = null;
-      addOwnedEventListener(document, "visibilitychange", () => {
-        if (document.visibilityState !== "visible") {
-          if (wasVisible) leftAt = Date.now();
-          wasVisible = false;
-          return;
-        }
-        if (!wasVisible && leftAt !== null) {
-          // Returning after the success is not enough if the tab left
-          // beforehand (including automatic preparation and activation).
-          // The worker still requires this departure to follow the success.
-          feedbackVisit = Math.max(feedbackVisit, leftAt);
-          if (feedbackTransferVisit) feedbackTransferVisit.visit = Math.max(feedbackTransferVisit.visit, leftAt);
-        }
-        leftAt = null;
-        wasVisible = true;
-        maybeShowFeedback();
-      });
+    if (!feedbackSubscribed) {
+      feedbackSubscribed = true;
       chrome.storage?.onChanged?.addListener?.(feedbackChanged);
       chrome.storage?.local?.get?.(feedbackKey)?.then(stored => {
         if (feedbackState === undefined) feedbackState = stored?.[feedbackKey] || null;
         maybeShowFeedback();
       }).catch(() => {});
-    } else if (isFeedbackRouteVisit(feedbackPath, path)) {
-      feedbackVisit = Date.now();
     }
-    feedbackPath = path;
-    const original = feedbackTransferVisit;
-    if (original && original.path !== path) {
-      // The observer may have already accepted the route, or may accept its
-      // first saved promotion on the next scan. Neither starts another visit.
-      if (isFeedbackRouteVisit(original.path, path) && !original.ownsRoute?.()) original.visit = Date.now();
-      original.path = path;
-    }
-    const state = feedbackState;
-    if (!state?.ready || state.claimed !== undefined || checkingFeedback) return;
-    const tenth = tenthTransfer === state.attempt;
-    const visit = original?.attempt === state.attempt ? original.visit : feedbackVisit;
-    if ((!tenth && visit <= state.since) || !canShowUserNotice(input)) return;
+    const state = feedbackState, earned = ratingAfterTen;
+    if (!state?.ready || state.claimed !== undefined || checkingFeedback ||
+        earned?.attempt !== state.attempt || !earned?.inChat() || !canShowUserNotice(input)) return;
     checkingFeedback = true;
-    notifyBackground({ type: "CLAIM_SUMMARY_FEEDBACK", transferId: state.attempt, tenth, visit })
+    notifyBackground({ type: "CLAIM_SUMMARY_FEEDBACK", transferId: state.attempt, tenth: true })
       .then(reply => {
-        if (reply?.ok && feedbackState?.attempt === state.attempt && canShowUserNotice())
+        if (reply?.ok && feedbackState?.attempt === state.attempt && earned === ratingAfterTen && earned.inChat() && canShowUserNotice())
           showErrorOverlay(feedbackText.question, { userNotice: true, feedback: state.attempt });
       }).catch(() => {}).finally(() => { checkingFeedback = false; });
   }

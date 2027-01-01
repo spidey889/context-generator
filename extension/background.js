@@ -1459,7 +1459,7 @@ async function appendTelemetryOutbox(payload, feedbackState = "done") {
   const updates = { [TELEMETRY_OUTBOX_STORAGE_KEY]: retained };
   // Commit the first candidate with its success, before any tab or worker can restart.
   if (mergedPayload.status === "succeeded" && !(await chrome.storage.local.get(FEEDBACK_KEY))[FEEDBACK_KEY]) {
-    updates[FEEDBACK_KEY] = { attempt: payload.attempt_id, since: Date.now(), scope: TELEMETRY_DELIVERY_SCOPE };
+    updates[FEEDBACK_KEY] = { attempt: payload.attempt_id, scope: TELEMETRY_DELIVERY_SCOPE };
   }
   if (payload.rating !== undefined) updates[FEEDBACK_KEY] = feedbackState;
   await chrome.storage.local.set(updates);
@@ -1813,7 +1813,7 @@ async function deliverTelemetryPayload(payload) {
 }
 
 function confirmedFeedbackState(state, eligible) {
-  return eligible ? { attempt: state.attempt, scope: state.scope, since: state.since, ready: true } : "done";
+  return eligible ? { attempt: state.attempt, scope: state.scope, ready: true } : "done";
 }
 
 // Bounded, restart-safe approval lookup. Never hold transfer or count delivery
@@ -1920,7 +1920,7 @@ async function handleSummaryFeedback(message, sender) {
     if (!state?.ready || state.scope !== TELEMETRY_DELIVERY_SCOPE || !isUuid(install_id)
         || state.attempt !== message.transferId || !await hasTelemetryConsent()) return false;
     if (message.type === "CLAIM_SUMMARY_FEEDBACK") {
-      if (state.claimed !== undefined || !(message.tenth === true || message.visit > state.since)) return false;
+      if (state.claimed !== undefined || message.tenth !== true) return false;
       // Consume before rendering. Dismiss, timeout and tab loss all mean never ask again.
       await chrome.storage.local.set({ [FEEDBACK_KEY]: {
         ready: true, scope: state.scope, attempt: state.attempt, claimed: sender.tab.id
