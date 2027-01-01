@@ -7,7 +7,7 @@ const DOCUMENTS = new Set(["README.md", "LOGIC.md", "CHANGELOG.md", "PRIVACY.md"
 const SHA = /^[0-9a-f]{40}$/;
 const PASTE_RECOVERY_PATHS = new Set([
   "extension/platform-content.js", "extension/background.js",
-  "extension/transfer-diagnostics.js", "extension/remote-controls.js",
+  "extension/transfer-diagnostics.js",
   "scripts/run-extension-smoke.js", "scripts/run-ci-browser-checks.js", "scripts/ci-scope.js",
   ".github/workflows/regression-gate.yml"
 ]);

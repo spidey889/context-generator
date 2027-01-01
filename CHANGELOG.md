@@ -4,6 +4,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 **Jump to** [Release and CI](#2026-12-15) · [Provider policy](#2026-12-14) · [Store versions](#2026-11-04) · [Controls and notices](#2026-11-01) · [Large chats](#large-chat-reliability) · [Paste safety](#2026-10-30) · [Capture](#2026-10-13-to-2026-10-27) · [Counting and privacy](#counting-and-privacy)
 
+## 2027-01-02
+
+### Stop polling remote frontend switches (#696)
+
+Updated extensions stop waking every minute to fetch the four emergency switches. Local preferences and transfer protections remain in place. The existing version-1 file stays available for older clients, which will continue polling until they update.
+
 ## 2027-01-01
 
 ### Keep DeepSeek follow-up counts after an early native Send (#621)

@@ -25,15 +25,12 @@ function loadBackgroundForTransferTest({
   firstCreatedTabId = 100,
   useRealTimers = false,
   noticeStorage = null,
-  cryptoImpl = null,
-  remoteConfig = null,
-  remoteRefresh = null,
-  remoteClient = null
+  cryptoImpl = null
 } = {}) {
   let messageListener = null;
   let toolbarClickListener = null;
   let tabRemovedListener, tabUpdatedListener, tabActivatedListener, windowFocusChangedListener;
-  const lifecycle = {};
+  const lifecycle = { clearedAlarms: [], createdAlarms: [] };
   const closedTabs = new Set();
   let nextCreatedTabId = firstCreatedTabId;
   const operations = {
@@ -55,10 +52,6 @@ function loadBackgroundForTransferTest({
     AbortController,
     Date,
     TextEncoder,
-    ...((remoteConfig || remoteClient) ? { CapRemoteControls: {
-      ...require("../../extension/remote-controls"),
-      create: () => remoteClient || ({ refresh: remoteRefresh || (async () => remoteConfig), current: () => remoteConfig })
-    } } : {}),
     crypto: cryptoImpl || require("node:crypto").webcrypto,
     URL,
     clearTimeout,
@@ -74,8 +67,8 @@ function loadBackgroundForTransferTest({
         setTitle: async options => { operations.titles.push(options); }
       },
       alarms: {
-        clear: async () => true,
-        create: () => {},
+        clear: async name => { lifecycle.clearedAlarms.push(name); return true; },
+        create: name => { lifecycle.createdAlarms.push(name); },
         onAlarm: { addListener: listener => { lifecycle.alarm = listener; } }
       },
       runtime: {

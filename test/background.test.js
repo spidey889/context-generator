@@ -24,7 +24,7 @@ function loadBackgroundForSummaryTest(fetchImpl, { tabs = [], injections = [], i
     TextDecoder,
     TextEncoder, Blob, Response, CompressionStream: compression,
     Date: clock,
-    ...(importScripts ? { importScripts, CapLargeTransfer: {}, CapRemoteControls: { create: () => null, disabled: () => false } } : {}),
+    ...(importScripts ? { importScripts, CapLargeTransfer: {} } : {}),
     ...(largeTransfer ? { CapLargeTransfer: largeTransfer } : {}),
     URL,
     clearTimeout,
@@ -197,17 +197,13 @@ test("a settled backup survives when source lookup notices closure before the ta
   assert.equal(harness.operations.updated.length, 0);
 });
 
-test("source closure while controls are pending cannot start preparation or direct delivery afterward", async () => {
+test("source closure during startup cannot start preparation or direct delivery afterward", async () => {
   for (const stage of ["prepare", "delivery"]) {
-    let release;
-    const settings = new Promise(resolve => { release = resolve; });
     const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
-    const remoteConfig = { version: 1, disabled: {} };
-    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig, remoteRefresh: () => settings });
+    const worker = loadBackgroundForTransferTest({ sourceTab });
     const pending = stage === "prepare" ? worker.prepare("claude", sourceTab)
       : worker.sendTransfer("claude", null, false, null, sourceTab);
     await worker.closeTab(5);
-    release(remoteConfig);
     assert.equal((await pending).code, "user_cancelled", stage);
     assert.equal(worker.operations.created.length, 0);
     assert.equal(worker.operations.sent.filter(entry => entry.message?.type === "PASTE_CONTEXT").length, 0);
@@ -217,10 +213,9 @@ test("source closure while controls are pending cannot start preparation or dire
 test("fresh picker clicks use the browser's placement before another tab lookup", async () => {
   const source = { id: 9, windowId: 7, index: 3, active: true, status: "complete", url: "https://chatgpt.com/c/selected" };
   const sender = { id: "cap-context-test", frameId: 0, tab: source, url: "https://chatgpt.com/" };
-  for (const mode of ["fresh", "stale", "frame", "loading", "changed", "switched", "paused"]) {
+  for (const mode of ["fresh", "stale", "frame", "loading", "changed", "switched"]) {
     const read = Promise.withResolvers();
     const worker = loadBackgroundForTransferTest({ sourceTab: source,
-      remoteConfig: { version: 1, disabled: { transfers: mode === "paused" ? ["gemini"] : [] } },
       tabGetImpl: id => id === source.id ? read.promise : undefined });
     const tab = { ...source };
     if (mode === "loading") tab.status = "loading";
@@ -233,8 +228,8 @@ test("fresh picker clicks use the browser's placement before another tab lookup"
     assert.equal(created.length, mode === "fresh" ? 1 : 0, mode);
     read.resolve({ ...source, windowId: 12 });
     const result = await request;
-    if (["paused", "changed", "switched"].includes(mode)) {
-      assert.equal(result.code, mode === "paused" ? "feature_disabled" : "user_cancelled");
+    if (["changed", "switched"].includes(mode)) {
+      assert.equal(result.code, "user_cancelled");
       assert.equal(created.length, 0);
     } else {
       assert.equal(created.length, 1);
@@ -279,7 +274,7 @@ test("a rejected picker create retries once with live placement, never racing a 
     assert.ok(events.every((item, index) => item.at_ms >= (events[index - 1]?.at_ms ?? 0)));
     if (result.ok) {
       assert.equal(result.timing.createAttempts, attempts);
-      for (const key of ["clickToWorkerMs", "controlsMs", "placementMs", "createMs"]) assert.ok(result.timing[key] >= 0);
+      for (const key of ["clickToWorkerMs", "placementMs", "createMs"]) assert.ok(result.timing[key] >= 0);
     }
     if (mode === "changed") assert.equal(result.code, "user_cancelled");
     if (attempts === 2) assert.equal(worker.operations.created[1].options.windowId, 12);
@@ -287,133 +282,16 @@ test("a rejected picker create retries once with live placement, never racing a 
   }
 });
 
-test("remote transfer stops check both source and destination before opening a tab", async () => {
-  const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
-  for (const site of ["chatgpt", "claude", "*"]) {
-    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig: { version: 1, disabled: { transfers: [site] } } });
-    const result = await worker.prepare("claude", sourceTab);
-    assert.equal(result.code, "feature_disabled", site);
-    assert.equal(worker.operations.created.length, 0);
-    assert.equal(worker.operations.fetched.length, 0);
-  }
-});
-
-test("automatic-paste stop after native activation prevents dispatch and fresh-tab recovery", async () => {
-  const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
-  const remoteConfig = { version: 1, disabled: {} };
-  const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig,
-    preparedTab: { id: 41, url: "https://claude.ai/new", windowId: 1 },
-    tabUpdateImpl: async (_id, options) => { if (options.active) remoteConfig.disabled.automaticPaste = ["claude"]; } });
-  const result = await worker.sendTransfer("claude", 41, false, null, sourceTab);
-  assert.equal(result.code, "feature_disabled");
-  assert.equal(worker.operations.sent.filter(entry => entry.message?.type === "PASTE_CONTEXT").length, 0);
-  assert.equal(worker.operations.created.length, 0);
-});
-
-for (const paused of [false, true]) clockTest(`paste uses a validated ${paused ? "pause" : "allow"} while saving remote controls stalls`, async t => {
-  const { create } = require("../extension/remote-controls");
-  const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
-  let startSave, finishSave, result;
-  const saveStarted = new Promise(resolve => { startSave = resolve; });
-  const save = new Promise(resolve => { finishSave = resolve; });
-  const client = create({
-    chrome: { storage: { local: { get: async () => ({}), set: () => { startSave(); return save; } } } },
-    endpoint: () => "https://example.invalid/extension-controls.json",
-    fetchImpl: async () => new Response(JSON.stringify({ version: 1, disabled: { automaticPaste: paused ? ["deepseek"] : [] } }),
-      { headers: { "Content-Type": "application/json" } })
-  });
-  const worker = loadBackgroundForTransferTest({
-    sourceTab, preparedTab: { id: 41, url: "https://chat.deepseek.com/", windowId: 1 }, remoteClient: client
-  });
-  const pending = worker.sendTransfer("deepseek", 41, true, Date.now() + 60000, sourceTab).then(reply => { result = reply; });
-  const pastes = () => worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT");
-  await saveStarted;
+test("updating clears only the retired controls alarm, never schedules or fetches controls", async () => {
+  const worker = loadBackgroundForTransferTest();
+  const alarm = "refresh-cap-context-remote-controls";
+  worker.lifecycle.installed({ reason: "update" });
+  worker.lifecycle.startup();
+  worker.lifecycle.alarm({ name: alarm }); // Even a previously queued tick is inert.
   await new Promise(setImmediate);
-  const earlyResult = result, earlyPastes = pastes().length;
-  t.mock.timers.tick(61000);
-  finishSave();
-  await pending;
-  assert.ok(earlyResult, `the decision must settle before disk; eventual result: ${result.code || "ok"}`);
-  assert.equal(earlyResult.ok, !paused);
-  assert.equal(earlyResult.code, paused ? "feature_disabled" : undefined);
-  assert.equal(earlyPastes, paused ? 0 : 1);
-  assert.equal(pastes().length, earlyPastes, "finishing storage after expiry must not send again");
-  assert.equal(worker.operations.created.length, 0);
-});
-
-clockTest("a newer pause blocks a waiting destination even while the previous allow is still saving", async () => {
-  const { create } = require("../extension/remote-controls");
-  const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
-  const destinationTab = { id: 41, url: "https://chat.deepseek.com/", windowId: 1 };
-  let paused = false, diskWrites = 0, finishDisk, editorReady, dispatch, writes = 0;
-  let controlsNow = Date.now();
-  const disk = new Promise(resolve => { finishDisk = resolve; });
-  const editorGate = new Promise(resolve => { editorReady = resolve; });
-  const dispatched = new Promise(resolve => { dispatch = resolve; });
-  const client = create({
-    chrome: { storage: { local: { get: async () => ({}), set: () => { diskWrites++; return disk; } } } },
-    now: () => controlsNow,
-    endpoint: () => "https://example.invalid/extension-controls.json",
-    fetchImpl: async () => new Response(JSON.stringify({ version: 1, disabled: { automaticPaste: paused ? ["deepseek"] : [] } }),
-      { headers: { "Content-Type": "application/json" } })
-  });
-  const worker = loadBackgroundForTransferTest({ sourceTab, preparedTab: destinationTab, remoteClient: client,
-    sendMessageImpl: async (_tabId, message) => {
-      if (message.type !== "PASTE_CONTEXT") return { ok: true };
-      dispatch();
-      await editorGate;
-      const permission = await worker.request({ type: "CHECK_TRANSFER_ACTIVE", transferId: message.transferId, sourceTabId: message.sourceTabId },
-        { id: "cap-context-test", tab: destinationTab, frameId: 0 });
-      if (permission.ok) writes++;
-      return permission;
-    }
-  });
-  const pending = worker.sendTransfer("deepseek", destinationTab.id, true, Date.now() + 60000, sourceTab);
-  try {
-    await dispatched;
-    paused = true;
-    controlsNow += 60000;
-    await client.refresh();
-    editorReady();
-    assert.equal((await pending).code, "feature_disabled");
-    assert.equal(writes, 0);
-    assert.equal(diskWrites, 1, "the old allow remains in flight while the pause is already enforced");
-    assert.equal(worker.operations.created.length, 0);
-  } finally {
-    editorReady();
-    finishDisk();
-  }
-});
-
-clockTest("local cache restored after a transfer deadline cannot start a late paste", async t => {
-  const { create } = require("../extension/remote-controls");
-  const sourceTab = { id: 5, url: "https://chatgpt.com/c/source", windowId: 1 };
-  let respond;
-  const client = create({
-    chrome: { storage: { local: { get: () => new Promise(resolve => { respond = resolve; }), set: async () => {} } } },
-    endpoint: () => "https://example.invalid/extension-controls.json",
-    fetchImpl: async () => Response.json({ version: 1, disabled: {} })
-  });
-  const worker = loadBackgroundForTransferTest({ sourceTab, remoteClient: client,
-    preparedTab: { id: 41, url: "https://chat.deepseek.com/", windowId: 1 } });
-  const pending = worker.sendTransfer("deepseek", 41, true, Date.now() + 500, sourceTab);
-  await new Promise(setImmediate);
-  assert.equal(typeof respond, "function");
-  t.mock.timers.tick(501);
-  respond({});
-  assert.equal((await pending).code, "transfer_timeout");
-  assert.equal(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").length, 0);
-  assert.equal(worker.operations.created.length, 0);
-});
-
-test("remote controls requests reject unsupported tabs and other extensions", async () => {
-  const remoteConfig = { version: 1, disabled: { transfers: ["*"] } };
-  const worker = loadBackgroundForTransferTest({ remoteConfig });
-  const sender = { id: "cap-context-test", frameId: 0, tab: { id: 1, url: "https://chatgpt.com/" } };
-  assert.equal((await worker.request({ type: "GET_REMOTE_CONTROLS" }, sender)).config, remoteConfig);
-  for (const invalid of [{ ...sender, frameId: 1 }, { ...sender, id: "other" },
-    { ...sender, tab: { id: 1, url: "https://example.com/" } }])
-    assert.equal(worker.message({ type: "GET_REMOTE_CONTROLS" }, invalid).ok, false);
+  assert.ok(worker.lifecycle.clearedAlarms.includes(alarm));
+  assert.ok(!worker.lifecycle.createdAlarms.includes(alarm));
+  assert.ok(!worker.operations.fetched.some(([url]) => String(url).includes("extension-controls.json")));
 });
 
 test("uninstall feedback registers an anonymous public URL for new and existing installations", () => {
@@ -799,7 +677,7 @@ test("toolbar repairs a missing receiver but rejects unsupported tabs and failed
   assert.deepEqual(repaired.operations.injected.map(item => [...item.files]), [
     ["json-capture-metrics-main.js", "chatgpt-fetch-main.js"],
     ["transfer-diagnostics.js", "json-capture-metrics.js", "chatgpt-json-capture.js"],
-    ["transfer-diagnostics.js", "remote-controls.js", "user-feedback.js", "platform-content.js"]
+    ["transfer-diagnostics.js", "user-feedback.js", "platform-content.js"]
   ], "repair must restore JSON before opening the picker");
   assert.deepEqual(repaired.operations.sent.map(entry => entry.message.type), ["OPEN_DESTINATION_PICKER", "OPEN_DESTINATION_PICKER"]);
   assert.equal(repaired.operations.created.length, 0);
@@ -2428,7 +2306,7 @@ for (const firstReply of ["missing receiver", "no response"]) {
     const result = await harness.sendMessageWhenReady(41, { type: firstReply === "no response" ? "CONTEXT_GENERATOR_PING" : "PASTE_CONTEXT" }, 1000, "Claude", trace);
     assert.equal(result.ok, true);
     assert.equal(calls, 2);
-    assert.deepEqual(JSON.parse(JSON.stringify(harness.operations.injected)), [{ target: { tabId: 41 }, files: ["transfer-diagnostics.js", "remote-controls.js", "user-feedback.js", "platform-content.js"] }]);
+    assert.deepEqual(JSON.parse(JSON.stringify(harness.operations.injected)), [{ target: { tabId: 41 }, files: ["transfer-diagnostics.js", "user-feedback.js", "platform-content.js"] }]);
     assert.deepEqual(Array.from(trace.marks, mark => mark.label), ["content script inject attempt", "tab ready/message response after inject"]);
     assert.equal(trace.marks.at(-1).detail.attempts, 1);
   });
@@ -2509,14 +2387,14 @@ test("JSON scripts reinstall in MAIN then isolated on the matching platform tabs
   ] });
   await new Promise(resolve => setTimeout(resolve, 0));
   const claude = injections.filter(item => item.target.tabId === 1);
-  assert.deepEqual(claude.map(item => [...item.files]), [["json-capture-metrics-main.js", "claude-fetch-main.js"], ["transfer-diagnostics.js", "json-capture-metrics.js", "claude-json-capture.js"], ["transfer-diagnostics.js", "remote-controls.js", "user-feedback.js", "platform-content.js"]]);
+  assert.deepEqual(claude.map(item => [...item.files]), [["json-capture-metrics-main.js", "claude-fetch-main.js"], ["transfer-diagnostics.js", "json-capture-metrics.js", "claude-json-capture.js"], ["transfer-diagnostics.js", "user-feedback.js", "platform-content.js"]]);
   assert.equal(claude[0].world, "MAIN");
   const chatgpt = injections.filter(item => item.target.tabId === 2);
-  assert.deepEqual(chatgpt.map(item => [...item.files]), [["json-capture-metrics-main.js", "chatgpt-fetch-main.js"], ["transfer-diagnostics.js", "json-capture-metrics.js", "chatgpt-json-capture.js"], ["transfer-diagnostics.js", "remote-controls.js", "user-feedback.js", "platform-content.js"]]);
+  assert.deepEqual(chatgpt.map(item => [...item.files]), [["json-capture-metrics-main.js", "chatgpt-fetch-main.js"], ["transfer-diagnostics.js", "json-capture-metrics.js", "chatgpt-json-capture.js"], ["transfer-diagnostics.js", "user-feedback.js", "platform-content.js"]]);
   assert.equal(chatgpt[0].world, "MAIN");
   for (const id of [3, 4, 5]) {
     const platform = injections.filter(item => item.target.tabId === id);
-    assert.deepEqual(platform.map(item => [...item.files]), [["json-capture-metrics-main.js", "network-json-data.js", "network-fetch-main.js"], ["transfer-diagnostics.js", "json-capture-metrics.js", "network-json-capture.js"], ["transfer-diagnostics.js", "remote-controls.js", "user-feedback.js", "platform-content.js"]]);
+    assert.deepEqual(platform.map(item => [...item.files]), [["json-capture-metrics-main.js", "network-json-data.js", "network-fetch-main.js"], ["transfer-diagnostics.js", "json-capture-metrics.js", "network-json-capture.js"], ["transfer-diagnostics.js", "user-feedback.js", "platform-content.js"]]);
     assert.equal(platform[0].world, "MAIN");
   }
 });

@@ -5,7 +5,6 @@ if (!globalThis.CapLargeTransfer && typeof importScripts === "function") importS
 if (!globalThis.CapSummaryRequestLimits && typeof importScripts === "function") importScripts("summary-request-limits.js");
 if (!globalThis.CapUserNotices && typeof importScripts === "function") importScripts("user-notices.js");
 if (!globalThis.CapUserFeedback && typeof importScripts === "function") importScripts("user-feedback.js");
-if (!globalThis.CapRemoteControls && typeof importScripts === "function") importScripts("remote-controls.js");
 const SUMMARY_BACKEND_URL = "https://context-generator-five.vercel.app/api/summarize";
 function localPreviewAuthHeaders(url) {
   const auth = globalThis.CapLocalPreviewAuth;
@@ -187,37 +186,6 @@ const DESTINATION_LANDING_PATHS = {
   grok: ["/", "/chat"], deepseek: ["/", "/a/chat"]
 };
 
-const remoteControls = globalThis.CapRemoteControls?.create({ chrome,
-  endpoint: () => new URL("/extension-controls.json", SUMMARY_BACKEND_URL).href, headers: localPreviewAuthHeaders });
-
-function remoteFeatureDisabled(feature, ...platforms) {
-  return globalThis.CapRemoteControls?.disabled(remoteControls?.current(), feature, ...platforms) || false;
-}
-
-function remoteDisabledError(feature) {
-  return Object.assign(new Error(feature === "automaticPaste"
-    ? "Automatic paste is temporarily paused. Copy your context and paste it manually."
-    : "Context transfers are temporarily paused for this AI. Please try again later."), { code: "feature_disabled" });
-}
-
-async function checkRemoteControls(feature, ...platforms) {
-  // Restore saved stops once per worker lifetime. Network renewal never gates an action.
-  await remoteControls?.ready;
-  remoteControls?.refresh().catch(() => {});
-  if (remoteFeatureDisabled("transfers", ...platforms)) throw remoteDisabledError("transfers");
-  if (remoteFeatureDisabled(feature, ...platforms)) throw remoteDisabledError(feature);
-}
-
-function initializeRemoteControls() {
-  if (!remoteControls) return;
-  // Do not recreate an existing alarm on every worker wake: doing so can keep
-  // moving its next refresh into the future in an active browser.
-  Promise.resolve(chrome.alarms.get?.(globalThis.CapRemoteControls.ALARM)).then(alarm => {
-    if (!alarm) return chrome.alarms.create(globalThis.CapRemoteControls.ALARM, { periodInMinutes: 1 });
-  }).catch(() => {});
-  remoteControls.refresh().catch(() => {});
-}
-
 const openSourceRepairs = new Map();
 chrome.runtime.onInstalled.addListener(initializeBackground);
 chrome.runtime.onStartup.addListener(initializeBackground);
@@ -332,7 +300,6 @@ function getTransferOperation(transferId, sourceTab, deadlineAt) {
 function checkTransferOperation(operation) {
   operation?.controller.signal.throwIfAborted();
   checkTransferDeadline(operation?.deadlineAt);
-  if (operation && remoteFeatureDisabled("transfers", operation.sourcePlatform, operation.destinationId)) throw remoteDisabledError("transfers");
 }
 
 function sameDestinationLanding(opened, observed) {
@@ -446,7 +413,7 @@ async function waitForTransferWork(work, operation) {
   } finally { signal.removeEventListener("abort", onAbort); }
 }
 
-async function checkDestinationTransfer(transferId, sourceTabId, destinationUrl) {
+async function checkDestinationTransfer(transferId, sourceTabId) {
   const operation = transferOperations.get(transferId);
   checkTransferOperation(operation);
   if (operation?.unconfirmedPasteTabId) throw createTransferCancelledError();
@@ -468,10 +435,6 @@ async function checkDestinationTransfer(transferId, sourceTabId, destinationUrl)
       { type: "CHECK_SOURCE_CHAT_OWNER", transferId }, { frameId: 0 }).catch(() => null);
     if (owner?.ownsSourceChat !== true) throw createTransferCancelledError();
   }
-  // An editor may still be loading when a newer stop arrives. Honor the
-  // live worker decision here even if page notifications are waiting on disk.
-  return !remoteFeatureDisabled("automaticPaste", operation?.sourcePlatform || getPlatformFromUrl(source?.url),
-    operation?.destinationId || getPlatformFromUrl(destinationUrl));
 }
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -482,7 +445,6 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm?.name === globalThis.CapRemoteControls?.ALARM) remoteControls?.refresh({ proactive: true }).catch(() => {});
   if (alarm?.name === RAW_TRANSCRIPT_EXPIRY_ALARM) expireStoredRawTranscript();
   if (alarm?.name === FEEDBACK_RETRY_ALARM) retryFeedbackEligibility();
   if (alarm?.name === TELEMETRY_RETRY_ALARM || alarm?.name === FOLLOW_UP_ALARM || alarm?.name === FOLLOW_UP_RETRY_ALARM) initializeTelemetryDelivery();
@@ -491,7 +453,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 initializeBackground({ workerWake: true });
 
 function initializeBackground({ workerWake = false } = {}) {
-  initializeRemoteControls();
+  // Clear only the obsolete minute alarm on upgrade/startup; other alarms still own active work.
+  if (!workerWake) chrome.alarms.clear("refresh-cap-context-remote-controls").catch(() => {});
   registerUninstallFeedback();
   injectIntoOpenSupportedTabs(workerWake);
   scheduleStoredRawTranscriptExpiry();
@@ -1885,8 +1848,6 @@ async function handleToolbarClick(tab) {
       throw new Error("Open a supported AI chat, then click the extension icon.");
     }
 
-    await checkRemoteControls("transfers", platform);
-
     const pickerResult = await sendMessageWhenReady(
       tab.id,
       { type: "OPEN_DESTINATION_PICKER" },
@@ -1899,7 +1860,7 @@ async function handleToolbarClick(tab) {
     }
   } catch (error) {
     console.error("[Context Generator Relay]", error);
-    setToolbarMessage(tab?.id, error.code === "feature_disabled" ? error.message : getPlatformFromUrl(tab?.url)
+    setToolbarMessage(tab?.id, getPlatformFromUrl(tab?.url)
       ? "Cap Context couldn’t open here. Refresh this chat and try again."
       : "Open a Claude, ChatGPT, Gemini, Grok, or DeepSeek chat to use Cap Context.");
     await setBadge("ERR", "#b42318", 5000);
@@ -1993,26 +1954,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         if (fresh?.tabId !== tab.id || !operation.tabIds.has(tab.id) || !operation.createdTabIds.has(tab.id)) continue;
         delete operation.incomingPickerWarmup; // One initial document; never a later reload/reuse.
         if (!operation.controller.signal.aborted && operation.sourceTabId === tab.openerTabId && fresh.until > now
-            && message.startedAt >= fresh.openedAt - 2
-            && !remoteFeatureDisabled("transfers", operation.sourcePlatform, "chatgpt")
-            && !remoteFeatureDisabled("automaticPaste", operation.sourcePlatform, "chatgpt")) {
+            && message.startedAt >= fresh.openedAt - 2) {
           sendResponse({ defer: true, until: fresh.until }); return false;
         }
       }
     }
     sendResponse({ defer: false }); return false;
   }
-  if (message?.type === "GET_REMOTE_CONTROLS") {
-    if (!Number.isInteger(sender?.tab?.id) || sender.id !== chrome.runtime.id || sender.frameId !== 0
-        || !getPlatformFromUrl(sender.url || sender.tab.url)) {
-      sendResponse({ ok: false }); return false;
-    }
-    // Return the worker's saved decision even if the network is offline or slow.
-    remoteControls?.refresh({ proactive: message.prewarm === true }).catch(() => {});
-    Promise.resolve(remoteControls?.ready).then(() => sendResponse({ ok: true,
-      config: remoteControls?.current() || globalThis.CapRemoteControls?.defaults() })).catch(() => sendResponse({ ok: false }));
-    return true;
-  }
+  // A picker click wakes the worker before selection without fetching anything.
+  if (message?.type === "WARM_TRANSFER_WORKER") { sendResponse({ ok: true }); return false; }
   if (message?.type === "CHECK_USER_FEEDBACK" || message?.type === "RESPOND_USER_FEEDBACK") {
     if (!globalThis.CapUserFeedback || !Number.isInteger(sender?.tab?.id) || sender.id !== chrome.runtime.id || sender.frameId !== 0
         || !getPlatformFromUrl(sender.url || sender.tab.url)) {
@@ -2087,9 +2037,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ ok: false, error: error.message, code: error.code });
       return false;
     }
-    checkDestinationTransfer(message.transferId, message.sourceTabId, sender?.tab?.url)
-      .then(allowed => sendResponse(allowed ? { ok: true } : { ok: false,
-        error: remoteDisabledError("automaticPaste").message, code: "feature_disabled" }))
+    checkDestinationTransfer(message.transferId, message.sourceTabId)
+      .then(() => sendResponse({ ok: true }))
       .catch(error => sendResponse({ ok: false, error: error.message, code: "user_cancelled" }));
     return true;
   }
@@ -2415,7 +2364,6 @@ function markInterruptedSummaryResponse(error) {
 
 async function summarizeWithBackend(conversation, transferId = null, deadlineAt = null, sourceTab = null, messages = null, platform = null) {
   const operation = getTransferOperation(transferId, sourceTab, deadlineAt);
-  await checkRemoteControls("transfers", getPlatformFromUrl(sourceTab?.url));
   checkTransferDeadline(deadlineAt);
   await checkTransferSource(operation);
   const inputChars = typeof conversation === "string" ? conversation.length : 0;
@@ -3236,7 +3184,6 @@ async function transferToDestinationObserved(
     operation.deliveryStarted = true;
     operation.pasteProgress = { diagnostics: trace.diagnostics, nativeSends: 0 };
   }
-  await checkRemoteControls("automaticPaste", getPlatformFromUrl(sourceTab?.url), destinationId);
   checkTransferOperation(operation);
   if (!text?.trim()) {
     const error = new Error("Context summary text was not available.");
@@ -3318,7 +3265,6 @@ async function transferToDestinationObserved(
   // A draft or authored history is intentional user state. Keep the existing
   // destination copy dialog rather than retrying in a fresh tab.
   const pasteErrorCode = pasteResult?.diagnostics?.error_code || globalThis.CapTransferDiagnostics?.errorCode(pasteResult);
-  if (pasteResult?.code === "feature_disabled") throw remoteDisabledError("automaticPaste");
   if (!pasteResult?.ok && isSignInRecovery(pasteResult?.diagnostics)) {
     throw await createSignInRecoveryError(destinationTabId, destinationId, trimmedText, transferId, trace);
   }
@@ -3639,7 +3585,6 @@ async function prepareDestination(destinationId, deadlineAt = null, sourceTab = 
     operation.preparingSourceUrl = operation.sourceUrl;
   }
   try {
-    await checkRemoteControls("transfers", getPlatformFromUrl(sourceTab?.url), destinationId);
     checkTransferOperation(operation);
     checkTransferDeadline(deadlineAt);
     const startedAt = nowMs();
@@ -3656,12 +3601,12 @@ async function prepareDestination(destinationId, deadlineAt = null, sourceTab = 
       && sourceTab.active === true && sourceTab.status === "complete" && sourceTab.url && !sourceTab.pendingUrl
       && Number.isInteger(sourceTab.windowId) && Number.isInteger(sourceTab.index) && sourceTab.index >= 0
       ? sourceTab : null;
-    const timing = { controlsMs: Math.max(0, Date.now() - receivedAt), placementMs: 0, createMs: 0, createAttempts: 0 };
+    const timing = { placementMs: 0, createMs: 0, createAttempts: 0 };
     if (pickerClickedAt) timing.clickToWorkerMs = Math.max(0, receivedAt - pickerClickedAt);
     const destinationTabId = await createDestinationTab(destination, { active: false, sourceTab, deadlineAt, operation, pickerSource, timing,
       checkpoint, retryRejectedCreate: Boolean(operation && pickerClickedAt) });
     if (destinationId === "chatgpt" && operation?.createdTabIds.has(destinationTabId)
-        && !operation.controller.signal.aborted && !remoteFeatureDisabled("automaticPaste", operation.sourcePlatform, destinationId)) {
+        && !operation.controller.signal.aborted) {
       operation.incomingPickerWarmup = { tabId: destinationTabId, openedAt, until: Math.min(operation.expiresAt, openedAt + 15000) };
     }
     const openMs = Math.round(nowMs() - startedAt);
@@ -3905,7 +3850,6 @@ async function pasteIntoDestinationTab(
   transferId = null,
   trace = null
 ) {
-  await checkRemoteControls("automaticPaste", trace?.operation?.sourcePlatform, destinationId);
   const operation = trace?.operation;
   const deadline = Math.min(trace?.deadlineAt || Infinity, Date.now() + (destination.messageTimeoutMs || DESTINATION_MESSAGE_TIMEOUT_MS));
   let reportedPendingNavigation = false;
@@ -4078,7 +4022,7 @@ function saveFirstDestinationInjectionFailure(trace) {
 
 async function ensureContentScript(tabId, file = PLATFORM_CONTENT_SCRIPT, onFailure = null) {
   try {
-    await chrome.scripting.executeScript({ target: { tabId }, files: file === PLATFORM_CONTENT_SCRIPT ? ["transfer-diagnostics.js", "remote-controls.js", "user-feedback.js", file] : ["transfer-diagnostics.js", "json-capture-metrics.js", file] });
+    await chrome.scripting.executeScript({ target: { tabId }, files: file === PLATFORM_CONTENT_SCRIPT ? ["transfer-diagnostics.js", "user-feedback.js", file] : ["transfer-diagnostics.js", "json-capture-metrics.js", file] });
     return true;
   } catch (error) {
     const message = String(error?.message || error);

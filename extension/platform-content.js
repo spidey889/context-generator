@@ -567,94 +567,11 @@
   }[currentPlatform.id]].filter(Boolean).join(",");
 
   let isRunning = false;
-  let remoteControlConfig = globalThis.CapRemoteControls?.defaults();
-  let resolveLocalControls;
-  let remoteControlsReady = new Promise(resolve => { resolveLocalControls = resolve; });
-  remoteControlsReady.then(() => { remoteControlsReady = null; });
-  let remoteControlsStorageListener = null;
-  let remoteControlsRequest = 0, remoteControlsApplied = 0;
-
-  function remoteFeatureDisabled(feature, ...platforms) {
-    return globalThis.CapRemoteControls?.disabled(remoteControlConfig, feature, ...(platforms.length ? platforms : [currentPlatform.id])) || false;
-  }
-
-  function remoteDisabledError(feature = "transfers") {
-    return Object.assign(new Error(feature === "automaticPaste"
-      ? "Automatic paste is temporarily paused. Copy your context and paste it manually."
-      : "Context transfers are temporarily paused for this AI. Please try again later."), { code: "feature_disabled" });
-  }
-
   function jsonCaptureEnabled() {
-    return !remoteFeatureDisabled("jsonCapture") && (currentPlatform.id === "claude" ? claudeJsonCaptureEnabled
-      : currentPlatform.id === "chatgpt" ? chatGptJsonCaptureEnabled : networkJsonCaptureEnabled);
+    return currentPlatform.id === "claude" ? claudeJsonCaptureEnabled
+      : currentPlatform.id === "chatgpt" ? chatGptJsonCaptureEnabled : networkJsonCaptureEnabled;
   }
 
-  function removeRemoteDisabledOrb() {
-    const bubble = document.getElementById(BUBBLE_ID) || inlineBubble || transientComposerPlacement?.bubble;
-    releaseClaudeInlineMount();
-    releaseChatGptInlineMount();
-    releaseProviderInlineMount();
-    clearLegacyInlineBackup();
-    bubble?.remove();
-    inlineBubble = null;
-    transientComposerPlacement = null;
-    hideOnboardingNudge();
-    hideClaudeLimitNudge();
-    releaseBubbleSlot();
-    releaseComposerSurface();
-  }
-
-  function applyRemoteControls(value) {
-    const config = globalThis.CapRemoteControls?.validate(value);
-    if (!instanceActive || !config || JSON.stringify(config) === JSON.stringify(remoteControlConfig)) return;
-    remoteControlConfig = config;
-    if (remoteFeatureDisabled("jsonCapture") || remoteFeatureDisabled("transfers")) clearPickerJsonCapture();
-    if (remoteFeatureDisabled("transfers", currentPlatform.id, activeTransferTrace?.destinationId)) {
-      hideDestinationSheet({ restoreFocus: false });
-      if (activeTransferTrace && !activeTransferTrace.completed) {
-        cancelSourceTransfer(activeTransferTrace.id, activeTransferTrace, { notifyWorker: true });
-        showErrorOverlay(remoteDisabledError());
-      }
-    }
-    if (remoteFeatureDisabled("transfers") || remoteFeatureDisabled("inlineOrb")) removeRemoteDisabledOrb();
-    scheduleFloatingButtonUpdate();
-  }
-
-  async function refreshRemoteControls(prewarm = false) {
-    if (!globalThis.CapRemoteControls) return false;
-    const request = ++remoteControlsRequest;
-    let timer;
-    try {
-      const result = await Promise.race([extensionRuntime.sendMessage({ type: "GET_REMOTE_CONTROLS", ...(prewarm ? { prewarm: true } : {}) }),
-        new Promise(resolve => { timer = setTimeout(() => resolve(null), 4000); })]);
-      if (!result?.ok || !globalThis.CapRemoteControls.validate(result.config)) return false;
-      if (request > remoteControlsApplied) {
-        remoteControlsApplied = request;
-        applyRemoteControls(result.config);
-        resolveLocalControls();
-      }
-      return true;
-    } catch { return false; } finally { clearTimeout(timer); }
-  }
-
-  async function initializePageRemoteControls() {
-    const controls = globalThis.CapRemoteControls;
-    if (!controls) return resolveLocalControls();
-    remoteControlsStorageListener = (changes, area) => {
-      // The worker can accept a newer decision while an older save finishes.
-      // The storage notice wakes this tab, but only the worker supplies the
-      // current decision once this page has started.
-      if (area === "local" && changes[controls.STORAGE_KEY]?.newValue?.config)
-        void refreshRemoteControls();
-    };
-    chrome.storage?.onChanged?.addListener(remoteControlsStorageListener);
-    try {
-      const stored = await chrome.storage?.local?.get?.(controls.STORAGE_KEY);
-      if (!remoteControlsApplied) applyRemoteControls(stored?.[controls.STORAGE_KEY]?.config);
-    } catch {}
-    resolveLocalControls();
-    void refreshRemoteControls();
-  }
   let activeTransferTrace = null;
   const activePasteGuards = new Map();
   const CANCELLED_CLOSE_EDITS = ["beforeinput", "input", "compositionstart", "paste", "drop"];
@@ -856,7 +773,6 @@
     cancelPendingPasteRecheck();
     try { extensionRuntime.onMessage.removeListener?.(handleRuntimeMessage); } catch {}
     try { chrome.storage?.onChanged?.removeListener?.(feedbackChanged); } catch {}
-    if (remoteControlsStorageListener) chrome.storage?.onChanged?.removeListener?.(remoteControlsStorageListener);
     try { if (onboardingStorageListener) chrome.storage?.onChanged?.removeListener?.(onboardingStorageListener); } catch {}
     if (activeCopyNotice) releaseCopyNotice(activeCopyNotice);
     document.getElementById("context-generator-fallback-modal")?.contextGeneratorPasteRecovery?.dismiss();
@@ -1312,7 +1228,6 @@
   extensionRuntime.onMessage.addListener(handleRuntimeMessage);
   addOwnedEventListener(document, "keydown", handleTransferEscape, true);
   window[INSTANCE_TEARDOWN_KEY] = teardownContextGeneratorInstance;
-  void initializePageRemoteControls();
 
   if (window.__CONTEXT_GENERATOR_TEST_HOOKS__?.register) {
     window.__CONTEXT_GENERATOR_TEST_HOOKS__.register({
@@ -1400,8 +1315,6 @@
       getHandoffProgressStatusText,
       showUserNotice,
       maybeShowFeedback,
-      applyRemoteControls,
-      remoteFeatureDisabled,
       jsonCaptureEnabled,
       startPickerJsonCapture,
       startHandoffActivityProgress,
@@ -1492,7 +1405,6 @@
         resetRunningFlag();
         return;
       }
-      if (remoteFeatureDisabled("automaticPaste", currentPlatform.id, destinationId)) throw remoteDisabledError("automaticPaste");
       // The bars keep their order, but only destination readiness gates delivery.
       if (localDirect) {
         void completeLocalHandoff(transferTrace, destinationPrepPromise).then(() => {
@@ -1635,13 +1547,6 @@
     const stage = details.stage || "transfer";
     const summary = details.summary?.trim?.() || "";
     const destinationName = getPlatform(details.destinationId)?.name || "the destination";
-
-    if (error?.code === "feature_disabled") {
-      if (summary) return showFallbackModal(summary, destinationName, false, false, false,
-        { pastePaused: true, recovery: { transferId: details.transferId, destination: details.destinationId } });
-      showErrorOverlay(remoteDisabledError());
-      return;
-    }
 
     if (stage === "paste" && summary && error?.code === "destination_chat_changed") {
       showErrorOverlay("Copy your summary and paste it when you’re ready.", {
@@ -1927,7 +1832,6 @@
     }).then((response) => {
       markTransferTrace(trace, "tab open response", {
         clickToWorkerMs: response?.timing?.clickToWorkerMs,
-        controlsMs: response?.timing?.controlsMs,
         placementMs: response?.timing?.placementMs,
         createMs: response?.timing?.createMs,
         createAttempts: response?.timing?.createAttempts,
@@ -1950,7 +1854,6 @@
 
   function checkTransferDeadline(trace) {
     if (!ensureLiveExtensionInstance()) throw createTransferCancelledError();
-    if (remoteFeatureDisabled("transfers", currentPlatform.id, trace?.destinationId)) throw remoteDisabledError();
     if (trace?.cancelled) throw createTransferCancelledError();
     if (trace?.expired || (trace?.deadlineAt && Date.now() >= trace.deadlineAt)) {
       const error = new Error("Transfer timed out. Please try again.");
@@ -2667,7 +2570,6 @@
   }
 
   function getUserFacingTransferErrorMessage(error) {
-    if (error?.code === "feature_disabled") return remoteDisabledError().message;
     if (typeof error === "string") return error;
     const contract = globalThis.CapTransferDiagnostics;
     const details = contract?.errorDetails(error, error?.captureFailureReason || error?.jsonCapture ? "capture_json" : undefined) || error?.diagnostics || {};
@@ -4194,7 +4096,6 @@
   }
 
   async function pasteIntoPlatformObserved(text, destinationId, transferId, deadlineAt, sourceTabId, diagnostics, diagnosticStartedAt, reportCheckpoint) {
-    if (remoteFeatureDisabled("automaticPaste")) throw remoteDisabledError("automaticPaste");
     if (cancelledTransferIds.has(transferId)) throw createTransferCancelledError();
     checkTransferDeadline({ deadlineAt });
     cancelPendingPasteRecheck();
@@ -4218,8 +4119,6 @@
     guard.reportCheckpoint = reportCheckpoint;
     let retainedGuard = false;
     try {
-      // Pin navigation before restoring any locally saved pause.
-      if (globalThis.CapRemoteControls) await remoteControlsReady;
       guard.check();
       const platformMatches = destination.id === currentPlatform.id;
       const routeAllowed = landingPaths.includes(window.location.pathname.replace(/\/+$/, "") || "/");
@@ -4338,7 +4237,6 @@
       },
       check() {
         if (cancelled || !instanceActive) throw createTransferCancelledError();
-        if (remoteFeatureDisabled("automaticPaste")) throw remoteDisabledError("automaticPaste");
         // Awaited source checks and synchronous native focus/input handlers can
         // cross expiry before its timer runs. Enforce it at the write boundary.
         checkTransferDeadline({ deadlineAt });
@@ -4588,7 +4486,7 @@
           }
         } catch (error) {
           if (error?.code === "destination_chat_changed") throw error;
-          if (recoveringClear && !["user_cancelled", "transfer_timeout", "feature_disabled", "paste_unconfirmed"].includes(error?.code)) {
+          if (recoveringClear && !["user_cancelled", "transfer_timeout", "paste_unconfirmed"].includes(error?.code)) {
             throw createPasteReplyError("PASTE_CONTEXT", error.diagnosticCode || error.code || "paste_not_retained");
           }
           if (recoveringClear || ["conversation_changed", "transfer_timeout", "user_cancelled", "paste_unconfirmed"].includes(error?.code)) throw error;
@@ -7598,10 +7496,6 @@
   }
 
   function ensureFloatingButton(recalculationReason = "direct") {
-    if (remoteFeatureDisabled("transfers") || remoteFeatureDisabled("inlineOrb")) {
-      removeRemoteDisabledOrb();
-      return null;
-    }
     const input = findPlatformInput();
     const existingBubble = document.getElementById(BUBBLE_ID) || inlineBubble || transientComposerPlacement?.bubble || null;
     if (!input) {
@@ -9355,10 +9249,6 @@
 
   function toggleDestinationSheet({ openOnly = false, pointer = null } = {}) {
     closeUserFeedback(true);
-    if (remoteFeatureDisabled("transfers")) {
-      showErrorOverlay(remoteDisabledError());
-      return;
-    }
     // Personal agents use a separate transcript that the ChatGPT reader cannot capture.
     if (currentPlatform.id === "chatgpt" && /^\/dots(?:\/|$)/.test(window.location.pathname)) {
       showErrorOverlay("Cap Context doesn’t support personal AI agents yet.", { userNotice: true });
@@ -9382,7 +9272,7 @@
 
     // Wake the worker and hint connections before layout. Only selection
     // opens a tab. History reads still wait for first paint.
-    void refreshRemoteControls(true);
+    void notifyBackground({ type: "WARM_TRANSFER_WORKER" }).catch(() => {});
     try { warmDestinationConnections(); } catch { /* Optional hints must never block the picker. */ }
     const sheet = ensureDestinationSheet();
     const backdrop = ensureDestinationSheetBackdrop();
@@ -9797,7 +9687,6 @@
   }
 
   function startDomCaptureSizeCheck(trace) {
-    if (remoteFeatureDisabled("jsonCapture")) return;
     // Two native reads just failed temporarily; do not send a third count-only
     // request to the same provider while switching to page capture.
     if (!trace || trace.domSizeCheck || trace.sourceJsonRetryExhausted || !hasSavedSourceConversation()) return;
@@ -9883,7 +9772,6 @@
     const queuedAt = Date.now(), queue = currentPlatform.id === "chatgpt" ? ++chatGptDebugSequence : 0;
     traceChatGptCapture("queued", { queue, measure: measureOnly });
     const pending = pendingJsonCapture.then(() => {
-      if (remoteFeatureDisabled("jsonCapture")) throw remoteDisabledError("jsonCapture");
       traceChatGptCapture("dequeued", { queue, wait_ms: Date.now() - queuedAt, aborted: Boolean(signal?.aborted) });
       if (!instanceActive || signal?.aborted || !shouldRead()) throw createDiagnosticError("The conversation changed during capture.", "conversation_changed");
       checkTransferDeadline(transferTrace);
@@ -9899,7 +9787,6 @@
           ? captureJson(expectedPath, signal || undefined, onProgress)
           : captureJson(expectedPath, omitLargeFiles || undefined, onProgress, signal || undefined);
       return Promise.resolve(read).then(capture => {
-        if (remoteFeatureDisabled("jsonCapture")) throw remoteDisabledError("jsonCapture");
         traceChatGptCapture("queue_done", { queue, ok: true, elapsed_ms: Date.now() - queuedAt });
         return capture;
       }, error => {
@@ -9921,7 +9808,7 @@
 
   function startPickerJsonCapture() {
     clearPickerJsonCapture();
-    const enabled = jsonCaptureEnabled() && !remoteFeatureDisabled("transfers");
+    const enabled = jsonCaptureEnabled();
     if (!enabled || !hasSavedSourceConversation() || !instanceActive || isRunning) return;
     // This cheap count only decides whether to start an optional read. Reading
     // and comparing rendered history now could block animation and selection
@@ -9945,7 +9832,6 @@
     const path = currentPlatform.id === "grok" ? window.location.href : window.location.pathname;
     // Failures stay silent until selection, when platform-specific recovery handles them.
     entry.promise = captureSourceJson(path, () => {
-      if (remoteFeatureDisabled("jsonCapture")) throw remoteDisabledError("jsonCapture");
       checkTransferDeadline(entry.trace);
       return entry.selected || pickerJsonCapture === entry;
     }, false, false, entry.controller?.signal, progress => {
@@ -10153,15 +10039,13 @@
         rejectEmptyChat();
         return;
       }
-      // Keep the click-time URL even if local settings are still restoring.
       const pickerUrl = pickerClick ? sourceUrl : null;
-      // A trusted selection can reach the worker during page startup. The worker
-      // independently restores saved stops before creating any background tab.
-      const earlyTab = remoteControlsReady && !pickerClick ? null : prepareDestinationTab(destinationId, trace, pickerUrl);
+      const preparedDestinationPromise = prepareDestinationTab(destinationId, trace, pickerUrl);
       // Give the browser the tab request before sending reports on the same channel.
       if (pickerClick) startTransferTelemetry(trace);
       showOverlay(destinationId, { replacePicker: true, checkingSource: true, selectedTile, pressOrigin });
-      await remoteControlsReady;
+      // Finish the selection event before starting capture; never wait for network settings.
+      await Promise.resolve();
       checkTransferDeadline(trace);
       const hasSavedConversation = hasSavedSourceConversation();
       const useClaudeJson = hasSavedConversation && currentPlatform.id === "claude" && jsonCaptureEnabled();
@@ -10176,16 +10060,11 @@
       // Saved native chats can be admitted before their virtualized turns mount.
       // Only DOM capture needs this count to authorize navigation. In the native
       // case start the background tab before scanning the page for diagnostics.
-      const renderedTurns = useNativeCapture ? null : (earlyTab ? initialTurns : null) ?? getDetectedConversationMessageCount();
-      const preparedDestinationPromise = earlyTab ?? (useNativeCapture || renderedTurns > 0 ? prepareDestinationTab(destinationId, trace, pickerUrl) : null);
+      const renderedTurns = useNativeCapture ? null : initialTurns;
       updateTransferDiagnostics(trace, { source_saved: hasSavedConversation,
         speed_enabled: jsonCaptureEnabled(), json_attempted: useNativeCapture,
         // A prefetched chat counts the very same turns used for validation.
         initial_rendered_turns: renderedTurns ?? (pickerJsonCapture ? undefined : getDetectedConversationMessageCount()) });
-      if (!preparedDestinationPromise) {
-        rejectEmptyChat();
-        return;
-      }
       // Only the admitted attempt may advance the card or announce capture.
       // Presentation never gates the authorized tab or the capture.
       checkTransferDeadline(trace);
@@ -12818,7 +12697,7 @@
   }
 
   function showFallbackModal(text, destinationName, isBackup = false, pasteUnconfirmed = false, draftPresent = false,
-    { destinationCopy = false, sourceSignIn = false, recovery = null, largeTranscript = false, shortenedChat = null, signInRequired = false, pasteFailed = false, pastePaused = false, handoffCopyMissed = false, pendingSourceCopy = false, destinationClosed = false } = {}) {
+    { destinationCopy = false, sourceSignIn = false, recovery = null, largeTranscript = false, shortenedChat = null, signInRequired = false, pasteFailed = false, handoffCopyMissed = false, pendingSourceCopy = false, destinationClosed = false } = {}) {
     if (!ensureLiveExtensionInstance()) return false;
     closeUserFeedback(true);
     // A new destination recovery owns the carry. A pending Copy again from an
@@ -13083,8 +12962,6 @@
     if (desc) {
       desc.textContent = signInRequired
         ? `You're not signed in to ${destinationName}, so we couldn't paste here. Your summary is ready to copy. Sign in, then paste it into a new chat.`
-        : pastePaused
-        ? `Automatic paste is temporarily paused. Copy your summary and paste it into ${destinationName}'s message box.`
         : largeTranscript
         ? "We couldn’t summarize this large chat. Your complete conversation is safe here to copy."
         : draftPresent

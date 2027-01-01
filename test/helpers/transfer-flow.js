@@ -28,7 +28,7 @@ const code = new vm.Script(
   + sliceBetween("  const userTurnRoleSelectors = ", "  const authoredTurnBoundarySelector = ")
   + sliceBetween("  const GENERIC_CONVERSATION_SELECTORS = [", "  const FALLBACK_CONVERSATION_ROOT_SELECTORS = [")
   + sliceBetween("  function getConversationCandidateSelector(", "  function getConversationTurns(")
-  + sliceBetween("  function remoteFeatureDisabled(", "  function removeRemoteDisabledOrb(")
+  + sliceBetween("  function jsonCaptureEnabled(", "  let activeTransferTrace =")
   + sliceBetween("  function updateTransferDiagnostics(", "  function markCaptureDone(")
   + sliceBetween("  function ensureLiveExtensionInstance(", "  function setTimeout(")
   + sliceBetween("  function checkTransferDeadline(", "  function createTransferTrace(")
@@ -42,9 +42,6 @@ const code = new vm.Script(
 function loadTransferFlow({ document, currentPlatform, ...overrides } = {}) {
   const context = vm.createContext({
     CapTransferDiagnostics: require("../../extension/transfer-diagnostics.js"),
-    CapRemoteControls: require("../../extension/remote-controls.js"),
-    remoteControlConfig: require("../../extension/remote-controls.js").defaults(),
-    remoteControlsReady: Promise.resolve(), refreshRemoteControls: async () => {},
     getNow: () => Date.now(), isNoConversationError: error => error?.message === "No conversation",
     isExtensionContextInvalidated: error => /extension context invalidated/i.test(error?.message || ""),
     URL, AbortController, INLINE_PATHNAME_POLL_MS: 80, RUNNING_AUTO_RESET_MS: 360000,
