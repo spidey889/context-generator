@@ -6,6 +6,15 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-02
 
+### Preserve rejection reasons for missing transfer reports (#729)
+
+- A synthetic completed transfer received HTTP 422 and disappeared from the reporting queue without a database row.
+- The existing local quarantine log kept the HTTP status but lost the server’s fixed reason.
+- Save only allowlisted reasons in the same local write that removes the report; unknown codes remain unknown.
+- For validated, rate-admitted reports that Supabase rejects, Vercel logs the fixed reason and random attempt receipt, not installation IDs, proofs or response bodies.
+- This adds no requests, retries or database writes, and does not accept rejected reports as successful transfers.
+- Offline tests exercise rejection codes, bounded storage, unrelated healthy reports and existing rate limits. The cause of older missing reports is unconfirmed.
+
 ### Keep DeepSeek’s Copy Summary through a same-page redraw (#232)
 
 The paste status already lived outside the page body, but the manual copy button disappeared if DeepSeek replaced that body and its composer. Keep the existing destination copy control outside the replaceable body as well. No new paste, reload retry or tab. This covers the reproduced redraw, not every cause of a white screen.

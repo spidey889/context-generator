@@ -150,6 +150,47 @@ test("relay preserves permanent payload failures and retries configuration/netwo
   assert.equal(throttled.code, 429); assert.equal(throttled.headers["retry-after"], "90");
 });
 
+clockTest("relay logs only bounded rejection evidence for admitted transfer reports", async t => {
+  relayEnv(t);
+  const logs = [], forwarded = [];
+  console.warn = (...args) => logs.push(args);
+  const headers = { "content-type": "application/json", "x-cap-context-client": "cap-context-extension/1" };
+  const body = payload({ summary_proof: "a".repeat(64) });
+  const request = { method: "POST", headers, body };
+  const send = async req => { const res = response(); await relay(req, res); return res.code; };
+
+  for (const [status, code] of [[422, "invalid_summary_proof"], [422, "attempt_identity_mismatch"],
+    [400, "invalid_payload"], [413, "request_too_large"], [415, "unsupported_content_type"]]) {
+    global.fetch = async (_url, options) => {
+      forwarded.push(options);
+      return new Response(JSON.stringify({ code, error: "PRIVATE_RESPONSE_BODY" }), { status });
+    };
+    assert.equal(await send(request), status);
+    assert.deepEqual(logs.at(-1), ["cap_context_telemetry", { reason: "transfer_report_rejected",
+      component: "supabase", code, httpStatus: status, attemptId: body.attempt_id }]);
+  }
+  assert.equal(logs.length, 5);
+  assert.doesNotMatch(JSON.stringify(logs), new RegExp(body.install_id + "|" + body.summary_proof + "|PRIVATE_RESPONSE_BODY"));
+  // Neither malformed requests nor non-transfer reports gain a correlated warning.
+  assert.equal(await send({ ...request, body: { ...body, unexpected: "PRIVATE_FIELD" } }), 400);
+  assert.equal(await send({ ...request, body: { attempt_id: body.attempt_id, install_id: body.install_id, rating: 2 } }), 415);
+  assert.equal(logs.length, 5);
+  global.fetch = async () => new Response(JSON.stringify({ code: "PRIVATE_RESPONSE_CODE" }), { status: 422 });
+  assert.equal(await send(request), 503);
+  assert.equal(logs.length, 6);
+  assert.doesNotMatch(JSON.stringify(logs), /PRIVATE_RESPONSE_CODE|PRIVATE_FIELD/);
+  global.fetch = async () => new Response(null, { status: 204 });
+  assert.equal(await send(request), 204);
+  assert.equal(logs.length, 6, "A healthy transfer adds no rejection log.");
+  // Eight admitted requests above (five transfers, rating, unknown rejection, success)
+  // must still consume the existing 180-request installation budget.
+  for (let i = 8; i < 180; i++) assert.equal((await consumeTelemetryRateLimit(request, body)).allowed, true);
+  global.fetch = async () => assert.fail("Rate-limited traffic must not reach Edge.");
+  assert.equal(await send(request), 429);
+  assert.equal(logs.length, 6);
+  assert.equal(forwarded.length, 6);
+});
+
 test("relay requires the database writer's explicit acknowledgement and refuses redirects", async t => {
   relayEnv(t);
   const request = { method: "POST", headers: { "content-type": "application/json", "x-cap-context-client": "cap-context-extension/1" }, body: payload() };

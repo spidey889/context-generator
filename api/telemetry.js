@@ -82,6 +82,10 @@ async function handler(req, res) {
       const code = await readUpstreamCode(response, controller.signal);
       const permanentCodes = new Set(["invalid_payload", "invalid_summary_proof", "attempt_identity_mismatch", "request_too_large", "unsupported_content_type"]);
       if ([400, 413, 415, 422].includes(response.status) && permanentCodes.has(code)) {
+        // Only admitted, validated transfer reports have a safe attempt receipt.
+        // Do not log malformed requests, raw bodies, installation IDs, or proofs.
+        if (validation.payload.status) console.warn("cap_context_telemetry", { reason: "transfer_report_rejected",
+          component: "supabase", code, httpStatus: response.status, attemptId: validation.payload.attempt_id });
         return res.status(response.status).json({ code, error: "Telemetry request rejected" });
       }
       if (response.status === 429) {

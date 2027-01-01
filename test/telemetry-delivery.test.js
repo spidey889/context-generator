@@ -727,6 +727,52 @@ test("permanent rejected entries are quarantined without blocking valid terminal
   assert.doesNotMatch(JSON.stringify(shared.local[DIAGNOSTICS]), /SENSITIVE_RESPONSE_BODY/);
 });
 
+test("rejection reasons are bounded and stored with queue removal without replaying reports", async () => {
+  const cases = [
+    [422, "invalid_summary_proof"], [400, "invalid_payload"], [409, "attempt_identity_mismatch"],
+    [400, "invalid_schema"], [400, "invalid_json"], [413, "request_too_large"],
+    [415, "unsupported_content_type"], [422, "PRIVATE_RESPONSE_CODE"], [400, null]
+  ];
+  const shared = profile({ [DIAGNOSTICS]: { counts: {}, recent: Array.from({ length: 100 }, () => ({ reason: "expired_progress" })) },
+    [OUTBOX]: cases.map((_, i) => ({ deliveryId: id(i + 100), payload: payload(i + 1, {
+      status: "succeeded", last_stage: "completed"
+    }) })) });
+  const posts = [];
+  const background = worker(async (_url, options) => {
+    const input = JSON.parse(options.body);
+    posts.push(input.attempt_id);
+    const index = cases.findIndex((_, i) => input.attempt_id === id(i + 1));
+    return rejection(...cases[index]);
+  }, shared);
+  background.evaluate(`globalThis.fixtureWrites = [];
+    const originalSet = chrome.storage.local.set;
+    chrome.storage.local.set = entries => {
+      fixtureWrites.push(JSON.parse(JSON.stringify(entries)));
+      return originalSet(entries);
+    };`);
+  await background.settled();
+  const writes = structuredClone(background.evaluate("fixtureWrites"));
+  const diagnostics = shared.local[DIAGNOSTICS];
+  assert.equal(diagnostics.recent.length, 100);
+  assert.equal(diagnostics.counts.quarantined_remote, cases.length);
+  assert.deepEqual(shared.local[OUTBOX], []);
+  cases.forEach(([httpStatus, code], i) => {
+    const attemptId = id(i + 1);
+    const expectedCode = i < 7 ? code : "unknown";
+    const removal = writes.find(write => Array.isArray(write[OUTBOX])
+      && !write[OUTBOX].some(entry => entry.payload.attempt_id === attemptId));
+    const note = removal?.[DIAGNOSTICS]?.recent.find(entry => entry.attemptId === attemptId);
+    assert.deepEqual([note?.reason, note?.status, note?.httpStatus, note?.rejectionCode],
+      ["quarantined_remote", "succeeded", httpStatus, expectedCode],
+      "Removing a report and saving its rejection evidence must share one storage write.");
+  });
+  assert.doesNotMatch(JSON.stringify(diagnostics), /PRIVATE_RESPONSE_CODE|SENSITIVE_RESPONSE_BODY|install_id/);
+  const restarted = worker(async () => { assert.fail("rejected report must not replay"); }, shared);
+  await restarted.settled(); await restarted.retry();
+  assert.deepEqual(posts, cases.map((_, i) => id(i + 1)));
+  assert.deepEqual(shared.local[DIAGNOSTICS], diagnostics);
+});
+
 test("unexpected successful HTTP responses retain the report until the recorder acknowledges it", async () => {
   const shared = profile(), requests = [];
   let acknowledged = false;
