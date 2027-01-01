@@ -16,7 +16,7 @@ This Privacy Policy explains how Cap Context ("we", "our", or "us") handles user
 
 - **Data Transmission**: Summarization and transfer start after you select a destination. Chats under 10,000 characters stay in your browser; larger chats are sent to our backend for summarization.
 
-- **Processing**: We use OpenRouter, TokenHarbor, Google Gemini or Mistral for remote summaries. For any chat sent for remote summarization, we may send conversation text to NVIDIA through OpenRouter. NVIDIA may retain that text and use it to train or improve its models. If summarization fails, the complete captured conversation remains available for local transfer or manual copying.
+- **Processing**: We use OpenRouter, TokenHarbor, Google Gemini or Mistral for remote summaries. For remote summaries of chats with 1 million through 4 million characters, we may send Google up to 20,000 characters of excerpts to choose a summary format. On its free tier, Google may use submitted content to improve its products. For any chat sent for remote summarization, we may send conversation text to NVIDIA through OpenRouter. NVIDIA may retain that text and use it to train or improve its models. If summarization fails, the complete captured conversation remains available for local transfer or manual copying.
 
 - **Purpose**: Conversation data is used to provide summarization. Metadata-only transfer analytics is used to measure usage and diagnose transfer reliability.
 

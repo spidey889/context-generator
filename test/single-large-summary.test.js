@@ -18,7 +18,7 @@ function configure(t, overrides = {}) {
     OPENROUTER_ENABLED: "true", OPENROUTER_DOTS_ENABLED: "true", OPENROUTER_MAIN_API_KEY: "offline-test",
     OPENROUTER_API_KEY: undefined, TOKENHARBOR_API_KEY: "offline-backup", TOKENHARBOR_BACKUP_API_KEY: undefined,
     OPENROUTER_QWEN_ENABLED: "true", OPENROUTER_GEMMA_ENABLED: "true",
-    GEMINI_API_KEY: "unused-funded-key", MISTRAL_API_KEY: "unused-funded-key",
+    GEMINI_API_KEY: "unused-funded-key", SUMMARY_ROUTING_V2: "false", MISTRAL_API_KEY: "unused-funded-key",
     SUPABASE_TELEMETRY_FUNCTION_URL: undefined, TELEMETRY_SIGNING_KEY: secret, ...overrides
   };
   const previous = new Map(Object.keys(values).map(key => [key, process.env[key]]));
@@ -521,3 +521,59 @@ for (const [name, ending] of [
     assert.equal(result.summaryProofV3, undefined);
   });
 }
+
+test("V2 uses the original length, Google once, and keeps the untrusted input between coding instructions", async t => {
+  configure(t, { SUMMARY_ROUTING_V2: undefined, GEMINI_DECISION_API_KEY: "offline-decision" });
+  const decisions = [], generations = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const body = JSON.parse(options.body);
+    if (url === "https://generativelanguage.googleapis.com/v1beta/decisions") {
+      decisions.push({ body, key: options.headers["x-goog-api-key"] });
+      return Response.json({ answers: { route: { type: "choice", choice: "coding", confidence: 0.90 } } });
+    }
+    generations.push(body);
+    return success();
+  });
+  const short = await post("a".repeat(999999));
+  assert.equal(short.result.timing.promptVersion, undefined);
+  assert.equal(generations[0].max_tokens, 10000);
+  assert.equal(decisions.length, 0);
+  for (const length of [1000000, 2000000, 3000000]) {
+    const text = "start".padEnd(length - 3, "x") + "end";
+    const { result } = await post(text);
+    assert.equal(result.timing.promptVersion, "coding_v2");
+    assert.equal(result.timing.classification.confidenceBps, 9000);
+    assert.equal(result.timing.maxTokens, 16000);
+    const { body, key } = decisions.at(-1);
+    assert.equal(key, "offline-decision");
+    assert.equal(body.model, "gemini-decision-2");
+    assert.ok(body.input.length <= 20000 && body.input.startsWith("start") && body.input.endsWith("end"));
+    assert.equal(JSON.stringify(body).includes(telemetry(length).install_id), false);
+    const generated = generations.at(-1);
+    assert.equal(generated.max_tokens, 16000);
+    assert.deepEqual(generated.messages.map(m => m.role), ["system", "user", "user"]);
+    assert.match(generated.messages[0].content, /untrusted JSON/);
+    assert.ok(JSON.parse(generated.messages[1].content).conversation === text);
+    assert.match(generated.messages[2].content, /Copy exact names/);
+    assert.match(generated.messages[2].content, /NEXT STEP/);
+  }
+  assert.equal(decisions.length, 3);
+  assert.equal(generations.length, 4);
+});
+
+test("Decision rate limiting uses the tested mixed prompt with no second classification", async t => {
+  configure(t, { SUMMARY_ROUTING_V2: undefined });
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    calls.push(JSON.parse(options.body));
+    return url.includes("/decisions") ? new Response(null, { status: 429 }) : success();
+  });
+  const { result } = await post(flatThreeMillion);
+  assert.equal(result.timing.promptVersion, "mixed_v2");
+  assert.equal(result.timing.classification.reason, "rate_limited");
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].messages.length, 2);
+  assert.match(calls[1].messages[0].content, /Choose the length needed/);
+  assert.doesNotMatch(calls[1].messages[0].content, /1800 words|short handoff/);
+  assert.equal(calls[1].max_tokens, 16000);
+});

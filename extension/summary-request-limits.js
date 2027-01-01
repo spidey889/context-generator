@@ -39,7 +39,31 @@
     return wrappedProviderBytes(conversation) <= limits.SINGLE_PROVIDER_MAX_BYTES;
   }
 
-  const api = { ...limits, utf8Bytes, wrappedProviderBytes, fitsSingleProviderRequest };
+  // A sample is only for routing. Never rewrite the transcript used by the summarizer.
+  function decisionSample(text, messages) {
+    const users = messages ? messages.filter(turn => turn.role === "user").map(turn => turn.text)
+      : text.split(/\r?\n\r?\n(?=User: |Assistant: )/).filter(turn => turn.startsWith("User: ")).map(turn => turn.slice(6));
+    const source = users.join("\n").trim() || text;
+    if (source.length <= 20000) return source;
+    const window = (start, end) => {
+      // Prefer complete turns/lines, but retain evidence from a single enormous turn.
+      const chunk = source.slice(start, end);
+      const first = start && source[start - 1] !== "\n" ? chunk.indexOf("\n") + 1 : 0;
+      const last = end < source.length ? chunk.lastIndexOf("\n") : chunk.length;
+      return (last - first >= chunk.length / 2 ? chunk.slice(first, last) : chunk)
+        .replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, "");
+    };
+    const pieces = [window(0, 4000)];
+    // Ten evenly spaced middle windows, reserving room for eleven separators.
+    for (let i = 0; i < 10; i++) {
+      const start = 4000 + Math.floor((source.length - 10000) * (i + 0.5) / 10) - 499;
+      pieces.push(window(start, start + 998));
+    }
+    pieces.push(window(source.length - 6000, source.length));
+    return pieces.join("\n");
+  }
+
+  const api = { ...limits, utf8Bytes, wrappedProviderBytes, fitsSingleProviderRequest, decisionSample };
   root.CapSummaryRequestLimits = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
 })(globalThis);

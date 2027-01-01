@@ -1023,3 +1023,49 @@ clockTest("a rate limit on an admitted recovery does not start a fourth request"
   assert.deepEqual([...attempts.entries()].sort((a, b) => a[0] - b[0]), [[0,3],[1,3],[2,1],[3,1],[4,1],[5,1],[6,1]]);
   assert.equal(state.proofs.size, 0);
 });
+
+test("4M worker samples once and reuses the Google choice for all signed parts and the merge", async t => {
+  const handler = require("../api/large-summary");
+  const env = { ...process.env };
+  t.after(() => {
+    for (const k of Object.keys(process.env)) if (!(k in env)) delete process.env[k];
+    Object.assign(process.env, env);
+    handler.__test.resetRateLimit();
+  });
+  Object.assign(process.env, { GEMINI_DECISION_API_KEY: "offline", TELEMETRY_SIGNING_KEY: "s".repeat(40),
+    TOKENHARBOR_ENABLED: "false", LARGE_SUMMARY_ENABLED: "true", SUMMARY_ROUTING_V2: "true",
+    OPENROUTER_API_KEY: "offline", OPENROUTER_ENABLED: "true" });
+  const decisions = [], generations = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const body = JSON.parse(options.body);
+    if (url.endsWith("/decisions")) {
+      decisions.push(body);
+      return Response.json({ answers: { route: { type: "choice", choice: "coding", confidence: 0.98 } } });
+    }
+    generations.push(body);
+    return Response.json({ choices: [{ message: { content: "Keep all accepted decisions and the work in progress. Tests are still pending." },
+      finish_reason: "stop" }] });
+  });
+  const tickets = new Set();
+  const state = backgroundFixture(async (url, options) => {
+    const query = Object.fromEntries(new URL(url).searchParams);
+    if (!query.cc_route) tickets.add(options.headers.Accept);
+    const res = { code: 200, setHeader() {}, status(n) { this.code = n; return this; }, json(body) { this.body = body; } };
+    await handler({ method: "POST", query, headers: { ...options.headers, origin: "chrome-extension://" + "a".repeat(32) },
+      body: options.body }, res);
+    return Response.json(res.body, { status: res.code });
+  }, () => false);
+  state.sandbox.CapSummaryRequestLimits = require("../extension/summary-request-limits");
+  state.sandbox.getPreparedSummaryTelemetry = () => null;
+  const text = "ChatGPT conversation:\n\nUser: Patch the exporter.\n\nAssistant: ".padEnd(3999960, "a")
+    + "\n\nUser: Write a regression test.".padEnd(40, " ");
+  const result = await state.run(text);
+  assert.equal(decisions.length, 1);
+  assert.equal(decisions[0].input, "Patch the exporter.\nWrite a regression test.");
+  assert.equal(generations.length, 9);
+  assert.equal(tickets.size, 1);
+  assert.match([...tickets][0], /cap-route=/);
+  assert.ok(generations.every(b => b.messages.length === 3 && b.max_tokens === 16000));
+  assert.equal(result.timing.backend.promptVersion, "coding_v2");
+  assert.equal(result.timing.backend.classification.confidenceBps, 9800);
+});

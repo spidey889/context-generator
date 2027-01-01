@@ -15,7 +15,7 @@ function configure(t) {
   const env = { OPENROUTER_ENABLED: "true", OPENROUTER_DOTS_ENABLED: "true", OPENROUTER_QWEN_ENABLED: "true",
     OPENROUTER_GEMMA_ENABLED: "true", MISTRAL_ENABLED: "true", OPENROUTER_API_KEY: keys.openrouterApiKey,
     TOKENHARBOR_API_KEY: keys.tokenharborApiKey, TOKENHARBOR_BACKUP_API_KEY: keys.tokenharborBackupApiKey,
-    GEMINI_API_KEY: keys.geminiApiKey, MISTRAL_API_KEY: keys.mistralApiKey };
+    GEMINI_API_KEY: keys.geminiApiKey, MISTRAL_API_KEY: keys.mistralApiKey, SUMMARY_ROUTING_V2: "true" };
   const saved = Object.keys(env).map(name => [name, process.env[name]]);
   Object.assign(process.env, env);
   const fetch = global.fetch;
@@ -240,10 +240,11 @@ test("the endpoint accepts a two-million-character structured Unicode conversati
   const messages = [{ role: "user", text: "é".repeat(2000000 - overhead) }];
   let calls = 0;
   global.fetch = async (_url, options) => {
+    if (_url.endsWith("/decisions")) return Response.json({ answers: { route: { type: "choice", choice: "general", confidence: 0.99 } } });
     calls++;
     const body = JSON.parse(options.body);
     assert.equal(body.model, NVIDIA);
-    assert.equal(body.max_tokens, 10000);
+    assert.equal(body.max_tokens, 16000);
     assert.equal(body.reasoning.enabled, false);
     assert.deepEqual(JSON.parse(body.messages[1].content).messages, messages);
     return jsonAnswer();
@@ -253,6 +254,8 @@ test("the endpoint accepts a two-million-character structured Unicode conversati
     body: JSON.stringify({ platform: "ChatGPT", messages }) }, response);
   assert.equal(response.statusCode, 200);
   assert.equal(response.payload.timing.inputChars, 2000000);
+  assert.equal(response.payload.timing.promptVersion, "mixed_v2");
+  assert.equal(response.payload.timing.classification.category, "general");
   assert.equal(response.payload.timing.model, NVIDIA);
   assert.equal(calls, 1);
 });
