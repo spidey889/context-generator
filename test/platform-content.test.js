@@ -11236,6 +11236,49 @@ clockTest("route promotion preserves verified Send before the observer starts", 
   hooks.dispatchReload();
 });
 
+clockTest("DeepSeek hands only a verified pre-ack native Send to its follow-up observer", async t => {
+  for (const mode of ["send", "upload", "untrusted", "edit", "no send"]) {
+    const f = inlineProviderFixture("deepseek"), counts = [], writes = [];
+    f.input.removeAttribute("contenteditable"); f.input.removeAttribute("role");
+    f.input.setAttribute("name", "search"); f.input.setAttribute("placeholder", "Message DeepSeek");
+    f.action.setAttribute("class", "ds-button ds-button--primary ds-button--filled ds-button--circle");
+    const elements = Object.values(f), carry = "Synthetic early DeepSeek carry";
+    const hooks = loadPlatformContent(elements, "chat.deepseek.com", { pathname: "/a/chat", runtimeSendMessage: m => {
+      if (m.type === "REPORT_FOLLOW_UP_COUNT") counts.push(m.count);
+      return { ok: true };
+    } });
+    installRecoveryDialogDom(hooks);
+    f.input.onValueSet = value => writes.push(value);
+    let acted = false;
+    f.input.focus = () => {
+      hooks.document.activeElement = f.input;
+      if (acted || f.input.value !== carry) return;
+      acted = true;
+      if (mode === "edit") hooks.dispatchDocumentEvent("beforeinput", { target: f.input, isTrusted: true });
+      else if (mode !== "no send") hooks.dispatchDocumentEvent("click",
+        { target: mode === "upload" ? f.anchor : f.action, isTrusted: mode !== "untrusted" });
+      if (mode === "send") f.input._value = ""; // Native handler clears the composer after capture.
+    };
+    const reply = await new Promise(resolve => hooks.runtimeMessageListeners[0]({
+      type: "PASTE_CONTEXT", destination: "deepseek", transferId: "early-deepseek", text: carry
+    }, {}, resolve));
+    assert.equal(acted, true, mode);
+    assert.deepEqual(Object.keys(reply).sort(), ["diagnostics", "ok", "timing"], mode);
+    assert.equal(reply.ok, true);
+    assert.deepEqual(Object.keys(reply.timing).sort(), ["composerWaitMs", "pageLoadMs", "pasteMs"], mode);
+    await new Promise(setImmediate);
+    t.mock.timers.tick(70000); hooks.navigate("/a/chat/s/created");
+    const turn = () => elements.push(new FakeElement({ attrs: { class: "ds-message d29f3d7d" } }));
+    turn(); turn(); t.mock.timers.tick(600);
+    assert.deepEqual(counts, mode === "send" ? [1] : [], mode);
+    hooks.navigate("/a/chat/s/another"); turn(); t.mock.timers.tick(600);
+    assert.deepEqual(counts, mode === "send" ? [1] : [], "do not count a second chat");
+    assert.deepEqual(writes, [carry], mode);
+    assert.equal(f.action.clicks, 0, "the extension never sends");
+    hooks.dispatchReload();
+  }
+});
+
 clockTest("route promotion requires genuine send evidence and rejects unrelated or new documents", async t => {
   for (const mode of ["no evidence", "toolbar", "disabled Send", "expired", "sidebar", "history", "competing", "pagehide"]) {
     const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });

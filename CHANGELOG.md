@@ -6,6 +6,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-01
 
+### Keep DeepSeek follow-up counts after an early native Send (#621)
+
+- If Send was clicked during paste verification, a delayed first saved chat rendering two user turns together could go uncounted.
+- The paste guard recognized the click, but the follow-up observer started afterward without that evidence.
+- Pass only an enabled native Send on the live DeepSeek composer still holding the verified carry.
+- This is local evidence for the existing first-chat check, not a new delivery receipt or a reason to hide Copy Summary.
+- The regression starts at the paste receiver, checks one follow-up for two turns, and excludes edits, upload, untrusted clicks and a second chat.
+
 ### Give unrelated transfer reports a turn after a retry (#425)
 
 - Two synthetic transfers showed that a repeated 503 for the first could keep the second off the wire.
