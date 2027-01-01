@@ -477,6 +477,24 @@ async function main() {
       } else if (name.endsWith("_traffic_diagnostics.sql")) {
         await db.exec(sql);
         checks += await require("./check-traffic-db.js").checkTraffic(db);
+      } else if (name.endsWith("_summary_tracking.sql")) {
+        const { summaryTrackingFields } = require("./diagnostics-history");
+        const { schema } = require("../extension/transfer-diagnostics");
+        const rules = async () => JSON.parse((await one("select pg_get_functiondef('public.is_valid_client_transfer_diagnostics(jsonb,integer)'::regprocedure) value"))
+          .value.match(/rules constant jsonb := '([^']+)'::jsonb/)[1]);
+        const before = await rules();
+        await db.exec(sql);
+        equal(await rules(), { ...before, ...Object.fromEntries(summaryTrackingFields.map(key => [key, schema[key]])) });
+        const samples = [{ label: "legacy", value: { version: 1, summary_chars: 1200 }, expected: true }];
+        for (const key of summaryTrackingFields) {
+          const rule = schema[key];
+          const allowed = rule.values || [rule.min || 0, rule.max];
+          const invalid = rule.values ? ["private text"] : [-1, 1.5, rule.max + 1, (rule.min || 0) - 1];
+          for (const value of [...allowed, ...invalid, null]) {
+            samples.push({ label: key, value: { version: 1, [key]: value }, expected: allowed.includes(value) });
+          }
+        }
+        checks += await require("./check-diagnostics-samples").checkDiagnosticsSamples(db, samples);
       } else await db.exec(sql);
     }
     const transfer = await one("select * from public.transfers where status='succeeded' limit 1");

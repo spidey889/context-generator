@@ -254,6 +254,7 @@ test("a flat 3M transcript makes one pinned free provider request and keeps the 
   assert.equal(frames.at(-1)?.type, "result");
   assert.match(result.summary, /Retain the accepted design/);
   assert.equal(result.timing.inputChars, 3_000_000);
+  assert.equal(result.timing.promptVersion, "v1");
   assert.equal(result.timing.providerPasses, 1);
   assert.equal(result.summaryModel, model);
   const { verifySummaryReceipt } = await import("../supabase/functions/_shared/summary-proof.mjs");

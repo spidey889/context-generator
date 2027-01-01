@@ -419,6 +419,7 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
         fallback: providerResult.fallback,
         failureDiagnostics: providerResult.failureDiagnostics,
         inputChars,
+        ...(inputChars >= 1_000_000 && inputChars <= 4_000_000 ? { promptVersion: "v1" } : {}),
         outputChars: providerResult.summary.length,
         usage: providerResult.usage
       }

@@ -73,6 +73,23 @@ async function checkTransferOutcomesReport(db) {
     const user = (await db.query("select user_no from public.users where install_id=$1",[install])).rows[0].user_no;
     equal(failures.filter(row => row.user_no === user).length, 9);
     equal(copies.filter(row => row.user_no === user).length, 8);
+
+    // Missing observations, confirmed zero and active conversations are distinct.
+    const tracking = fs.readFileSync(path.join(__dirname, "../supabase/reports/summary-tracking.sql"), "utf8");
+    for (const n of [101, 102, 103]) {
+      const diagnostics = { version: 1, summary_mode: "remote", summary_prompt_version: "v1",
+        summary_path: "single", summary_ai_chars: 5000, summary_chars: 12000, summary_finish_reason: "stop" };
+      await db.query("select public.record_transfer_event($1::uuid,$2,$3::timestamptz,'deepseek','chatgpt',1000000," +
+        "'succeeded','completed',null,'40.0.4',false,null,null,null,null,$4::jsonb)", [id(n), install, now, JSON.stringify(diagnostics)]);
+      if (n !== 101) await db.query("select public.record_follow_up_count($1,$2,'chatgpt',$3)", [id(n), install, n === 102 ? 0 : 10]);
+    }
+    const measured = (await db.query(tracking)).rows.find(row => row.prompt === "v1");
+    equal(Number(measured.median_ai_chars), 5000);
+    equal(Number(measured.median_carry_chars), 12000);
+    equal(Number(measured.unknown_followups), 1);
+    equal(Number(measured.zero_followups), 1);
+    equal(Number(measured.ten_plus), 1);
+    equal(Number(measured.eligible_installs), 0);
   } finally { await db.exec("rollback;"); }
   return checks;
 }

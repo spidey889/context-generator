@@ -1615,6 +1615,8 @@
         }
         summary = response.summary.trim();
         timing = response.timing || null;
+        // Measure the AI handoff before file reminders or recent turns change the delivered carry.
+        recordSummaryTracking(trace, timing, conversationText.length, summary.length);
       } catch (error) {
         if (error?.code === "user_cancelled" || (!largeConversation && ["extension_reloaded", "request_too_large"].includes(error?.code))) throw error;
         checkTransferDeadline(trace);
@@ -1687,6 +1689,27 @@
     if (trace && timing?.backend?.model) trace.telemetryReportedModel = timing.backend.model;
     advanceTransferTelemetryStage(trace, "summary_completed");
     return summary;
+  }
+
+  function recordSummaryTracking(trace, timing, inputChars, chars) {
+    const backend = timing?.backend;
+    if (inputChars < 1_000_000 || inputChars > 4_000_000 || timing?.source !== "backend" || timing.cacheHit
+      || !backend?.promptVersion || backend.model === "local-direct") return;
+    const finish = backend.finishReason;
+    const reason = typeof finish !== "string" || !finish ? "unknown"
+      : /^stop$/i.test(finish) ? "stop" : /^(length|max_tokens|max_output_tokens)$/i.test(finish) ? "length" : "other";
+    // Never infer a classifier result from the prompt. V1 has no classifier.
+    const decision = backend.promptVersion === "v1" ? null : backend.classification;
+    updateTransferDiagnostics(trace, {
+      summary_prompt_version: backend.promptVersion,
+      summary_path: backend.largeChat ? "multipart" : "single",
+      summary_ai_chars: chars,
+      summary_finish_reason: reason,
+      summary_classification: decision?.category,
+      summary_confidence_bps: decision?.confidenceBps,
+      summary_classification_ms: decision?.elapsedMs,
+      summary_route_reason: decision?.reason
+    });
   }
 
   function appendDeepSeekRecentMessages(summary, footerStart, inputChars, timing, trace) {

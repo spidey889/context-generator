@@ -10,6 +10,7 @@ function historicalProviderModels() {
 }
 function beforePasteDiagnosis(schema) {
   const result = structuredClone(schema);
+  for (const key of summaryTrackingFields) delete result[key];
   delete result.insertion_blocked_reason;
   for (const key of ["destination_loading", "destination_error_prompt", "destination_challenge_prompt"]) delete result[key];
   return result;
@@ -42,4 +43,6 @@ function beforeProviderLogging(schema) {
   result.budget_ms.max = result.first_answer_budget_ms.max = 90000;
   return result;
 }
-module.exports = { withoutPasteEditorFields, beforePasteDiagnosis, beforeRetentionRecovery, beforeProviderLogging, historicalProviderModels };
+const summaryTrackingFields = ["summary_prompt_version", "summary_path", "summary_finish_reason", "summary_classification",
+  "summary_route_reason", "summary_ai_chars", "summary_confidence_bps", "summary_classification_ms"];
+module.exports = { summaryTrackingFields, withoutPasteEditorFields, beforePasteDiagnosis, beforeRetentionRecovery, beforeProviderLogging, historicalProviderModels };

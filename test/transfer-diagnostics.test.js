@@ -415,3 +415,21 @@ test("recovered MAIN progress preserves a later bridge timeout when its final re
   const d=bridge.finish({captureDetail:"timeout",captureRequestStage:"history"});
   assert.equal(d.failure_check,"timeout");assert.equal(d.failure_stage,"history");assert.equal(d.skipped_file_check,"invalid_utf8");assert.equal(d.files_skipped,1);
 });
+
+test("summary routing uses the same bounded metadata in the extension and both relays", async () => {
+  const edge = await import("../supabase/functions/transfer-telemetry/validation.mjs");
+  const base = { version: 1, summary_chars: 35000, summary_ai_chars: 11000, summary_prompt_version: "coding_v2",
+    summary_classification: "coding", summary_confidence_bps: 10000, summary_classification_ms: 440,
+    summary_route_reason: "classified", summary_finish_reason: "stop", summary_path: "single" };
+  for (const patch of [{}, { summary_prompt_version: "private" }, { summary_ai_chars: 0 }, { summary_confidence_bps: 10001 },
+    { summary_classification_ms: -1 }, { summary_classification: "secret" }, { summary_finish_reason: "private" },
+    { summary_route_reason: "private" }, { summary_path: "private" }, { summary_sample: "private text" }]) {
+    const fields = { ...base, ...patch }, valid = !Object.keys(patch).length;
+    assert.equal(Boolean(diagnostics.validate(fields)), valid);
+    for (const validate of [validateTelemetryPayload, edge.validateTelemetryPayload]) {
+      const accepted = validate(payload({ character_count: 1000000, diagnostics: fields }));
+      assert.equal(Boolean(accepted), valid);
+      if (valid) assert.deepEqual(accepted.diagnostics, fields);
+    }
+  }
+});
