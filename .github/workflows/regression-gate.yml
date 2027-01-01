@@ -83,14 +83,44 @@ jobs:
       - name: SQL and telemetry contracts
         if: matrix.group == 'code'
         run: timeout --kill-after=5s 300s node scripts/check-verified-telemetry-db.js
-      - name: Install Brave
+      - name: Resolve stable Brave from the signed package index
+        id: brave
         if: matrix.group != 'code'
         timeout-minutes: 2
         run: |
           sudo curl --connect-timeout 10 --max-time 30 --retry 2 --retry-max-time 60 -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
           sudo curl --connect-timeout 10 --max-time 30 --retry 2 --retry-max-time 60 -fsSLo /etc/apt/sources.list.d/brave-browser-release.sources https://brave-browser-apt-release.s3.brave.com/brave-browser.sources
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends brave-browser xvfb
+          # Refresh only Brave. Unrelated Ubuntu mirrors can stall a full update.
+          source_opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/brave-browser-release.sources -o Dir::Etc::sourceparts=-)
+          sudo apt-get "${source_opts[@]}" -o APT::Get::List-Cleanup=false update --error-on=any -qq
+          version=$(apt-cache "${source_opts[@]}" policy brave-browser | awk '/Candidate:/ {print $2}')
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]]
+          echo "Stable Brave $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Restore extracted Brave
+        id: restore
+        if: matrix.group != 'code'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/cap-brave
+          key: brave-v1-${{ runner.os }}-24.04-${{ runner.arch }}-${{ steps.brave.outputs.version }}
+      - name: Check cached browser or install Brave
+        if: matrix.group != 'code'
+        timeout-minutes: 2
+        env:
+          BRAVE_VERSION: ${{ steps.brave.outputs.version }}
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+        run: |
+          if [[ "$CACHE_HIT" == true ]] && bash scripts/check-brave-cache.sh; then
+            echo "BRAVE_PATH=$HOME/.cache/cap-brave/brave-browser" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          # Install into the normal system path, never elevating restored files.
+          sudo apt-get install -y --no-install-recommends "brave-browser=$BRAVE_VERSION" xvfb || {
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends "brave-browser=$BRAVE_VERSION" xvfb
+          }
       - name: Brave fixtures on isolated displays
         if: matrix.group != 'code'
         env:
@@ -98,6 +128,23 @@ jobs:
           CI_EXTENDED_BROWSER_CHECKS: ${{ inputs.extended_browser_checks }}
           CI_PASTE_RECOVERY: ${{ needs.scope.outputs.paste_recovery }}
         run: node scripts/run-ci-browser-checks.js
+      # One writer per run. Cache only the installed binaries after passing fixtures.
+      - name: Stage Brave binaries
+        id: stage
+        if: matrix.group == 'long' && steps.restore.outputs.cache-hit != 'true' && steps.restore.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mkdir -p "$HOME/.cache"
+          mkdir "$HOME/.cache/cap-brave"
+          cp -R /opt/brave.com/brave/. "$HOME/.cache/cap-brave/"
+          /opt/brave.com/brave/brave --version | tee "$HOME/.cache/cap-brave/.version"
+      - name: Save extracted Brave
+        if: steps.stage.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.cache/cap-brave
+          key: ${{ steps.restore.outputs.cache-primary-key }}
       - name: Browser failure screenshots and logs
         if: failure() && !cancelled() && matrix.group != 'code'
         uses: actions/upload-artifact@v4
