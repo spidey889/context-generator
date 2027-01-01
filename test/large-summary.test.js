@@ -258,6 +258,8 @@ test("only a verified complete final consolidation receives one original-transfe
   await handler(request(body), res);
   assert.equal(res.statusCode, 200);
   assert.equal(calls.length, 1);
+  assert.equal(res.body.timing.promptVersion, "v1");
+  assert.equal(res.body.timing.finishReason, "stop");
   assert.match(calls[0].messages[1].content, /Conversation part 1 of 2/);
   assert.match(calls[0].messages[1].content, /Conversation part 2 of 2/);
   assert.equal(res.body.receipt, undefined);

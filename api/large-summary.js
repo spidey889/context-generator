@@ -350,6 +350,7 @@ async function handleValidated(req, res, validation, providerLog, trace) {
       fallback: { attempted: modelsTried.includes(BACKUP_MODEL), used: result.provider === "tokenharbor", servedBy: result.provider, model: result.model },
       totalMs: Date.now() - startedAt,
       inputChars: part ? conversation.length : validation.large.totalChars, outputChars: result.summary.length,
+      ...(!part && validation.large.totalChars >= 1_000_000 && validation.large.totalChars <= 4_000_000 ? { promptVersion: "v1" } : {}),
       parts: validation.large.total, phase: validation.large.phase };
     const response = { summary: result.summary, timing };
     if (part) response.receipt = protocol.signPart({ ...validation, summary: result.summary }, secret);

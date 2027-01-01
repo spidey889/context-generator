@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-02
 
+### Track summary quality before changing prompts
+
+- Preserve the original prompt as v1. Separate AI output length from the final carry, which can include recent messages and file reminders.
+- Add bounded diagnostics for fresh 1M–4M results and reserve optional routing fields without enabling classification.
+- Report measured continuation and return visits separately. Older transfers without observations must not count as confirmed zero follow-ups.
+
 ### Preserve rejection reasons for missing transfer reports (#729)
 
 - A synthetic completed transfer received HTTP 422 and disappeared from the reporting queue without a database row.
