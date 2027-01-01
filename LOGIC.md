@@ -438,7 +438,7 @@ The optional [Firefox checks workflow](.github/workflows/firefox-checks.yml) run
 
 For full offline runs, GitHub runs code/SQL, the six long Brave fixtures, and the remaining Brave fixtures on three parallel runners. Each Brave runner allows three isolated displays. Native input and the short rendered sweep run alone on their runner. `scripts/run-ci-browser-checks.js` without `CI_BROWSER_GROUP` still runs the entire selected set. The required **Offline checks** job accepts only successful scope selection plus either successful full checks or an intentional lightweight skip. Compare browser wall times by taking the slower group, not their sum.
 
-Both Brave runners refresh the signed stable Brave index. The exact package version, OS image and architecture select a cache of the extracted browser only. A restore must pass the version and sandboxed rendering probe in `scripts/check-brave-cache.sh` before setting `BRAVE_PATH`. Otherwise APT installs the selected version. Only the long group writes the cache after successful fixtures. Profiles, extensions and test results are never reused.
+Both Brave runners refresh the signed stable Brave index. The exact package version, OS image and architecture select a cache of the extracted browser only. A restore must pass the version and sandboxed rendering probe in `scripts/check-brave-cache.js` before setting `BRAVE_PATH`. Otherwise APT installs the selected version. Only the long group writes the cache after successful fixtures. Profiles, extensions and test results are never reused.
 
 ### Reproduce the failure at the right layer
 

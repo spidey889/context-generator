@@ -6,28 +6,32 @@ const test = require("node:test");
 const { BROWSER_SLOTS, getBrowserChecks, selectBrowserChecks, childEnvironment, runCheck, runChecks } = require("../scripts/run-ci-browser-checks");
 const { startFixtureServer, serveEmptyUserFeedback } = require("../scripts/run-extension-smoke");
 
-test("cached Brave must match stable and actually render before fixtures run", { skip: process.platform !== "linux" }, t => {
-  const { spawnSync } = require("node:child_process");
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), "brave-cache-"));
-  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
-  const dir = path.join(home, ".cache", "cap-brave");
-  fs.mkdirSync(dir, { recursive: true });
-  const stub = (name, body) => fs.writeFileSync(path.join(dir, name), "#!/bin/sh\n" + body + "\n", { mode: 0o755 });
-  for (const tool of ["xauth", "xvfb-run"]) stub(tool, "exit 0");
-  const probe = () => spawnSync("bash", [path.resolve(__dirname, "../scripts/check-brave-cache.sh"), dir], {
-    env: { ...process.env, HOME: home, TMPDIR: home, PATH: dir + ":" + process.env.PATH, BRAVE_VERSION: "1.101.68" },
-    encoding: "utf8"
+test("cached Brave must match the installed build and exact stable package version", () => {
+  const { checkVersion } = require("../scripts/check-brave-cache");
+  const build = "Brave Browser 159.1.101.68 unknown";
+  checkVersion(build, build, "1.101.68");
+  assert.throws(() => checkVersion(build, build, "1.101.6"), /does not match/);
+  assert.throws(() => checkVersion(build, "stale", "1.101.68"), /does not match/);
+});
+
+test("cache probe opens a rendered page and closes the browser", async t => {
+  const { probe } = require("../scripts/check-brave-cache");
+  const events = [];
+  await probe("cached-brave", {
+    async startBrave(profile, args, options) {
+      t.after(() => fs.rmdirSync(profile));
+      assert.equal(options.executable, "cached-brave");
+      assert.ok(!args.includes("--no-sandbox"));
+      return { child: { exitCode: 0 }, port: 1234 };
+    },
+    async getTargets() { return [{ type: "page", url: "data:text/html,ready" }]; },
+    CdpSession: { async connect() { return {
+      async evaluate() { events.push("render"); return true; },
+      async call(method) { events.push(method); },
+      close() { events.push("close"); }
+    }; } }
   });
-  fs.writeFileSync(path.join(dir, ".version"), "Brave Browser 1.101.68\n");
-  stub("brave", "echo 'Brave Browser 1.101.68'");
-  stub("brave-browser", "echo '<p>brave-ready</p>'");
-  const ok = probe();
-  assert.equal(ok.status, 0, ok.stderr);
-  stub("brave", "echo 'Brave Browser 1.101.67'");
-  assert.notEqual(probe().status, 0);
-  stub("brave", "echo 'Brave Browser 1.101.68'");
-  stub("brave-browser", "exit 0");
-  assert.notEqual(probe().status, 0, "The launcher can mask a failed browser exit.");
+  assert.deepEqual(events, ["render", "Browser.close", "close"]);
 });
 
 test("parallel Brave groups run every selected fixture exactly once with unchanged options", () => {

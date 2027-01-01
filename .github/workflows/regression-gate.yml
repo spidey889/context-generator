@@ -117,7 +117,7 @@ jobs:
           if [[ "$CACHE_HIT" == true && -d "$HOME/.cache/cap-brave" && ! -e /opt/brave.com ]]; then
             sudo install -d -o "$USER" /opt/brave.com
             mv "$HOME/.cache/cap-brave" /opt/brave.com/brave
-            if bash scripts/check-brave-cache.sh /opt/brave.com/brave; then
+            if timeout 20s xvfb-run -a node scripts/check-brave-cache.js /opt/brave.com/brave; then
               echo "BRAVE_PATH=/opt/brave.com/brave/brave-browser" >> "$GITHUB_ENV"
               exit 0
             fi
