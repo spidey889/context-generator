@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Run unprivileged. A version string alone cannot detect missing resources,
 # shared libraries or an unavailable browser sandbox on a new runner image.
-cd "$HOME/.cache/cap-brave"
+cd "$1"
 command -v xvfb-run >/dev/null
 command -v xauth >/dev/null
 [[ -x brave-browser && -s .version ]]

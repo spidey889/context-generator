@@ -14,7 +14,7 @@ test("cached Brave must match stable and actually render before fixtures run", {
   fs.mkdirSync(dir, { recursive: true });
   const stub = (name, body) => fs.writeFileSync(path.join(dir, name), "#!/bin/sh\n" + body + "\n", { mode: 0o755 });
   for (const tool of ["xauth", "xvfb-run"]) stub(tool, "exit 0");
-  const probe = () => spawnSync("bash", [path.resolve(__dirname, "../scripts/check-brave-cache.sh")], {
+  const probe = () => spawnSync("bash", [path.resolve(__dirname, "../scripts/check-brave-cache.sh"), dir], {
     env: { ...process.env, HOME: home, TMPDIR: home, PATH: dir + ":" + process.env.PATH, BRAVE_VERSION: "1.101.68" },
     encoding: "utf8"
   });

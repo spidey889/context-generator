@@ -112,9 +112,17 @@ jobs:
           BRAVE_VERSION: ${{ steps.brave.outputs.version }}
           CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
         run: |
-          if [[ "$CACHE_HIT" == true ]] && bash scripts/check-brave-cache.sh; then
-            echo "BRAVE_PATH=$HOME/.cache/cap-brave/brave-browser" >> "$GITHUB_ENV"
-            exit 0
+          # Ubuntu's Brave AppArmor profile grants sandbox user namespaces at
+          # the packaged path only. Never grant setuid to a cached helper.
+          if [[ "$CACHE_HIT" == true && -d "$HOME/.cache/cap-brave" && ! -e /opt/brave.com ]]; then
+            sudo install -d -o "$USER" /opt/brave.com
+            mv "$HOME/.cache/cap-brave" /opt/brave.com/brave
+            if bash scripts/check-brave-cache.sh /opt/brave.com/brave; then
+              echo "BRAVE_PATH=/opt/brave.com/brave/brave-browser" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            mv /opt/brave.com/brave "$HOME/.cache/cap-brave"
+            sudo rmdir /opt/brave.com
           fi
           # Install into the normal system path, never elevating restored files.
           sudo apt-get install -y --no-install-recommends "brave-browser=$BRAVE_VERSION" xvfb || {
