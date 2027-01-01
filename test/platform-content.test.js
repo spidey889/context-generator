@@ -5072,6 +5072,60 @@ clockTest("same-tab navigation cannot replay a draft the original destination ma
   }
 });
 
+clockTest("DeepSeek keeps the same manual copy control through a same-document body redraw", async () => {
+  const text = "Synthetic handoff: the next task is to check the signup form.";
+  for (const action of ["copy", "dismiss", "switch chat", "cancel"]) {
+    const writes = [], clipboard = [];
+    const input = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
+    input.onValueSet = value => writes.push(value);
+    const elements = [input];
+    const page = loadPlatformContent(elements, "chat.deepseek.com", { pathname: "/a/chat",
+      clipboardWrite: async value => { clipboard.push(value); }, runtimeSendMessage: async () => ({ ok: true }) });
+    installRecoveryDialogDom(page);
+    const doc = page.document, root = doc.documentElement;
+    root.appendChild(doc.body);
+    doc.body.appendChild(input);
+    const transferId = "body-redraw";
+    const ack = await new Promise(resolve => page.runtimeMessageListeners[0]({ type: "PASTE_CONTEXT", destination: "deepseek",
+      transferId, text, deadlineAt: Date.now() + 30000, restoreCopyOnReload: true }, { id: "cap-context-test" }, resolve));
+    assert.equal(ack.ok, true);
+    const notice = doc.getElementById("context-generator-error-overlay");
+    const copy = doc.getElementById("context-generator-error-copy-again");
+    assert.ok(root.contains(copy));
+    assert.equal(notice.getAttribute("aria-hidden"), "false");
+    assert.deepEqual(writes, [text]);
+    await page.delay(1500); // Past the existing post-activation paste recheck.
+    if (action === "dismiss") doc.getElementById("context-generator-error-dismiss").click({ isTrusted: true });
+    if (action === "switch chat") page.popstate("/a/chat/s/another");
+    if (action === "cancel") page.runtimeMessageListeners[0]({ type: "CANCEL_TRANSFER", transferId }, {}, () => {});
+
+    // The host throws away both its old page body and composer, without a new document or location.
+    const oldBody = doc.body;
+    root.children = root.children.filter(child => child !== oldBody);
+    oldBody.parentElement = null;
+    input.isConnected = oldBody.isConnected = false;
+    doc.body = root.appendChild(new FakeElement({ tag: "body" }));
+    const replacement = doc.body.appendChild(new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } }));
+    replacement.onValueSet = value => writes.push(value);
+    elements.splice(0, elements.length, replacement);
+    await page.delay(1000);
+
+    if (action === "copy") {
+      assert.ok(root.contains(copy), "Copy Summary disappeared with the body");
+      assert.equal(notice.getAttribute("aria-hidden"), "false");
+      copy.replaceChildren = (...children) => { copy.children = children; };
+      await copy.onclick();
+      assert.deepEqual(clipboard, [text]);
+    } else {
+      assert.equal(notice.getAttribute("aria-hidden"), "true", action);
+      assert.deepEqual(clipboard, []);
+    }
+    assert.equal(replacement.value, "");
+    assert.deepEqual(writes, [text], "redraw must not automatically paste again");
+    page.teardownContextGeneratorInstance();
+  }
+});
+
 clockTest("DeepSeek must not re-offer destination Copy after Dismiss or a Send hidden by reload", async () => {
   const sourceTab = { id: 9, windowId: 1, url: "https://chatgpt.com/c/synthetic" };
   for (const action of ["dismiss", "send", "send during replacement startup"]) {
