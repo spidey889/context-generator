@@ -33,7 +33,7 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
   fixture.data.data.biz_data.chat_messages[1].fragments = [{ type: "RESPONSE", content: tail.slice("\n\nAssistant: ".length) }];
   const requests = [], reports = [], upstreamPartIndices = new Map();
   let bodyInterrupted = false;
-  let providerCalls = 0;
+  let providerCalls = 0, routeRequests = 0, decisions = 0;
   let primaryKeyCalls = 0, backupKeyCalls = 0;
   const env = { ...process.env }, nativeFetch = global.fetch;
   process.env.OPENROUTER_API_KEY = "synthetic-smoke-key";
@@ -50,10 +50,16 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
     process.env.TOKENHARBOR_BACKUP_API_KEY = "synthetic-working-key";
     process.env.TOKENHARBOR_ENABLED = "true";
   }
+  process.env.SUMMARY_ROUTING_V2 = "true";
+  process.env.GEMINI_DECISION_API_KEY = "synthetic-decision-key";
   delete process.env.LARGE_SUMMARY_ENABLED;
   delete process.env.SUPABASE_TELEMETRY_FUNCTION_URL;
   largeHandler.__test.resetRateLimit();
   global.fetch = async (input, options) => {
+    if (String(input) === "https://generativelanguage.googleapis.com/v1beta/decisions") {
+      decisions++;
+      return Response.json({ answers: { route: { type: "choice", choice: "coding", confidence: 0.95 } } });
+    }
     if (String(input) === "https://openrouter.ai/api/v1/chat/completions"
         || (lateTimeoutSmoke || backupKeySmoke) && String(input) === "https://tokenharbor.ai/v1/chat/completions") {
       providerCalls++;
@@ -88,7 +94,17 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
       if (url.pathname === "/api/large-summary") {
         const chunks = []; for await (const chunk of req) chunks.push(chunk);
         if (req.method === "POST") {
-          req.body = JSON.parse(Buffer.concat(chunks)); requests.push(req.body);
+          req.body = JSON.parse(Buffer.concat(chunks));
+          req.query = Object.fromEntries(url.searchParams);
+          res.status = code => { res.statusCode = code; return res; };
+          res.json = body => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(body)); return res; };
+          // The decision sample precedes the batch and has no part or final phase.
+          if (req.query.cc_route === "1") {
+            routeRequests++;
+            if (failTransport) { res.destroy(); return; }
+            return await largeHandler(req, res);
+          }
+          requests.push(req.body);
           if (lateTimeoutSmoke && req.body.large.phase === "part") upstreamPartIndices.set(req.body.conversation, req.body.large.index);
         }
         // Reproduce a connection ending before the backend calls any model.
@@ -109,8 +125,6 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
             () => setTimeout(() => res.destroy(), 100));
           return;
         }
-        res.status = code => { res.statusCode = code; return res; };
-        res.json = body => { res.setHeader("Content-Type", "application/json"); res.end(JSON.stringify(body)); return res; };
         return await largeHandler(req, res);
       }
       if (req.method === "POST") {
@@ -158,6 +172,8 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
     const terminal = await waitFor(() => reports.find(r => ["failed", "succeeded"].includes(r.status)), "large terminal report", slowProviderMs ? 320000 : 60000);
     assert.equal(terminal.status, failPart ? "failed" : "succeeded", `Unexpected transfer outcome: ${terminal.failure_reason}`);
     assert.equal(terminal.character_count, transcript.length);
+    assert.equal(routeRequests, transcriptChars <= 4000000 ? 1 : 0);
+    assert.equal(decisions, failTransport ? 0 : routeRequests);
     assert.ok(requests.length >= 1);
     assert.ok(requests.every(r => r.large.totalChars === transcript.length && r.large.transferId === terminal.attempt_id));
     const finals = requests.filter(r => r.large.phase === "final");
