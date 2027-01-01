@@ -5277,7 +5277,13 @@
       // event, a fallback write or a fresh tab replay this unknown state.
       throw createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
     }
-    if (cache.actualText === actualText) return cache.result;
+    const cachedResult = () => {
+      // A doubled draft is occupied before insertion and unconfirmed after it.
+      // Stop after an observed write rather than retrying into existing text.
+      if (cache.result === "duplicate" && afterWrite) throw createPasteReplyError("PASTE_CONTEXT", "paste_not_retained");
+      return cache.result === true;
+    };
+    if (cache.actualText === actualText) return cachedResult();
     const remember = (result, normalizedActual = "") => {
       cache.actualText = actualText;
       cache.result = result;
@@ -5285,13 +5291,19 @@
       // another copy of the carry or rescan it when the user presses Send.
       cache.clipped = result && normalizedActual.length > 0 && normalizedActual.length < cache.normalized.length
         && cache.normalized.startsWith(normalizedActual);
-      return result;
+      return cachedResult();
     };
     const expected = cache.words;
     if (!expected.length) return false;
     if (actualText === text) return remember(true);
     const normalized = normalizeVerificationText(actualText);
     if (normalized === cache.normalized) return remember(true);
+    // Check the original as well: directly joining two Markdown copies can
+    // change how line-start list markers in the second one normalize.
+    const isTwoCopies = (value, carry) => value.length >= 2 * carry.length
+      && value.startsWith(carry) && value.endsWith(carry)
+      && !value.slice(carry.length, -carry.length).trim();
+    if (isTwoCopies(actualText, text) || isTwoCopies(normalized, cache.normalized)) return remember("duplicate");
     const actual = normalized.split(" ").filter(Boolean);
     const required = Math.ceil(expected.length * 95 / 100);
     if (actual.length < required) return remember(false);

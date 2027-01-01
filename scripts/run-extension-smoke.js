@@ -2638,6 +2638,26 @@ async function verifyChatGptLongPaste(session) {
     assert.equal(result.pasteEvents, 0, "Do not trigger ChatGPT's long-paste attachment handler");
     assert.equal(result.sends, 0);
   }
+  // Simulate the host editor duplicating one native write. Leave both copies
+  // untouched, return unconfirmed and never retry or send the draft.
+  const probe = "Keep the complete summary, exactly once.";
+  await session.evaluate(`(() => {
+    const editor = document.getElementById('prompt-textarea');
+    editor.replaceChildren();
+    window.__duplicateWrites = 0;
+    editor.addEventListener('input', window.__duplicateProbe = event => {
+      if (!event.isTrusted || !editor.innerText.trim()) return;
+      window.__duplicateWrites++;
+      editor.append(document.createTextNode(editor.innerText));
+    });
+  })()`);
+  const doubled = await session.evaluate(`window.__capSmokePaste(${JSON.stringify(probe)}, Date.now() + 5000)
+    .then(() => "retained", error => error.code)`, contextId);
+  assert.equal(doubled, "paste_unconfirmed");
+  assert.equal(await session.evaluate("window.__duplicateWrites"), 1);
+  assert.equal(await session.evaluate("document.getElementById('prompt-textarea').innerText"), probe + probe);
+  assert.equal(await session.evaluate("window.__longPasteSendClicks"), 0);
+  await session.evaluate("document.getElementById('prompt-textarea').removeEventListener('input', window.__duplicateProbe)");
   // Count trusted native editor writes, not verification polls or the
   // extension's untrusted change notifications. No provider or real chat.
   for (const persistent of [false, true]) {
