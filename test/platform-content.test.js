@@ -5072,6 +5072,57 @@ clockTest("ChatGPT cannot release a paste for reload once a write has begun", as
   assert.equal(input.value, "one carry");
 });
 
+clockTest("a route change before the first editor observation permits only the existing safe recovery", async () => {
+  const sourceTab = { id: 9, windowId: 1, url: "https://chatgpt.com/c/source" };
+  for (const [destination, host, landing, saved] of [
+    ["chatgpt", "chatgpt.com", "/", "/c/another"],
+    ["claude", "claude.ai", "/new", "/chat/another"],
+    ["gemini", "gemini.google.com", "/app", "/app/another"],
+    ["grok", "grok.com", "/", "/c/another"],
+    ["deepseek", "chat.deepseek.com", "/", "/a/chat/s/another"]
+  ]) {
+    let page, freshPage, firstReply;
+    const writes = [], dispatches = [], checkpoints = [];
+    const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message", id: "prompt-textarea" } });
+    const freshEditor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message", id: "prompt-textarea" } });
+    freshEditor.onValueSet = text => writes.push([100, text]);
+    editor.onValueSet = text => writes.push([41, text]);
+    const worker = loadBackgroundForTransferTest({ sourceTab,
+      preparedTab: { id: 41, url: "https://" + host + landing, windowId: 1 },
+      useRealTimers: true, sendMessageImpl: async (tabId, message) => {
+        if (message.type !== "PASTE_CONTEXT") return { ok: true };
+        dispatches.push(tabId);
+        if (tabId !== 41) return new Promise(resolve => freshPage.runtimeMessageListeners[0](message, { id: "cap-context-test" }, resolve));
+        firstReply = await new Promise(resolve => page.runtimeMessageListeners[0](message, { id: "cap-context-test" }, resolve));
+        return firstReply;
+      } });
+    page = loadPlatformContent([editor], host, { pathname: landing, runtimeSendMessage: async message => {
+      if (message.type === "CHECK_TRANSFER_ACTIVE") page.popstate(saved);
+      if (message.type === "RECORD_PASTE_CHECKPOINT") checkpoints.push(message.checkpoint);
+      return { ok: true };
+    } });
+    installRecoveryDialogDom(page);
+    freshPage = loadPlatformContent([freshEditor], host, { pathname: landing,
+      runtimeSendMessage: async message => message.type === "CHECK_FOLLOW_UP_CONSENT" ? { ok: false } : { ok: true }
+    });
+    installRecoveryDialogDom(freshPage);
+    const result = await worker.sendTransfer(destination, 41, false, Date.now() + 30000, sourceTab);
+    assert.equal(firstReply.code, "conversation_changed", destination);
+    assert.equal(firstReply.diagnostics.editor_insert_attempted, false, destination);
+    assert.deepEqual(checkpoints, ["received"], destination);
+    assert.equal(editor.value, "", destination);
+    assert.equal(firstReply.diagnostics.editor_seen, false, destination);
+    assert.equal(result.ok, true, destination);
+    assert.equal(result.diagnostics.prepared_diagnostics.error_code, "conversation_changed", destination);
+    assert.deepEqual(dispatches, [41, 100], destination);
+    assert.equal(worker.operations.created.length, 1, destination);
+    assert.equal(freshEditor.value, "CONTEXT CARRY — READY TO PASTE\nUseful transfer context", destination);
+    assert.deepEqual(writes.map(([id]) => id), [100], destination);
+    page.teardownContextGeneratorInstance();
+    freshPage.teardownContextGeneratorInstance();
+  }
+});
+
 clockTest("same-tab navigation cannot replay a draft the original destination may already hold", async () => {
   const sourceTab = { id: 9, windowId: 1, url: "https://claude.ai/chat/source" };
   for (const scenario of ["after write", "before editor", "legacy reply"]) {
@@ -6756,6 +6807,36 @@ clockTest("unconfirmed paste recovery asks to check the destination and retains 
   assert.doesNotMatch(desc.textContent, /did not land/);
   assert.equal(text.value, summary);
   assert.equal(hooks.getSafeTelemetryFailureReason({ code: "paste_unconfirmed" }, "paste"), "paste_failed");
+});
+
+clockTest("a failed DeepSeek wake keeps source copy and reports destination failure rather than uncertain paste", async () => {
+  const sourceTab = { id: 9, windowId: 1, url: "https://claude.ai/chat/source" };
+  let tab;
+  const worker = loadBackgroundForTransferTest({ sourceTab, useRealTimers: true,
+    createTabImpl: created => (tab = Object.assign(created, { frozen: true })),
+    tabUpdateImpl: () => tab });
+  const prepared = await worker.prepare("deepseek", sourceTab, Date.now() + 30000, "transfer-test");
+  assert.equal(prepared.ok, true);
+  const result = await worker.sendTransfer("deepseek", tab.id, true, Date.now() + 30000, sourceTab);
+  assert.equal(result.code, "destination_open_failed");
+  assert.equal(worker.operations.sent.filter(m => m.message.type === "PASTE_CONTEXT").length, 0);
+  const hooks = loadPlatformContent([], "claude.ai", { pathname: "/chat/source" });
+  const modal = new FakeElement(), title = new FakeElement(), desc = new FakeElement(), text = new FakeElement({ tag: "textarea" });
+  for (const [id, element] of [["modal", modal], ["title", title], ["desc", desc], ["text", text]]) {
+    hooks.registerElementId(`context-generator-fallback-${id}`, element);
+  }
+  const trace = hooks.createTransferTrace("deepseek", "test");
+  const error = Object.assign(new Error(result.error), { code: result.code, diagnostics: result.diagnostics });
+  hooks.recordTransferFailureDiagnostics(trace, error);
+  assert.equal(trace.diagnostics.error_code, "destination_tab_unavailable");
+  assert.equal(trace.diagnostics.failure_site, "destination_activate");
+  assert.equal(hooks.getSafeTelemetryFailureReason(error, "paste"), "destination_open_failed");
+  const summary = "Synthetic complete carry";
+  hooks.showContextTransferFailure(error, { stage: "paste", destinationId: "deepseek", summary });
+  assert.equal(title.textContent, "Your summary is ready");
+  assert.match(desc.textContent, /Auto-paste did not land in DeepSeek/);
+  assert.equal(text.value, summary);
+  hooks.teardownContextGeneratorInstance();
 });
 
 clockTest("source draft recovery keeps its original copy dialog and prepared carry", () => {

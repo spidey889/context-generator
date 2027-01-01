@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2027-01-02-keyed-follow-up-window-v384";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2027-01-02-pre-editor-failure-v385";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -4173,6 +4173,15 @@
       }
       // A DeepSeek click is evidence for the first chat, not a delivery receipt.
       return guard.verifiedNativeSend ? { ...timing, verifiedNativeSend: true } : timing;
+    } catch (error) {
+      // A route change may stop this guard before the first editor scan.
+      // Explicitly acknowledge that no editor/write was observed only on this
+      // terminal reply. Do not change the live pre-editor reload-release guard.
+      if (error?.code === "conversation_changed" && diagnostics.editor_seen === undefined
+          && !guard.hasVerifiedDraft && !guard.hasAttemptedWrite) {
+        globalThis.CapTransferDiagnostics?.update(diagnostics, { editor_seen: false });
+      }
+      throw error;
     } finally {
       globalThis.CapTransferDiagnostics?.update(diagnostics, { ...observeDestinationPageState(),
         document_ready_state: document.readyState });

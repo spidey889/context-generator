@@ -6,6 +6,12 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-02
 
+### Report failures before paste accurately (#365, #349)
+
+- An acknowledged route change before the first editor scan distinguishes a known unwritten stop from an uncertain paste. The existing single fresh-tab recovery uses that proof; no new reload or replay permissions.
+- A failed wake of an owned DeepSeek destination reports its actual activation, unavailable or closed-tab error rather than a missing paste. Keep one tab and source copy recovery; actual lost paste replies remain unconfirmed.
+- Regression tests exercise both handlers: all five destinations stop before the first scan and recover once, and a never-waking or activation-failed tab dispatches no paste. Source copy and failure diagnostics still work.
+
 ### Measure known installations' last-seen date
 
 Reuse the existing consent-gated notice lookup for known users. Store one coarse date per installation, with no extra requests, popups, new tracking identifiers or history. Do not interpret an absent signal as an uninstall; updates are best effort and not a transfer measure.

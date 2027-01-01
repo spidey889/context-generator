@@ -1980,20 +1980,22 @@ test("a destination navigating after reuse gets no carry, no replacement tab, an
 });
 
 clockTest("wake a discarded or frozen owned DeepSeek destination before writing, never replay on a failed wake", async () => {
-  for (const state of ["discarded", "frozen", "stays discarded", "changes chat", "normal"]) {
+  for (const state of ["discarded", "frozen", "stays discarded", "stays frozen", "wake activation fails", "wake tab closed", "reply lost after wake", "changes chat", "normal"]) {
     const sourceTab = { id: 9, windowId: 1, url: "https://chatgpt.com/c/source" };
     let tab, woken = false;
     const writes = [];
     const worker = loadBackgroundForTransferTest({ sourceTab,
       createTabImpl: created => {
         tab = created;
-        if (state !== "normal") tab[state === "frozen" ? "frozen" : "discarded"] = true;
+        if (state !== "normal") tab[state.endsWith("frozen") ? "frozen" : "discarded"] = true;
         return tab;
       },
       tabUpdateImpl: id => {
         if (id === tab.id) {
           woken = true;
-          if (state !== "stays discarded") { tab.discarded = false; tab.frozen = false; }
+          if (state === "wake activation fails") throw new Error("Browser refused activation");
+          if (state === "wake tab closed") throw new Error(`No tab with id: ${tab.id}`);
+          if (!state.startsWith("stays ")) { tab.discarded = false; tab.frozen = false; }
           if (state === "changes chat") tab.url = "https://chat.deepseek.com/a/chat/s/existing";
         }
         return tab;
@@ -2003,17 +2005,33 @@ clockTest("wake a discarded or frozen owned DeepSeek destination before writing,
         if (tab.discarded || tab.frozen) throw new Error("The message port closed before a response was received");
         assert.ok(state === "normal" || woken);
         writes.push(message.text);
+        if (state === "reply lost after wake") throw new Error("The message port closed before a response was received");
         return { ok: true };
       } });
     const prepared = await worker.prepare("deepseek", sourceTab, Date.now() + 30000, "transfer-test");
     assert.equal(prepared.ok, true);
     const result = await worker.sendTransfer("deepseek", tab.id, true, Date.now() + 30000, sourceTab);
-    const safe = !["stays discarded", "changes chat"].includes(state);
+    const safe = !["stays discarded", "stays frozen", "wake activation fails", "wake tab closed", "reply lost after wake", "changes chat"].includes(state);
+    const dispatched = safe || state === "reply lost after wake";
     assert.equal(result.ok, safe, state);
-    assert.equal(writes.length, safe ? 1 : 0, state);
-    assert.equal(worker.operations.sent.filter(({message}) => message.type === "PASTE_CONTEXT").length, safe ? 1 : 0, state);
+    assert.equal(writes.length, dispatched ? 1 : 0, state);
+    assert.equal(worker.operations.sent.filter(({message}) => message.type === "PASTE_CONTEXT").length, dispatched ? 1 : 0, state);
     assert.equal(worker.operations.created.length, 1, state);
     assert.equal(worker.operations.updated.length, state === "normal" ? 0 : 1, state);
+    if (state.startsWith("stays ") || state === "wake activation fails" || state === "wake tab closed") {
+      assert.equal(result.code, "destination_open_failed", state);
+      assert.equal(result.diagnostics.error_code, state === "wake activation fails"
+        ? "destination_activation_failed" : state === "wake tab closed" ? "destination_tab_closed" : "destination_tab_unavailable", state);
+      assert.equal(result.diagnostics.message_reply, undefined, state);
+      assert.equal(result.diagnostics.editor_insert_attempted, false, state);
+      assert.equal(result.diagnostics.failure_site, "destination_activate", state);
+      assert.ok(!result.diagnostics.delivery_events?.some(event => event.event === "message_send"), state);
+    }
+    if (state === "reply lost after wake") {
+      assert.equal(result.code, "paste_unconfirmed");
+      assert.equal(result.diagnostics.message_reply, "transport_failed");
+      assert.equal(result.diagnostics.error_code, "message_reply_missing");
+    }
     if (safe) {
       assert.equal((await worker.activateDestination("deepseek", tab.id, null, sourceTab)).ok, true, state);
       assert.equal(worker.operations.updated.length, 1, `${state}: only one browser focus for the full handoff`);
