@@ -10877,7 +10877,8 @@ clockTest("DeepSeek first transfer does not consume feedback on initial route al
   }
 });
 
-clockTest("DeepSeek follow-up depth survives virtual row recycling without counting scrolls or edits", async t => {
+for (const batched of [false, true]) clockTest(
+  "DeepSeek follow-up depth across virtual row recycling: " + (batched ? "batched" : "single"), async t => {
   const editor = new FakeElement({ tag: "textarea" });
   const elements = [editor], reports = [], claims = [];
   const hooks = loadPlatformContent(elements, "chat.deepseek.com", {
@@ -10895,6 +10896,7 @@ clockTest("DeepSeek follow-up depth survives virtual row recycling without count
   assert.equal(reply.ok, true);
   hooks.maybeShowFeedback(editor);
   await new Promise(setImmediate);
+  if (batched) hooks.dispatchDocumentEvent("keydown", { target: editor, key: "Enter", isTrusted: true });
   hooks.navigate("/a/chat/s/new");
   editor.value = "";
   hooks.document.getElementById("context-generator-error-dismiss")?.click({ isTrusted: true });
@@ -10931,13 +10933,11 @@ clockTest("DeepSeek follow-up depth survives virtual row recycling without count
   const counts = () => reports.map(message => message.count);
   // Actual row shape is -28 (user), +28 (assistant), etc. Deliberate ID
   // gaps prove that IDs are never divided by two or interpreted as depth.
-  let ids = [2];
+  let ids = batched ? [8, 24] : [8];
+  if (!batched) render([2]); // The optimistic row may receive a different key.
   render(ids);
-  assert.deepEqual(counts(), [0]);
-  render([8]); // The initial optimistic row may receive a different key.
-  assert.deepEqual(counts(), [0]);
-  ids = [8];
-  for (let n = 1; n <= 15; n++) {
+  assert.deepEqual(counts(), batched ? [1] : [0]);
+  for (let n = ids.length; n <= 15; n++) {
     ids.push(20 + n * 4);
     const limit = n < 8 ? 8 : 6; // Live high-water was seven before six rows remained.
     render(ids.slice(-limit), { leading: ids.length > limit ? ids.at(-limit - 1) : null });
@@ -10967,7 +10967,7 @@ clockTest("DeepSeek follow-up depth survives virtual row recycling without count
   ids = original;
   ids.push(1001);
   render(ids.slice(-6));
-  assert.deepEqual(counts(), Array.from({ length: 17 }, (_, i) => i));
+  assert.deepEqual(counts(), Array.from({ length: 17 }, (_, i) => i).slice(batched ? 1 : 0));
   assert.equal(claims.length, 1);
   assert.ok(reports.every(message => Object.keys(message).sort().join(",") === "count,destination,transferId,type"));
   hooks.navigate("/a/chat/s/unrelated");
@@ -11239,7 +11239,9 @@ clockTest("route promotion recognizes only DeepSeek's owned native Send, not its
   }
 });
 
-clockTest("ChatGPT follow-up depth survives accepted-prompt row virtualization and canonical route promotion", async t => {
+for (const firstPaint of ["single", "batched", "expired batch"]) clockTest(
+  "ChatGPT follow-up depth across accepted-prompt row virtualization: " + firstPaint, async t => {
+  const batched = firstPaint !== "single";
   const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
   const elements = [editor], reports = [], claims = [];
   const hooks = loadPlatformContent(elements, "chatgpt.com", {
@@ -11300,20 +11302,29 @@ clockTest("ChatGPT follow-up depth survives accepted-prompt row virtualization a
   assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, "observing_provisional");
   hooks.maybeShowFeedback(editor);
   assert.equal(claims.length, 0, "initial provisional chat is not a revisit");
-  render(["local-accepted"]);
+  if (!batched) render(["local-accepted"]);
   hooks.navigate(canonical, { navigationType: "replace" });
   hooks.maybeShowFeedback(editor);
   assert.equal(claims.length, 0, "accepted canonical promotion before the next scan is not a revisit");
-  let ids = ["summary-accepted"];
+  if (firstPaint === "expired batch") {
+    t.mock.timers.tick(600); // Observe the canonical route while the send hint is fresh.
+    t.mock.timers.tick(120001);
+  }
+  const ids = batched ? ["summary-accepted", "accepted-3"] : ["summary-accepted"];
   render(ids);
-  assert.deepEqual(counts(), [0], "canonical replacement changes the first key, not the count");
+  assert.deepEqual(counts(), batched ? [0, 1] : [0], "first keyed paint counts only authored follow-ups");
   assert.equal(hooks.window.__contextGeneratorFollowUpStatus().phase, "observing_saved");
   hooks.maybeShowFeedback(editor);
   assert.equal(claims.length, 0, "accepted canonical route is still the original transfer visit");
-  for (let n = 1; n <= 15; n++) {
+  for (let n = ids.length; n <= 15; n++) {
     ids.push("accepted-" + n * 3);
     const limit = n < 8 ? 8 : 6; // Live local count stopped at seven and only six bubbles remained.
     render(ids.slice(-limit));
+    if (firstPaint === "expired batch" && n === 8) {
+      assert.equal(counts().at(-1), 7, "late unanchored batch cannot infer hidden history");
+      hooks.dispatchReload();
+      return;
+    }
     assert.equal(counts().at(-1), n);
     assert.equal(claims.length, n < 10 ? 0 : 1);
   }

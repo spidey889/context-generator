@@ -6,6 +6,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-02
 
+### Keep ChatGPT and DeepSeek follow-up counts after a batched first paint (#658)
+
+- In the paste-receiver fixture, the first native message IDs arrived together. The scanner counted visible turns but never learned their positions.
+- In ChatGPT and DeepSeek fixtures, shrinking to six visible rows at the eighth follow-up left the count stuck at seven.
+- When observation starts on the first route with a fresh Send, anchor the first complete keyed batch at its visible lower bound. Later overlapping rows can advance the count without rereading message text.
+- Keep the existing Send deadline, route/consent guards, bounded in-memory map and normal reporting schedule. Do not guess a missing prefix.
+- The regression also checks expired evidence, old-window scrolls, edits, disjoint windows, the ten-follow-up threshold and a different saved chat. Live frequency is unknown.
+
 ### Route 1M through 4M summaries by task
 
 - Kept V1 for other sizes and rollback. Replaced fixed word guidance in this range with a 16K output allowance. High-confidence coding chats use a shorter OpenCode-inspired handoff after the transcript. Other chats and decision failures use mixed V2.
