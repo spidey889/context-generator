@@ -434,6 +434,10 @@ Run from the repository root. For the first six rows, pass the listed files to `
 
 The optional [Firefox checks workflow](.github/workflows/firefox-checks.yml) runs on relevant PRs and can be started manually before a Firefox release. It runs Firefox-focused code tests and installed Firefox transfers against local fixtures, including exact Quill model comparisons for ordinary text and code with tabs. It runs independently of Brave and does not gate merges.
 
+### CI timing and coverage
+
+For full offline runs, GitHub runs code/SQL, the six long Brave fixtures, and the remaining Brave fixtures on three parallel runners. Each Brave runner allows three isolated displays. Native input and the short rendered sweep run alone on their runner. `scripts/run-ci-browser-checks.js` without `CI_BROWSER_GROUP` still runs the entire selected set. The required **Offline checks** job accepts only successful scope selection plus either successful full checks or an intentional lightweight skip. Compare browser wall times by taking the slower group, not their sum.
+
 ### Reproduce the failure at the right layer
 
 | Suspected regression | Smallest useful check |

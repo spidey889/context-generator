@@ -79,8 +79,12 @@ async function run() {
     if (window.__handoffScenario === 'timeout') trace.deadlineAt = Date.now() + 2500;`);
     // The real threshold is checked in slow-paste; shorten only the second
     // browser case, where delivery is held after the destination already wrote.
-    installed = installed.replace("}, PASTE_SOURCE_COPY_DELAY_MS);",
-      "}, window.__handoffScenario === 'slow-paste-landed' ? 1200 : PASTE_SOURCE_COPY_DELAY_MS);");
+    // The earlier tab-preparation timer uses the same delay. Match only the
+    // pending source offer and fail if the production hook moves.
+    const offerTimer = /offer\.timer = setTimeout\(\(\) => \{[\s\S]*?\n    \}, PASTE_SOURCE_COPY_DELAY_MS\);/;
+    assert.match(installed, offerTimer);
+    installed = installed.replace(offerTimer, timer => timer.replace("PASTE_SOURCE_COPY_DELAY_MS",
+      "window.__handoffScenario === 'slow-paste-landed' ? 1200 : PASTE_SOURCE_COPY_DELAY_MS"));
     // A lost delivery reply must still reach the source's own timeout recovery.
     installed = installed.replace("  async function notifyBackground(message) {", `  async function notifyBackground(message) {
     if (window.__handoffScenario === 'large-local') {

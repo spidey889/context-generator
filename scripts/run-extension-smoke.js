@@ -1269,7 +1269,7 @@ async function startFixtureServer({ summary = SUMMARY_TEXT, quill = false } = {}
   };
 }
 
-async function waitFor(check, description, timeoutMs = SMOKE_TIMEOUT_MS, intervalMs = 120) {
+async function waitFor(check, description, timeoutMs = SMOKE_TIMEOUT_MS, intervalMs) {
   const startedAt = Date.now();
   let lastError = null;
   while (Date.now() - startedAt < timeoutMs) {
@@ -1279,7 +1279,11 @@ async function waitFor(check, description, timeoutMs = SMOKE_TIMEOUT_MS, interva
     } catch (error) {
       lastError = error;
     }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    // Most composer and picker changes settle within a frame or two. Add one
+    // early probe while keeping the original 120ms cadence for longer waits.
+    const elapsed = Date.now() - startedAt;
+    const delay = intervalMs ?? (elapsed < 30 ? 30 : elapsed < 120 ? 120 - elapsed : 120);
+    await new Promise((resolve) => setTimeout(resolve, delay));
   }
   const detail = lastError?.message ? ` Last error: ${lastError.message}` : "";
   throw new Error(`Timed out waiting for ${description}.${detail}`);
@@ -3033,9 +3037,9 @@ async function verifyHandoffPalette(session) {
   await session.evaluate('window.__capSmokeHandoffStage("summary")', contextId);
   assert.equal(await session.evaluate('document.getElementById("context-generator-text-label").textContent'), "Thinking");
   await waitFor(() => session.evaluate('document.getElementById("context-generator-text-label").textContent === "Summarizing"'),
-    "Thinking advancing to Summarizing", 10000);
+    "Thinking advancing to Summarizing", 10000, 400);
   await waitFor(() => session.evaluate('document.getElementById("context-generator-text-label").textContent === "Crafting"'),
-    "Summarizing advancing to Crafting", 20000);
+    "Summarizing advancing to Crafting", 20000, 400);
   assert.equal(await session.evaluate('document.querySelector("[data-context-generator-stage=summary] .context-generator-handoff-stage-label").textContent'),
     "Summarizing", "Activity words must not rename the actual summary step.");
   if (HANDOFF_SCREENSHOT_PATH) {
