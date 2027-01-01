@@ -3296,7 +3296,8 @@ async function transferToDestinationObserved(
       checkTransferOperation(operation);
       // Sign-in recovery already owns the notice. Rebuilding it would refocus
       // the tab and invalidate a copy click still awaiting its clipboard result.
-      if (["user_cancelled", "paste_unconfirmed", "destination_chat_changed"].includes(error?.code) || isSignInRecovery(error?.diagnostics)) throw error;
+      if (error?.skipFreshDestination || ["user_cancelled", "paste_unconfirmed", "destination_chat_changed"].includes(error?.code)
+          || isSignInRecovery(error?.diagnostics)) throw error;
       pasteResult = { ok: false, error: error?.message || "Prepared destination paste failed.",
         code: error.code, diagnosticCode: error.diagnosticCode, diagnostics: error.diagnostics };
     }
@@ -3947,6 +3948,7 @@ async function pasteIntoDestinationTab(
       && (currentTab.discarded === true || currentTab.frozen === true)) {
     const landing = deepSeekReloadLandingUrl(currentTab);
     if (!landing) throw destinationChatChangedError();
+    globalThis.CapTransferDiagnostics?.update(trace.diagnostics, { last_operation: "destination_activate" });
     try {
       await activateDestinationTab(tabId, deadline, operation);
       // This wake already showed the destination. Do not take focus a second time after paste.
@@ -3958,14 +3960,23 @@ async function pasteIntoDestinationTab(
         if (!deepSeekReloadLandingUrl(currentTab, landing)) throw destinationChatChangedError();
         if (!currentTab.discarded && !currentTab.frozen) break;
         const remaining = wakeDeadline - Date.now();
-        if (remaining <= 0) throw createUnconfirmedPasteError();
+        if (remaining <= 0) throw new Error("The destination tab did not wake.");
         await waitForTransferWork(delay(Math.min(MESSAGE_RETRY_INTERVAL_MS, remaining)), operation);
       }
     } catch (error) {
-      if (["user_cancelled", "transfer_timeout", "destination_chat_changed"].includes(error?.code) || isSignInRecovery(error?.diagnostics)) throw error;
-      // No write was dispatched; leave manual copy available rather than
-      // creating a new tab if the chosen one could not wake.
-      throw createUnconfirmedPasteError();
+      if (["user_cancelled", "transfer_timeout", "destination_chat_changed"].includes(error?.code) || isSignInRecovery(error?.diagnostics))
+        throw Object.assign(error, { skipFreshDestination: true });
+      globalThis.CapTransferDiagnostics?.update(trace.diagnostics, { editor_insert_attempted: false });
+      // This wake stopped before dispatch. Preserve activation errors and
+      // distinguish an unavailable tab from a lost reply. The worker-only flag
+      // keeps the existing manual-copy/no-fresh-tab policy.
+      if (!error?.code || error.code === "paste_unconfirmed") {
+        error = Object.assign(new Error("The destination tab could not wake."), {
+          code: "destination_open_failed",
+          diagnosticCode: isMissingDestinationTabError(error) ? "destination_tab_closed" : "destination_tab_unavailable"
+        });
+      }
+      throw Object.assign(error, { skipFreshDestination: true });
     }
   }
   const reloadUrl = destinationId === "deepseek" && operation?.createdTabIds.has(tabId) ? deepSeekReloadLandingUrl(currentTab) : null;
