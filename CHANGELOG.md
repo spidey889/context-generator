@@ -6,6 +6,15 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-01
 
+### Keep the ChatGPT orb inline during chat navigation (#728, #731)
+
+- Briefly hiding the attachment button could send a 36 px inline orb to its 42 px floating backup.
+- #731 retained a validated visible slot, but required the chat URL to stay unchanged.
+- Switching chat URLs while hiding the attachment button reproduced the jump twice in the Brave fixture.
+- The orb now follows the same visible composer across navigation. The picker still belongs to the original chat.
+- Both switches stayed inline after the fix. The regression also checks that hiding the actual slot still permits floating.
+- The exact sequence on the reporting user's device remains unknown.
+
 ### Reuse the extracted stable Brave browser in CI (#727)
 
 - A full package index refresh delayed the post-merge browser job by over a minute even though downloading Brave took one second. Refresh only Brave's signed index for version selection.

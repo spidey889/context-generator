@@ -9174,6 +9174,11 @@ test("ChatGPT keeps its visible inline slot through native control toggles but r
     assert.equal(bubble.style.width, "36px");
     assert.equal(hooks.invalidateInlinePicker(), false, "the same toolbar still owns its picker");
   }
+  hooks.window.location.pathname = "/c/next";
+  assert.equal(hooks.invalidateInlinePicker(), true, "navigation closes the old chat's picker");
+  assert.equal(hooks.mountInlineOrLegacyBackup(bubble, f.input), true);
+  assert.equal(bubble.parentElement, f.right, "navigation alone must not move the orb out of a visible slot");
+  assert.equal(bubble.style.width, "36px");
   f.right.setAttribute("data-display", "none");
   assert.equal(hooks.invalidateInlinePicker(), true);
   assert.equal(hooks.mountInlineOrLegacyBackup(bubble, f.input), true);
