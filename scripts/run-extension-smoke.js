@@ -3460,11 +3460,16 @@ async function run() {
       assert.equal(await sourceSession.evaluate(`getComputedStyle(window.__gptSmokeButton).position==='static'
         && window.__gptSmokeButton.nextElementSibling===document.querySelector('.gpt-model')`),true,"ChatGPT duplicate controls must not force fallback.");
       await sourceSession.evaluate(`['gpt-duplicate-footer','gpt-hidden-attach','gpt-decoy-menu'].forEach(id=>document.getElementById(id).remove())`);
-      await sourceSession.evaluate(`document.querySelector('[data-composer-navigation-target="add-context"]').style.display='none'`);
-      await waitFor(()=>sourceSession.evaluate(`getComputedStyle(window.__gptSmokeButton).position==='fixed'`),"ChatGPT attribute-only fallback");
-      await sourceSession.evaluate(`document.querySelector('[data-composer-navigation-target="add-context"]').style.display=''`);
-      await waitFor(()=>sourceSession.evaluate(`getComputedStyle(window.__gptSmokeButton).position==='static'
-        && window.__gptSmokeButton.style.left==='auto' && window.__gptSmokeButton.style.top==='auto'`),"ChatGPT attribute-only inline recovery");
+      for (const display of ["none", "", "none", ""]) {
+        const stayedInline = await sourceSession.evaluate(`(async () => {
+          const bubble=window.__gptSmokeButton, slot=bubble.parentElement;
+          document.querySelector('[data-composer-navigation-target="add-context"]').style.display=${JSON.stringify(display)};
+          await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+          return bubble===document.getElementById('context-generator-bubble') && bubble.parentElement===slot &&
+            getComputedStyle(bubble).position==='static' && bubble.getBoundingClientRect().width===36;
+        })()`);
+        assert.equal(stayedInline,true,"Toggling the attachment control must not move the ChatGPT orb.");
+      }
       await sourceSession.evaluate(`document.getElementById('gpt-reasoning').style.display='none'`);
       await waitFor(()=>sourceSession.evaluate(`window.__gptSmokeButton.nextElementSibling===document.querySelector('.gpt-voice-controls [aria-label="Dictate"]')`),"ChatGPT attribute-only model removal");
       await sourceSession.evaluate(`document.getElementById('gpt-reasoning').style.display=''`);

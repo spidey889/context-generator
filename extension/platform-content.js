@@ -6960,9 +6960,21 @@
     stopProviderControlMutationMonitoring();
   }
 
+  function ownsVisibleChatGptSlot(mount, input, bubble) {
+    // Native controls can disappear between renders without replacing the slot.
+    // Reuse only an already mounted orb on the same page and visible composer.
+    if (!mount || mount.input !== input || mount.bubble !== bubble || !input?.isConnected ||
+        mount.pathname !== window.location.pathname || bubble.parentElement !== mount.slot) return false;
+    return input.closest(mount.loggedOut ? "form[data-logged-out]" : "[data-composer-body]") === mount.body &&
+      mount.body.contains(mount.footer) && mount.footer.contains(input) && mount.footer.contains(mount.right) &&
+      mount.right.contains(mount.slot) && !isComposerPopupControl(mount.slot, input) &&
+      isVisible(input) && isVisible(mount.slot) && isVisible(bubble);
+  }
+
   function mountChatGptInlineButton(bubble, input) {
     const toolbar = findChatGptInlineToolbar(input);
     if (!toolbar) {
+      if (ownsVisibleChatGptSlot(chatGptInlineMount, input, bubble)) return true;
       releaseChatGptInlineMount();
       return false;
     }
@@ -13921,7 +13933,7 @@
       ? findChatGptInlineToolbar(input) : findProviderInlineToolbar(input);
     const mount = isClaude ? claudeInlineMount : currentPlatform.id === "chatgpt" ? chatGptInlineMount : providerInlineMount;
     // A fallback picker has no inline owner to invalidate on ordinary updates.
-    if (!toolbar && !mount) return false;
+    if (!toolbar && (!mount || (currentPlatform.id === "chatgpt" && ownsVisibleChatGptSlot(mount, input, mount.bubble)))) return false;
     // Other inline pickers retain editor ownership. Claude's active picker
     // reaches this path only after its chat changes or explicit dismissal.
     // Resizing moves the picker, but only losing its actual owner should close it.

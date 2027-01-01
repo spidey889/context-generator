@@ -9161,6 +9161,25 @@ test("ChatGPT inline discovery skips a duplicate footer and hidden or popup atta
   assert.equal(hooks.findChatGptInlineToolbar(f.input)?.left, f.left, "a hidden attachment must not mask the visible native control");
 });
 
+test("ChatGPT keeps its visible inline slot through native control toggles but releases a hidden slot", () => {
+  const f = inlineChatGptFixture();
+  const hooks = loadPlatformContent(Object.values(f));
+  hooks.document.createElement = () => new FakeElement();
+  const bubble = new FakeElement({ tag: "button", attrs: { id: "context-generator-bubble" } });
+  for (const hidden of [false, true, false, true]) {
+    if (hidden) f.attach.setAttribute("data-display", "none");
+    else f.attach.removeAttribute("data-display");
+    assert.equal(hooks.mountInlineOrLegacyBackup(bubble, f.input), true);
+    assert.equal(bubble.parentElement, f.right, "a missing attachment must not move the orb");
+    assert.equal(bubble.style.width, "36px");
+    assert.equal(hooks.invalidateInlinePicker(), false, "the same toolbar still owns its picker");
+  }
+  f.right.setAttribute("data-display", "none");
+  assert.equal(hooks.invalidateInlinePicker(), true);
+  assert.equal(hooks.mountInlineOrLegacyBackup(bubble, f.input), true);
+  assert.equal(bubble.style.position, "fixed", "do not keep the orb inside a hidden toolbar");
+});
+
 test("ChatGPT inline mounting reuses its native-control observer and ignores editor text", () => {
   const f = inlineChatGptFixture();
   const hooks = loadPlatformContent(Object.values(f));
