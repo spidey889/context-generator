@@ -2783,6 +2783,24 @@ async function verifyDeepSeekPaste({ browserSession, sourceSession, devToolsPort
       assert.equal(await session.evaluate("document.getElementById('context-generator-fallback-modal')?.style.display === 'flex'"), false);
       assert.equal((await getTargets(devToolsPort)).filter(t => t.type === "page" && new URL(t.url).pathname.startsWith('/a/chat/s/')).length,
         scenario === "send-before-activation" ? 1 : 0, "never create a duplicate sent conversation");
+      if (scenario === "long-retained") {
+        // The provider remounts its body after verification, not its document.
+        // Do not create, or invoke, a replacement extension UI through a test hook.
+        const rendered = await session.evaluate(`(() => {
+          const copy = document.getElementById("context-generator-error-copy-again");
+          if (!copy?.getBoundingClientRect().width) throw new Error("Copy was not visible before redraw");
+          const fresh = document.createElement("body");
+          fresh.innerHTML = '<textarea placeholder="Message DeepSeek"></textarea><button type="button">Send</button>';
+          fresh.querySelector("textarea").addEventListener("input", () => window.__deepseekWrites++);
+          fresh.querySelector("button").addEventListener("click", () => window.__deepseekSends++);
+          document.body.replaceWith(fresh);
+          return copy.isConnected && copy === document.getElementById("context-generator-error-copy-again")
+            && copy.getBoundingClientRect().width > 0;
+        })()`);
+        assert.equal(rendered, true, "the original destination Copy Summary should survive the page-body redraw");
+        assert.equal(await session.evaluate("document.querySelector('textarea').value"), "");
+        assert.equal(await session.evaluate("window.__deepseekSends"), 0);
+      }
       process.stdout.write(`✓ Installed Brave DeepSeek: ${scenario}, ${carry.length} characters, verified delivery and no duplicate paste/automatic Send.\n`);
     } finally {
       session.close();

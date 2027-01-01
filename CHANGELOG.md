@@ -6,6 +6,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-02
 
+### Keep DeepSeek’s Copy Summary through a same-page redraw (#232)
+
+The paste status already lived outside the page body, but the manual copy button disappeared if DeepSeek replaced that body and its composer. Keep the existing destination copy control outside the replaceable body as well. No new paste, reload retry or tab. This covers the reproduced redraw, not every cause of a white screen.
+
 ### Stop polling remote frontend switches (#696)
 
 Updated extensions stop waking every minute to fetch the four emergency switches. Local preferences and transfer protections remain in place. The existing version-1 file stays available for older clients, which will continue polling until they update.

@@ -12019,8 +12019,12 @@
       errorDiv.appendChild(textSpan);
       errorDiv.appendChild(closeBtn);
       protectOverlayPalette(errorDiv);
-      document.body.appendChild(errorDiv);
     }
+    // Keep DeepSeek's existing manual backup outside a replaceable page body,
+    // like the paste status. Never reopen a dismissed notice or repaste here.
+    const noticeRoot = copiedContext?.pasteBackup && currentPlatform.id === "deepseek"
+      ? document.documentElement || document.body : document.body;
+    if (errorDiv.parentElement !== noticeRoot) noticeRoot.appendChild(errorDiv);
 
     const title = document.getElementById("context-generator-error-title");
     if (title) {
