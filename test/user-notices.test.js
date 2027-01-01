@@ -42,16 +42,14 @@ test("notice backend authenticates its lookup and returns only the matching user
   const messages = { ...entries };
   const edge = createTelemetryHandler({
     getEnv: name => ({ ...env, SUPABASE_URL: "https://example.invalid", SUPABASE_SERVICE_ROLE_KEY: "private-test-key" })[name],
-    createClient: () => ({ from: table => ({ select: column => ({ eq: (key, id) => ({ maybeSingle: async () => {
-      queries.push({ table, column, key, id });
-      if (table === "users") {
-        assert.deepEqual({ column, key, id }, { column: "user_no", key: "install_id", id: INSTALL });
-        return { data: selectedUser === null ? null : { user_no: selectedUser } };
-      }
-      assert.deepEqual({ table, column, key, id }, { table: "user_notices", column: "message", key: "user_no", id: selectedUser });
-      return { data: messages[selectedUser] ? { message: messages[selectedUser] } : null,
+    createClient: () => ({ rpc: async (name, args) => {
+      queries.push({ name, args });
+      assert.equal(name, "lookup_user_notice");
+      assert.equal(args.p_install_id, INSTALL);
+      return { data: { userNumber: selectedUser, ...(args.p_include_message
+        ? { message: messages[selectedUser] ?? null } : {}) },
         error: lookupError ? { message: "PRIVATE_DATABASE_ERROR" } : null };
-    } }) }) }) })
+    } })
   });
   for (const userNumber of [49, 50, 51, null, 49]) {
     selectedUser = userNumber;
@@ -78,13 +76,15 @@ test("notice backend authenticates its lookup and returns only the matching user
   await createHandler({ env, fetchImpl: () => assert.fail("Client cannot select another user") })(
     request({ body: { install_id: INSTALL, userNumber: 50 } }), rejected);
   assert.equal(rejected.code, 400);
-  assert.equal(queries.length, 9);
+  assert.equal(queries.length, 5, "one database call per existing notice request");
+  assert.ok(queries.every(q => q.args.p_include_message === true));
   // Keep number-only lookups compatible while the new Edge function rolls out
   // before Vercel. Failure to read a notice must not leak database details.
   const lookup = includeMessage => edge(new Request(env.SUPABASE_TELEMETRY_FUNCTION_URL, { method: "POST",
     headers: { "content-type": "application/json", "x-cap-context-relay": env.TELEMETRY_RELAY_SECRET },
     body: JSON.stringify({ kind: "user_notice_lookup", install_id: INSTALL, ...(includeMessage ? { include_message: true } : {}) }) }));
   assert.deepEqual(await (await lookup(false)).json(), { userNumber: 49 });
+  assert.equal(queries.at(-1).args.p_include_message, false);
   lookupError = true;
   const unavailable = await lookup(true);
   assert.equal(unavailable.status, 503);

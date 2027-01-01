@@ -6,6 +6,10 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-02
 
+### Measure known installations' last-seen date
+
+Reuse the existing consent-gated notice lookup for known users. Store one coarse date per installation, with no extra requests, popups, new tracking identifiers or history. Do not interpret an absent signal as an uninstall; updates are best effort and not a transfer measure.
+
 ### Keep ChatGPT and DeepSeek follow-up counts after a batched first paint (#658)
 
 - In the paste-receiver fixture, the first native message IDs arrived together. The scanner counted visible turns but never learned their positions.
