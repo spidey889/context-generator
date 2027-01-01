@@ -9185,6 +9185,51 @@ test("ChatGPT keeps its visible inline slot through native control toggles but r
   assert.equal(bubble.style.position, "fixed", "do not keep the orb inside a hidden toolbar");
 });
 
+test("ChatGPT picker tracks its opening chat when navigation happens with a hidden attachment button", () => {
+  const f = inlineChatGptFixture();
+  const hooks = loadPlatformContent(Object.values(f));
+  hooks.document.createElement = () => new FakeElement();
+  hooks.document.head = new FakeElement({ tag: "head" });
+  const bubble = new FakeElement({ tag: "button", attrs: { id: "context-generator-bubble" } });
+  const sheet = new FakeElement({ attrs: { id: "context-generator-destination-sheet" } });
+  const backdrop = new FakeElement({ attrs: { id: "context-generator-destination-backdrop" } });
+  sheet.style.display = "none";
+  for (const node of [bubble, sheet, backdrop]) hooks.registerElementId(node.id, node);
+  hooks.window.location.pathname = "/c/a";
+  assert.equal(hooks.mountInlineOrLegacyBackup(bubble, f.input), true);
+
+  // Navigating while the attachment button is hidden retains the visible slot
+  // with mount.pathname still pointing at /c/a.
+  f.attach.setAttribute("data-display", "none");
+  hooks.window.location.pathname = "/c/b";
+  assert.equal(hooks.mountInlineOrLegacyBackup(bubble, f.input), true);
+  assert.equal(bubble.parentElement, f.right);
+
+  hooks.toggleDestinationSheet();
+  assert.equal(sheet.getAttribute("aria-hidden"), "false");
+  assert.equal(hooks.invalidateInlinePicker(), false, "picker opened in /c/b must stay open despite stale mount.pathname");
+  assert.equal(sheet.getAttribute("aria-hidden"), "false");
+
+  // Returning to /c/a must still close the picker that belongs to /c/b.
+  hooks.window.location.pathname = "/c/a";
+  assert.equal(hooks.invalidateInlinePicker(), true, "returning to /c/a must close /c/b's picker");
+  assert.equal(sheet.getAttribute("aria-hidden"), "true");
+
+  // Restoring the toolbar before remounting must not close /c/b's picker due to stale mount.pathname.
+  hooks.window.location.pathname = "/c/b";
+  hooks.toggleDestinationSheet();
+  assert.equal(sheet.getAttribute("aria-hidden"), "false");
+  f.attach.removeAttribute("data-display");
+  assert.equal(hooks.invalidateInlinePicker(), false, "restored toolbar in /c/b must keep /c/b's picker open");
+  assert.equal(sheet.getAttribute("aria-hidden"), "false");
+
+  // Even after remounting updates mount.pathname to /c/c, /c/b's picker must close.
+  hooks.window.location.pathname = "/c/c";
+  assert.equal(hooks.mountInlineOrLegacyBackup(bubble, f.input), true);
+  assert.equal(hooks.invalidateInlinePicker(), true, "remounting on /c/c must still close /c/b's picker");
+  assert.equal(sheet.getAttribute("aria-hidden"), "true");
+});
+
 test("ChatGPT inline mounting reuses its native-control observer and ignores editor text", () => {
   const f = inlineChatGptFixture();
   const hooks = loadPlatformContent(Object.values(f));
