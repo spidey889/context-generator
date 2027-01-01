@@ -17,7 +17,7 @@ The storage move preserves the exact live messages for #1 and #49. Existing hash
 
 ## Delivery
 
-The worker POSTs only the existing installation UUID to `/api/user-notices`. An exact Vercel rewrite dispatches to the separate notice module through the existing telemetry API entry, keeping within the project's twelve-function limit. The existing private telemetry relay resolves `users.user_no`, then reads only that number's `user_notices.message`; the client cannot choose a user number. RLS has no client policies, and anon/authenticated have no table grants. Edge's service role has SELECT only; operator access writes messages. The read neither creates users nor changes counters or transfer diagnostics. Vercel returns only the matched notice. Existing relay configuration is reused; the database key stays in Edge.
+The worker POSTs only the existing installation UUID to `/api/user-notices`. An exact Vercel rewrite dispatches to the separate notice module through the existing telemetry API entry, keeping within the project's twelve-function limit. The existing private telemetry relay uses a service-only RPC to resolve `users.user_no` and read only that number's `user_notices.message`; the client cannot choose a user number. RLS has no client policies, and anon/authenticated have no table grants. Edge's service role has SELECT only on notices; operator access writes messages. A normal check can update the known installation's `last_seen_on` date, but never creates users or changes counters or transfer diagnostics. Vercel returns only the matched notice. Existing relay configuration is reused; the database key stays in Edge.
 
 A visible supported chat with a ready composer checks through the worker. The worker shares a five-minute cache across tabs and restarts; failed requests retry after one minute. Composer/visibility changes and a lifecycle-owned one-minute timer give an already open page another opportunity. Hidden tabs, sign-in pages, active transfers, the picker, handoff and copy/recovery notices wait. A refused display stays pending. Firefox diagnostics opt-out prevents installation-linked notice checks.
 
@@ -42,6 +42,10 @@ Logging is best-effort: offline/failing requests are not queued or retried, dism
 3. Deploy the updated Vercel notice module once. Its extension-facing response and stable hash are unchanged; existing notice-compatible extensions need no update. Remove the old JSON source rather than retaining two sources of truth.
 
 Backups include `user_notices`; older snapshots without the table remain restorable.
+
+## Last-seen rollout
+
+Back up and restore-test the database, apply only `20270102121100_last_seen_date.sql`, then deploy the matching `transfer-telemetry` Edge function with its existing relay authentication. Old Edge uses the old read-only lookup until deployed; if rollback is needed the new column can remain. Vercel and existing extension requests are unchanged. Verify the service-only RPC accepts the same notice lookup, writes at most one IST date per known installation per day, and never creates a user. Do not use a stale or null date as an uninstall flag: it is only the latest eligible notice check, not a proof of activity, and users who never transferred are not identifiable. No new polling, user-facing UI or location data. The standard encrypted backup already includes the new users column.
 
 ## Verification
 

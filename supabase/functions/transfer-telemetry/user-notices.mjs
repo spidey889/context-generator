@@ -1,5 +1,5 @@
-// Read-only lookup behind the existing private relay authentication. The
-// optional message read lets the old backend keep working during rollout.
+// Lookup behind existing private relay authentication. A normal check also
+// records the date for known installations; dismissal only resolves identity.
 export async function lookupNoticeUser(input, { createClient, getEnv, timeoutMs }, headers) {
   const reply = (status, body) => new Response(JSON.stringify(body), {
     status, headers: { ...headers, "Content-Type": "application/json", "Cache-Control": "no-store" }
@@ -17,14 +17,15 @@ export async function lookupNoticeUser(input, { createClient, getEnv, timeoutMs 
       global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) }) }
     });
     const result = await Promise.race([(async () => {
-      const { data, error } = await client.from("users").select("user_no").eq("install_id", input.install_id).maybeSingle();
-      if (error || (data && (!Number.isSafeInteger(data.user_no) || data.user_no < 1))) throw new Error("lookup_failed");
-      const userNumber = data?.user_no ?? null;
-      if (!includeMessage) return { userNumber };
-      if (userNumber === null) return { userNumber, message: null };
-      const notice = await client.from("user_notices").select("message").eq("user_no", userNumber).maybeSingle();
-      if (notice.error) throw new Error("lookup_failed");
-      return { userNumber, message: notice.data?.message ?? null };
+      const { data, error } = await client.rpc("lookup_user_notice", {
+        p_install_id: input.install_id, p_include_message: includeMessage
+      });
+      if (error || !data || (data.userNumber !== null && (!Number.isSafeInteger(data.userNumber) || data.userNumber < 1)))
+        throw new Error("lookup_failed");
+      if (!includeMessage) return { userNumber: data.userNumber };
+      if (data.message !== null && (typeof data.message !== "string" || data.userNumber === null))
+        throw new Error("lookup_failed");
+      return { userNumber: data.userNumber, message: data.message };
     })(),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("lookup_timeout")), timeoutMs); })
     ]);

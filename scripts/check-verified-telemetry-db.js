@@ -592,6 +592,50 @@ async function main() {
     });
     equal((await db.query("select to_jsonb(u) as row from public.users u order by user_no")).rows, usersBeforeNotice);
     equal((await one("select relrowsecurity from pg_class where oid='public.user_notices'::regclass")).relrowsecurity, true);
+    // An existing notice request records only a coarse date, no activity history.
+    const noticeInstall = (await one("select install_id from public.users where user_no=$1", [noticeUser])).install_id;
+    const observedDay = (await one("select (now() at time zone 'Asia/Kolkata')::date::text as day")).day;
+    const noticeLookup = (key, includeMessage = true, role = "service_role") => asRole(role, async () =>
+      (await one("select public.lookup_user_notice($1,$2) as value", [key, includeMessage])).value);
+    const lastSeen = () => one("select last_seen_on::text as day,xmin::text as revision from public.users where user_no=$1", [noticeUser]);
+    equal((await lastSeen()).day, null); // no backfill
+    equal(await noticeLookup(noticeInstall, false), { userNumber: Number(noticeUser) });
+    equal((await lastSeen()).day, null); // dismissal is not a presence check
+    equal(await noticeLookup("00000000-0000-4000-8000-000000000001"), {userNumber:null,message:null});
+    equal((await db.query("select to_jsonb(u) as row from public.users u order by user_no")).rows, usersBeforeNotice);
+    equal(await noticeLookup(noticeInstall), { userNumber: Number(noticeUser), message: "🙂".repeat(500) });
+    const firstSeen = await lastSeen();
+    equal(firstSeen.day, observedDay);
+    equal(await noticeLookup(noticeInstall), { userNumber: Number(noticeUser), message: "🙂".repeat(500) });
+    equal(await lastSeen(), firstSeen); // no same-day row write
+    await db.query("update public.users set last_seen_on=(now() at time zone 'Asia/Kolkata')::date-1 where user_no=$1", [noticeUser]);
+    await noticeLookup(noticeInstall);
+    equal((await lastSeen()).day, observedDay);
+    // An unexpected optional presence-write failure must not break notices.
+    await db.query("update public.users set last_seen_on=(now() at time zone 'Asia/Kolkata')::date-1 where user_no=$1", [noticeUser]);
+    const previousSeen = await lastSeen();
+    await db.exec(`create function public.test_reject_last_seen() returns trigger language plpgsql as $$
+      begin raise exception 'simulated write failure'; end; $$;
+      create trigger test_reject_last_seen before update of last_seen_on on public.users
+      for each row execute function public.test_reject_last_seen();`);
+    try {
+      equal(await noticeLookup(noticeInstall), { userNumber: Number(noticeUser), message: "🙂".repeat(500) });
+      equal(await lastSeen(), previousSeen);
+    } finally {
+      await db.exec("drop trigger test_reject_last_seen on public.users; drop function public.test_reject_last_seen();");
+    }
+    await noticeLookup(noticeInstall);
+    equal((await lastSeen()).day, observedDay);
+    const withoutDate = rows => rows.map(({row}) => {const {last_seen_on,...remaining}=row; return remaining;});
+    equal(withoutDate((await db.query("select to_jsonb(u) as row from public.users u order by user_no")).rows), withoutDate(usersBeforeNotice));
+    const otherInstall = (await one("select install_id from public.users where user_no<>$1 order by user_no limit 1", [noticeUser])).install_id;
+    const other = await one("select user_no from public.users where install_id=$1", [otherInstall]);
+    equal(await noticeLookup(otherInstall), {userNumber:Number(other.user_no),message:null});
+    equal((await one("select last_seen_on::text as day from public.users where install_id=$1", [otherInstall])).day, observedDay);
+    for (const role of ["anon", "authenticated"]) {
+      await rejectsCode(() => noticeLookup(noticeInstall,true,role), "42501");
+      await asRole(role, () => rejectsCode(() => db.query("select last_seen_on from public.users"), "42501"));
+    }
     checks += await require("./check-targeted-feedback-db.js").checkTargetedFeedback(db);
     checks += await require("./check-transfer-outcomes-report-db.js").checkTransferOutcomesReport(db);
     // One default restore at the complete current schema covers file-size
