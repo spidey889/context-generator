@@ -158,8 +158,11 @@ async function run() {
       await waitFor(() => page.evaluate(`document.querySelectorAll("${starsSelector}").length === 5`), "stars after ten follow-ups");
     }
     const attempt = "33333333-3333-4333-8333-333333333333";
-    for (const action of ["dismiss", "expire", "rate"]) {
-      await earnFeedback(attempt);
+    for (const [action, transfer] of [
+      ["dismiss", "11111111-3333-4333-8333-333333333333"],
+      ["expire", "22222222-3333-4333-8333-333333333333"], ["rate", attempt]
+    ]) {
+      await earnFeedback(transfer);
       const stars = "#context-generator-error-text button";
       assert.deepEqual(await page.evaluate(appearance), baseline);
       assert.equal(await page.evaluate('document.getElementById("context-generator-error-text").firstChild.textContent'), "How helpful was your summary?");
