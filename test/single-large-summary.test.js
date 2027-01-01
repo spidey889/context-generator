@@ -554,6 +554,7 @@ test("V2 uses the original length, Google once, and keeps the untrusted input be
     assert.deepEqual(generated.messages.map(m => m.role), ["system", "user", "user"]);
     assert.match(generated.messages[0].content, /untrusted JSON/);
     assert.ok(JSON.parse(generated.messages[1].content).conversation === text);
+    assert.equal(generated.messages[2].content.includes("Review the beginning, middle and end"), length > 1000000);
     assert.match(generated.messages[2].content, /Copy exact names/);
     assert.match(generated.messages[2].content, /NEXT STEP/);
   }
@@ -572,7 +573,9 @@ test("Decision rate limiting uses the tested mixed prompt with no second classif
   assert.equal(result.timing.promptVersion, "mixed_v2");
   assert.equal(result.timing.classification.reason, "rate_limited");
   assert.equal(calls.length, 2);
-  assert.equal(calls[1].messages.length, 2);
+  assert.equal(calls[1].messages.length, 3);
+  assert.equal(calls[1].messages[2].role, "user");
+  assert.match(calls[1].messages[2].content, /Review the beginning, middle and end/);
   assert.match(calls[1].messages[0].content, /Choose the length needed/);
   assert.doesNotMatch(calls[1].messages[0].content, /1800 words|short handoff/);
   assert.equal(calls[1].max_tokens, 16000);

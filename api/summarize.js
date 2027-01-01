@@ -374,7 +374,7 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
         routing.decisionSample(conversation, requestContext.messages), requestContext.signal);
       requestContext.signal?.throwIfAborted();
       requestContext.onRoute?.(route);
-      summaryProfile = routing.applyRoute(summaryProfile, route);
+      summaryProfile = routing.applyRoute(summaryProfile, route, sourceChars);
     }
     const providerResult = await createSummaryWithFallback({
       conversation,
@@ -1340,7 +1340,9 @@ function getInitialSummaryMessages(conversation, profile, options = {}) {
     }),
   };
   if (profile.promptVersion === "coding_v2") return routing.codingMessages(envelope, profile, options);
-  return [{ role: "system", content: getSummarySystemPrompt(profile, options) }, envelope];
+  const messages = [{ role: "system", content: getSummarySystemPrompt(profile, options) }, envelope];
+  if (profile.reminder) messages.push({ role: "user", content: profile.reminder });
+  return messages;
 }
 
 function getProviderPromptCacheKey(provider, model, profile) {
