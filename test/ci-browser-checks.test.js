@@ -6,6 +6,30 @@ const test = require("node:test");
 const { BROWSER_SLOTS, getBrowserChecks, selectBrowserChecks, childEnvironment, runCheck, runChecks } = require("../scripts/run-ci-browser-checks");
 const { startFixtureServer, serveEmptyUserFeedback } = require("../scripts/run-extension-smoke");
 
+test("cached Brave must match stable and actually render before fixtures run", { skip: process.platform !== "linux" }, t => {
+  const { spawnSync } = require("node:child_process");
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "brave-cache-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const dir = path.join(home, ".cache", "cap-brave");
+  fs.mkdirSync(dir, { recursive: true });
+  const stub = (name, body) => fs.writeFileSync(path.join(dir, name), "#!/bin/sh\n" + body + "\n", { mode: 0o755 });
+  for (const tool of ["xauth", "xvfb-run"]) stub(tool, "exit 0");
+  const probe = () => spawnSync("bash", [path.resolve(__dirname, "../scripts/check-brave-cache.sh")], {
+    env: { ...process.env, HOME: home, TMPDIR: home, PATH: dir + ":" + process.env.PATH, BRAVE_VERSION: "1.101.68" },
+    encoding: "utf8"
+  });
+  fs.writeFileSync(path.join(dir, ".version"), "Brave Browser 1.101.68\n");
+  stub("brave", "echo 'Brave Browser 1.101.68'");
+  stub("brave-browser", "echo '<p>brave-ready</p>'");
+  const ok = probe();
+  assert.equal(ok.status, 0, ok.stderr);
+  stub("brave", "echo 'Brave Browser 1.101.67'");
+  assert.notEqual(probe().status, 0);
+  stub("brave", "echo 'Brave Browser 1.101.68'");
+  stub("brave-browser", "exit 0");
+  assert.notEqual(probe().status, 0, "The launcher can mask a failed browser exit.");
+});
+
 test("parallel Brave groups run every selected fixture exactly once with unchanged options", () => {
   for (const options of [[false, false], [false, true], [true, true]]) {
     const all = getBrowserChecks(...options);
