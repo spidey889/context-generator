@@ -3976,6 +3976,19 @@ test("paste verification requires 95 percent of words in order, including repeat
   assert.equal(hooks.editorContainsText(new FakeElement({ text: "Unrelated input" }), expected), false);
 });
 
+test("rejects two full copies without a separator or after rich-text formatting changes", () => {
+  const hooks = loadPlatformContent([]);
+  // The summary can legitimately repeat a sentence. Compare against the full carry.
+  const carry = "1. **Check login.**\n2. Check login.";
+  const editor = text => new FakeElement({ text });
+  for (const doubled of [carry + carry, "Check login. Check login.\nCheck login. Check login."]) {
+    const box = editor(doubled);
+    assert.equal(hooks.editorContainsText(box, carry), false);
+    assert.throws(() => hooks.editorContainsText(box, carry, true), error => error.code === "paste_unconfirmed");
+  }
+  assert.equal(hooks.editorContainsText(editor("Check login. Check login."), carry), true);
+});
+
 test("large damaged paste verification finishes without blocking and never confirms unrelated text", async () => {
   const { Worker } = require("node:worker_threads");
   const start = PLATFORM_CONTENT_SOURCE.indexOf("  function editorContainsText(");
@@ -6197,7 +6210,7 @@ clockTest("accepted draft clipping is private, with identical paste and Copy Sum
   for (const [label, draft, clipped, lostReply = false] of [
     ["exact", carry, false],
     ["formatted", words.join(" \u00a0 "), false],
-    ["duplicate (out of scope)", `${carry}\n\n${carry}`, false],
+    ["doubled editor readback", `${carry}\n\n${carry}`, false],
     ["last four words missing", carry.replace(/ word97 word98 word99 word100$/, ""), true],
     ["part of the last word missing", carry.slice(0, -2), true],
     ["clipped with lost final reply", carry.slice(0, -2), true, true]
@@ -6261,6 +6274,22 @@ clockTest("accepted draft clipping is private, with identical paste and Copy Sum
     source.markCaptureDone(trace, transcript);
     await source.runContextFlow("chatgpt", Promise.resolve(prepared), transcript, trace);
     assert.ok((await Promise.all(telemetryAcks)).every(ack => ack.ok === true), label);
+    if (label === "doubled editor readback") {
+      assert.deepEqual(verifiedCheckpoints, [], "never confirm the doubled draft");
+      assert.deepEqual(destinationReplies.map(reply => [reply.ok, reply.code]), [[false, "paste_unconfirmed"]]);
+      assert.equal(workerReply.code, "paste_unconfirmed");
+      assert.deepEqual(writes, [carry], "do not retry or overwrite the doubled draft");
+      assert.equal(editor.value, draft);
+      assert.equal(send.clicks, 0);
+      assert.equal(worker.operations.created.length, 1);
+      assert.equal(worker.operations.sent.filter(op => op.message.type === "PASTE_CONTEXT").length, 1);
+      assert.equal(sourceCopyText.value, carry, "manual copy keeps exactly one complete summary");
+      assert.equal(latestRun.status, "failed");
+      const terminal = sourceMessages.filter(m => m.type === "RECORD_TRANSFER_TELEMETRY" && m.event.status !== "started");
+      assert.deepEqual(terminal.map(m => [m.event.status, m.event.failureReason]), [["failed", "paste_failed"]]);
+      assert.equal(telemetryStorage["context-generator-active-transfers-v1"][trace.id].event.status, "failed");
+      continue;
+    }
     assert.deepEqual((await Promise.all(verifiedCheckpoints)).map(ack => ack.ok), [true], label);
 
     assert.deepEqual(worker.operations.sent.filter(({ message }) => message.type === "PASTE_CONTEXT").map(({ tabId }) => tabId),

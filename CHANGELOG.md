@@ -6,6 +6,15 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-01
 
+### Reject a doubled summary during paste verification (#162)
+
+- A synthetic destination returned two complete summaries after one write. CapContext incorrectly marked that draft ready.
+- The ordered-word match stopped after finding enough of the first copy and did not inspect the second.
+- Check for a repeated whole carry, in both original and rendered form, before the tolerant comparison.
+- Leave the doubled draft untouched and keep one complete summary available to copy; do not retry or send.
+- The regression covers the destination and worker reply, the source copy option and one attempted write. It does not establish how often a live editor creates a duplicate.
+- Minor omissions, including the existing clipped-readback threshold, are unchanged.
+
 ### Ask for summary ratings only after ten follow-ups
 
 Returning to an AI tab or opening another chat no longer triggers a rating question. The existing one-time rating is offered only after ten follow-ups in the eligible transfer’s destination chat. Existing ratings are unchanged.
