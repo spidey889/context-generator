@@ -2360,7 +2360,8 @@ test("summary feedback belongs to the first success across visits, concurrent ta
     assert.equal(await ask(bg, 1, { transferId: id(1), tenth: true }), false);
     const restarted = worker(send, shared, NOW + 1000);
     await restarted.settled();
-    const trigger = local ? { tenth: true } : { visit: NOW + 1000 };
+    assert.equal(await ask(restarted, 1, { visit: NOW + 1000 }), false, "revisiting never qualifies");
+    const trigger = { tenth: true };
     assert.deepEqual(await Promise.all([ask(restarted, 1, trigger), ask(restarted, 2, trigger)]), [true, false]);
     await restarted.ack(complete(3));
     await restarted.settled();
@@ -2631,7 +2632,7 @@ test("missing feedback acknowledgement survives restart; a bounded lookup makes 
   await restarted.evaluate("retryFeedbackEligibility()");
   await restarted.settled();
   assert.deepEqual(sent.filter(item => item.kind), [{ kind: "summary_feedback_check", attempt_id: id(1), install_id: id(999) }]);
-  assert.deepEqual(shared.local[key], { attempt: id(1), since: NOW, scope: "production", ready: true });
+  assert.deepEqual(shared.local[key], { attempt: id(1), scope: "production", ready: true });
   const result = await new Promise(resolve => restarted.listeners.message({ type: "CLAIM_SUMMARY_FEEDBACK", transferId: id(1), tenth: true },
     { id: "fixture-extension", frameId: 0, tab: { id: 7, url: "https://chatgpt.com/c/example" } }, resolve));
   assert.equal(result.ok, true);
