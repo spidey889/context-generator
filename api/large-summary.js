@@ -241,7 +241,7 @@ async function handleValidated(req, res, validation, providerLog, trace) {
   const enabled = routing.eligible(totalChars);
   const ticket = enabled && routing.readTicket(accept, totalChars, secret);
   let selection = enabled ? ticket || routing.fallback() : null;
-  if (selection) profile = routing.applyRoute(profile, selection);
+  if (selection) profile = routing.applyRoute(profile, selection, totalChars);
   // Part length was checked against the source-specific ceiling in the
   // protocol. Keep the separate merge bound and both wire checks intact.
   if ((!part && conversation.length > 1000000) || Buffer.byteLength(conversation, "utf8") > protocol.MAX_WIRE_BYTES
@@ -260,7 +260,7 @@ async function handleValidated(req, res, validation, providerLog, trace) {
     // all topics. Never classify a fragment or retry a failed routing request.
     if (enabled && !ticket && !part && !accept.includes("cap-route=") && Number(req.query?.cc_try || 1) === 1) {
       selection = await routing.decide(routing.decisionSample(conversation), controller.signal);
-      profile = routing.applyRoute(profile, selection);
+      profile = routing.applyRoute(profile, selection, totalChars);
     }
     recordUnavailable();
     const modelsTried = [], providerTimes = { openrouterMs: 0, tokenharborMs: 0 };

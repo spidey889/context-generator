@@ -7,6 +7,18 @@ const {
   getSummaryContentRejectionReason,
 } = require("../api/summarize").__test;
 
+test("both handoffs use the original size for the reminder after a short fragment", () => {
+  const { applyRoute } = require("../backend/summary-routing");
+  for (const promptVersion of ["mixed_v2", "coding_v2"]) {
+    for (const [size, expected] of [[1_000_000, false], [1_000_001, true], [4_000_000, true], [4_000_001, false]]) {
+      const profile = applyRoute(getSummaryProfile("x".repeat(50000)), { promptVersion }, size);
+      const messages = getInitialSummaryMessages("fragment", profile);
+      assert.equal(JSON.parse(messages[1].content).conversation, "fragment");
+      assert.equal(messages[2]?.content.includes("Do not sacrifice important details for brevity") ?? false, expected);
+    }
+  }
+});
+
 test("all generated profiles preserve provider templates without fictional example facts", () => {
   for (const length of [1201, 8001, 60001, 210001]) {
     const profile = getSummaryProfile("x".repeat(length));

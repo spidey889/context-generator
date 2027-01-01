@@ -1066,6 +1066,7 @@ test("4M worker samples once and reuses the Google choice for all signed parts a
   assert.equal(tickets.size, 1);
   assert.match([...tickets][0], /cap-route=/);
   assert.ok(generations.every(b => b.messages.length === 3 && b.max_tokens === 16000));
+  assert.ok(generations.every(b => b.messages[2].content.includes("Review the beginning, middle and end")));
   assert.equal(result.timing.backend.promptVersion, "coding_v2");
   assert.equal(result.timing.backend.classification.confidenceBps, 9800);
 });

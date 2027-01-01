@@ -9,6 +9,7 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 ### Route 1M through 4M summaries by task
 
 - Kept V1 for other sizes and rollback. Replaced fixed word guidance in this range with a 16K output allowance. High-confidence coding chats use a shorter OpenCode-inspired handoff after the transcript. Other chats and decision failures use mixed V2.
+- Added a reminder after the transcript for both V2 prompts above 1M through 4M, including parts and merges. A synthetic coding benchmark with a more specific reminder improved evidence coverage. The general wording still needs live evaluation.
 - Reuse one Google decision across parts and report the prompt, confidence, time and fallback reason through existing tracking. Updated the privacy notice for excerpt sampling.
 
 ### Track summary quality before changing prompts
