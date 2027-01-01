@@ -1,5 +1,5 @@
 (() => {
-  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2027-01-01-deepseek-history-v383";
+  const CONTENT_SCRIPT_LOAD_ID = "platform-content-2027-01-02-keyed-follow-up-window-v384";
   const SOURCE_JSON_RETRY_DELAY_MS = 2000;
   const INLINE_PILL_SIZE = 36;
   const ownedUiStyleSheets = new Map();
@@ -2052,6 +2052,7 @@
     let requireLandingDepth = null;
     const landing = () => DESTINATION_LANDING_PATHS[destination].includes(path.replace(/\/+$/, "") || "/");
     const localPending = () => Boolean(firstLocalChat && localChatId(path) === firstLocalChat);
+    const startedOnFirstRoute = routeFirstSend && (landing() || localPending());
     const routePhase = () => landing() ? "observing_landing" : requireLandingDepth !== null ? "confirming_first_chat"
       : localPending() ? "observing_provisional" : "observing_saved";
     const events = ["keydown", "click", "submit"];
@@ -2119,7 +2120,8 @@
         } else {
           firstLocalChat = null;
           localPromotionUntil = 0;
-          sendEvidenceUntil = 0;
+          // Keep the bounded first-Send hint for the first keyed paint. A saved
+          // path cannot promote again or renew that hint (see canPromote/onAction).
         }
         path = nextPath;
         nextNavigation = null;
@@ -2193,8 +2195,12 @@
       requireLandingDepth = null;
       phase = routePhase();
       const virtualKeys = chatGpt ? getChatGptVirtualUserKeys(turns) : deepSeek ? getDeepSeekVirtualUserKeys(turns) : null;
+      // The summary and a follow-up can arrive in the same first keyed paint.
+      // Only seed that batch with fresh Send evidence and no previous key anchors.
+      const initialSingle = (count === null || count === 0) && total === 1;
+      const initialBatch = startedOnFirstRoute && hasSendIntent() && !virtualUserOrdinals.size && total >= (count ?? 0) + 1;
       const virtualDepth = virtualUserOrdinals ? getOverlappingUserDepth(virtualUserOrdinals,
-        virtualKeys, (count === null || count === 0) && total === 1) : 0;
+        virtualKeys, initialSingle || initialBatch) : 0;
       const next = Math.max(total, virtualDepth) - 1;
       // History can shrink or remount during edits, retries or virtualization.
       // Count only increased depth, not a new DOM node for an old message.
@@ -6141,10 +6147,9 @@
       first = offset;
     }
     if (first === null) {
-      // Anchor on the single confirmed initial send. Its optimistic key
-      // can be replaced before the first follow-up; never bootstrap a
-      // late six-row window as though it were the full conversation.
-      if (!canSeed || keys.length !== 1) return 0;
+      // An initial single turn can replace its optimistic key. A fresh first
+      // batch can start a lower bound; never guess a missed prefix on reconnect.
+      if (!canSeed) return 0;
       first = 1;
     }
     for (let i = 0; i < keys.length; i++) {
