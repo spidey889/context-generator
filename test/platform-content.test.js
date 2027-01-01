@@ -9439,6 +9439,23 @@ clockTest("DeepSeek native attachment-only drafts block insertion but ordinary c
 });
 
 for (const [platform, host] of [["gemini", "gemini.google.com"], ["grok", "grok.com"], ["deepseek", "chat.deepseek.com"]]) {
+  test(`${platform} retains a visible inline slot across native button loss and navigation`, () => {
+    const f = inlineProviderFixture(platform);
+    const hooks = loadPlatformContent(Object.values(f), host);
+    hooks.document.createElement = () => new FakeElement();
+    const bubble = new FakeElement({ tag: "button", attrs: { id: "context-generator-bubble" } });
+    assert.equal(hooks.mountProviderInlineButton(bubble, f.input), true);
+    for (const button of [f.attach, f.anchor, f.action]) button.setAttribute("data-display", "none");
+    assert.equal(hooks.findProviderInlineToolbar(f.input), null);
+    assert.equal(hooks.invalidateInlinePicker(), false);
+    hooks.window.location.pathname = "/next";
+    assert.equal(hooks.invalidateInlinePicker(), true);
+    assert.equal(hooks.mountProviderInlineButton(bubble, f.input), true);
+    assert.equal(bubble.parentElement, f.slot);
+    f.slot.setAttribute("data-display", "none");
+    assert.equal(hooks.mountProviderInlineButton(bubble, f.input), false);
+  });
+
   test(`${platform} mounts beside its native controls and reuses the pill after remount`, () => {
     const f = inlineProviderFixture(platform), next = inlineProviderFixture(platform);
     const hooks = loadPlatformContent(Object.values(f), host);

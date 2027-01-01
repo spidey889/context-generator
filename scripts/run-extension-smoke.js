@@ -3610,6 +3610,23 @@ async function run() {
         assert.equal(await session.evaluate(`getComputedStyle(window.__providerPill).position==='static'
           && window.__providerPill.nextElementSibling===window.__providerAnchor`),true,`${platform} duplicate controls must not force fallback.`);
         await session.evaluate(`window.__providerExtras.forEach(n=>n.remove())`);
+        const selector = {
+          gemini: ".trailing-actions-wrapper button:not(#context-generator-bubble)",
+          grok: "[data-testid=attach-button]",
+          deepseek: ".ds-button--circle"
+        }[platform];
+        const stayedInline = await session.evaluate(`(async () => {
+          const pill=window.__providerPill, slot=pill.parentElement;
+          const buttons=[...document.querySelectorAll('${selector}')];
+          if (!buttons.length) return false;
+          for (const display of ["none", "", "none", ""]) {
+            buttons.forEach(button=>button.style.display=display);
+            await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+            if (pill.parentElement!==slot || getComputedStyle(pill).position!=='static' || pill.offsetWidth!==36) return false;
+          }
+          return true;
+        })()`);
+        assert.ok(stayedInline, `${platform} must stay inline when native buttons disappear`);
         await session.evaluate(`(() => {
           window.__providerHiddenGroup=document.querySelector('[data-context-generator-provider-inline="controls"]');
           window.__providerHiddenGroup.style.display='none';
