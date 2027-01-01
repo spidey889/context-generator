@@ -101,7 +101,9 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
           // The decision sample precedes the batch and has no part or final phase.
           if (req.query.cc_route === "1") {
             routeRequests++;
-            if (failTransport) { res.destroy(); return; }
+            // A reset before headers can replay the POST on a reused browser socket.
+            // Reject routing once and reserve the transport failure for the parts.
+            if (failTransport) return res.status(503).json({ code: "service_busy" });
             return await largeHandler(req, res);
           }
           requests.push(req.body);
@@ -119,10 +121,12 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
           bodyInterrupted = true;
           // Send valid headers/control, then cut the actual browser body read.
           // Even a received result is untrusted until the NDJSON stream ends.
-          res.writeHead(200, { "Content-Type": "application/x-ndjson" });
-          res.flushHeaders();
-          res.write('{"type":"reset"}\n{"type":"result","data":{"summary":"PRIVATE_INCOMPLETE_RESULT","receipt":"invalid"}}\n',
-            () => setTimeout(() => res.destroy(), 100));
+          const partial = '{"type":"reset"}\n{"type":"result","data":{"summary":"PRIVATE_INCOMPLETE_RESULT","receipt":"invalid"}}\n';
+          // Deliver the result before truncating the stream. A hard reset during
+          // concurrent uploads can discard the queued bytes on a busy runner.
+          res.writeHead(200, { "Content-Type": "application/x-ndjson",
+            "Content-Length": Buffer.byteLength(partial) + 1, Connection: "close" });
+          res.write(partial, () => setTimeout(() => res.end(), 1000));
           return;
         }
         return await largeHandler(req, res);
