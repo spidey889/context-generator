@@ -1480,9 +1480,17 @@ async function flushTelemetryOutbox() {
           || (entry.payload.last_stage === "paste_started" && pendingPasteObserved(entry.payload.diagnostics))));
       const diagnostics = await readTelemetryDiagnostics();
       if (!outbox.length) return null;
-      if (currentTelemetryRetry(diagnostics)?.nextAttemptAt > Date.now()) {
-        await chrome.alarms.create(TELEMETRY_RETRY_ALARM, { when: diagnostics.retry.nextAttemptAt });
+      const retry = currentTelemetryRetry(diagnostics);
+      if (retry?.nextAttemptAt > Date.now()) {
+        await chrome.alarms.create(TELEMETRY_RETRY_ALARM, { when: retry.nextAttemptAt });
         return false;
+      }
+      if (retry?.lastAttemptId) {
+        // Spend the already-due retry on the next transfer, not always the
+        // same head. Counts/ratings must not jump ahead of their transfer.
+        const transfers = outbox.filter(entry => telemetryDeliveryPriority(entry.payload) >= 0);
+        const last = transfers.findIndex(entry => entry.payload.attempt_id === retry.lastAttemptId);
+        if (last !== -1) return transfers[(last + 1) % transfers.length];
       }
       return outbox.reduce((selected, entry) => !selected || telemetryDeliveryPriority(entry.payload) > telemetryDeliveryPriority(selected.payload)
         ? entry : selected, null);
@@ -1535,7 +1543,7 @@ async function flushTelemetryOutbox() {
         });
         continue;
       }
-      await enqueueTelemetryWork(() => scheduleTelemetryRetry(result));
+      await enqueueTelemetryWork(() => scheduleTelemetryRetry(result, next.payload.attempt_id));
       return;
     }
 
@@ -1736,14 +1744,14 @@ function currentTelemetryRetry(diagnostics) {
   return retry && (retry.deliveryScope ?? "production") === TELEMETRY_DELIVERY_SCOPE ? retry : null;
 }
 
-async function scheduleTelemetryRetry(result) {
+async function scheduleTelemetryRetry(result, lastAttemptId) {
   const diagnostics = await readTelemetryDiagnostics();
   const failures = Math.min(12, (currentTelemetryRetry(diagnostics)?.failures || 0) + 1);
   const base = result.kind === "configuration" ? TELEMETRY_CONFIG_RETRY_BASE_MS : TELEMETRY_RETRY_BASE_MS;
   const exponential = Math.min(TELEMETRY_RETRY_MAX_MS, base * 2 ** (failures - 1));
   const delayMs = Math.min(TELEMETRY_RETRY_MAX_MS, Math.max(result.retryAfterMs || 0, exponential * (0.75 + Math.random() * 0.5)));
   const nextAttemptAt = Date.now() + Math.max(TELEMETRY_RETRY_BASE_MS, Math.round(delayMs));
-  diagnostics.retry = { failures, nextAttemptAt, kind: result.kind, ...(result.status ? { httpStatus: result.status } : {}),
+  diagnostics.retry = { failures, nextAttemptAt, lastAttemptId, kind: result.kind, ...(result.status ? { httpStatus: result.status } : {}),
     ...(TELEMETRY_DELIVERY_SCOPE ? { deliveryScope: TELEMETRY_DELIVERY_SCOPE } : {}) };
   await chrome.storage.local.set({ [TELEMETRY_DIAGNOSTICS_STORAGE_KEY]: diagnostics });
   await recordTelemetryDiagnostic(result.kind === "configuration" ? "configuration_retry" : "transient_retry", null, result);

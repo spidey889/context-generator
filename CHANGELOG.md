@@ -6,6 +6,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-01
 
+### Give unrelated transfer reports a turn after a retry (#425)
+
+- Two synthetic transfers showed that a repeated 503 for the first could keep the second off the wire.
+- On a due retry, the worker now tries the next eligible transfer. The failed report stays queued.
+- The worker remembers its place across restarts. Counts and ratings still wait behind transfers.
+- The whole queue still observes the existing backoff and Retry-After; an outage gets no early probes.
+- Offline tests cover an unrelated transfer being accepted and a shared rate limit blocking all three test transfers.
+
 ### Reject a doubled summary during paste verification (#162)
 
 - A synthetic destination returned two complete summaries after one write. CapContext incorrectly marked that draft ready.

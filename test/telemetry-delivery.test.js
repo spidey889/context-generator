@@ -1113,6 +1113,61 @@ test("temporary failures back off durably across restart, honor Retry-After, and
   assert.equal(shared.local[DIAGNOSTICS].retry, undefined);
 });
 
+test("a retryable report does not starve a later transfer across worker restart", async () => {
+  const shared = profile({ [INSTALL]: id(999) });
+  const sent = [];
+  let recovered = false;
+  const relay = async (_url, options) => {
+    const { attempt_id } = JSON.parse(options.body);
+    sent.push(attempt_id);
+    return attempt_id === id(1) && !recovered ? rejection(503, "temporary") : success();
+  };
+  const terminal = n => event(n, { status: "succeeded", lastStage: "completed" });
+  const first = worker(relay, shared);
+  await first.settled();
+  await first.ack(terminal(1));
+  await first.settled();
+  await first.ack(terminal(2));
+  await first.settled();
+  const restarted = worker(relay, shared);
+  await restarted.settled();
+  assert.deepEqual(sent, [id(1)], "new work and restart honor the existing global delay");
+  await restarted.retry();
+  assert.deepEqual(sent, [id(1), id(2), id(1)], "B can commit even while A still fails");
+  assert.deepEqual(shared.local[OUTBOX].map(e => e.payload.attempt_id), [id(1)]);
+  recovered = true;
+  await restarted.retry();
+  assert.deepEqual(sent, [id(1), id(2), id(1), id(1)]);
+  assert.deepEqual(shared.local[OUTBOX], []);
+});
+
+test("shared service failures get one rotating transfer per backoff, never an early probe", async () => {
+  const shared = profile({ [INSTALL]: id(999) });
+  const sent = [];
+  const bg = worker(async (_url, options) => {
+    sent.push(JSON.parse(options.body).attempt_id);
+    return rejection(429, "rate_limited", "120");
+  }, shared);
+  await bg.settled();
+  for (const n of [1, 2, 3]) {
+    await bg.ack(event(n, { status: "succeeded", lastStage: "completed" }));
+    await bg.settled();
+  }
+  for (const expected of [id(2), id(3), id(1)]) {
+    const before = sent.length;
+    const due = shared.local[DIAGNOSTICS].retry.nextAttemptAt;
+    assert.ok(due >= bg.clock.now + 120000);
+    bg.clock.now = due - 1;
+    bg.listeners.alarm({ name: "retry-transfer-telemetry" });
+    await bg.settled();
+    assert.equal(sent.length, before);
+    await bg.retry();
+    assert.equal(sent.length, before + 1);
+    assert.equal(sent.at(-1), expected);
+  }
+  assert.equal(shared.local[OUTBOX].length, 3, "none acknowledged during the outage");
+});
+
 test("configuration failures pause delivery longer and retry delay stays bounded", async () => {
   const background = worker(async () => rejection(503, "telemetry_unavailable", "999999"));
   await background.settled();
