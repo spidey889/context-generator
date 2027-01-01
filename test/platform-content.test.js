@@ -10397,7 +10397,13 @@ test("follow-up totals start at confirmed send, exclude edits, and go past ten o
   editor.value = "";
   t.mock.timers.tick(500);
   assert.equal(reports.length, 1);
-  for (let n = 1; n <= 9; n++) send("same follow-up");
+  send("same follow-up");
+  hooks.setVisibility("hidden");
+  t.mock.timers.tick(100);
+  hooks.setVisibility("visible");
+  hooks.maybeShowFeedback(editor);
+  assert.equal(claims.length, 0, "return after one follow-up must not prompt");
+  for (let n = 2; n <= 9; n++) send("same follow-up");
   assert.equal(claims.length, 0);
   send("same follow-up");
   assert.equal(claims.length, 1);
@@ -10625,50 +10631,6 @@ test("follow-up totals recognize ChatGPT's live exact user-message wrappers once
   hooks.dispatchReload();
 });
 
-test("a previously visible tab returning after success reserves the notice during its claim", async t => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
-  const claims = [];
-  const hooks = loadPlatformContent([editor], "chatgpt.com", {
-    storageGet: async key => ({ [key]: { ready: true, attempt: "first", since: Date.now() } }),
-    runtimeSendMessage: message => { claims.push(message); return { ok: false }; }
-  });
-  hooks.maybeShowFeedback(editor);
-  await Promise.resolve();
-  t.mock.timers.tick(10);
-  hooks.setVisibility("hidden");
-  t.mock.timers.tick(100);
-  hooks.setVisibility("visible");
-  assert.equal(claims[0]?.type, "CLAIM_SUMMARY_FEEDBACK");
-  assert.equal(hooks.showUserNotice({ id: "a".repeat(64), message: "Other notice" }), false);
-});
-
-test("feedback waits through the landing transition and asks on a later chat visit", async t => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  for (const next of ["route", "return"]) {
-    const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea" } });
-    const claims = [];
-    const hooks = loadPlatformContent([editor], "chatgpt.com", {
-      visibilityState: "hidden",
-      storageGet: async key => ({ [key]: { ready: true, attempt: "first", since: Date.now() } }),
-      runtimeSendMessage: message => { claims.push(message); return { ok: false }; }
-    });
-    hooks.maybeShowFeedback(editor);
-    await Promise.resolve();
-    t.mock.timers.tick(100);
-    hooks.setVisibility("visible");
-    hooks.navigate("/c/original");
-    hooks.maybeShowFeedback(editor);
-    assert.equal(claims.length, 0);
-    if (next === "route") hooks.navigate("/c/next");
-    else { hooks.setVisibility("hidden"); hooks.setVisibility("visible"); }
-    hooks.maybeShowFeedback(editor);
-    assert.equal(claims.length, 1);
-    assert.equal(claims[0].transferId, "first");
-    assert.equal(claims[0].tenth, false);
-  }
-});
-
 test("follow-up window starts with send, closes at 24 hours and requires consent", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.now() });
   const day = 86400000;
@@ -10795,11 +10757,11 @@ clockTest("follow-up counter survives ChatGPT's first route before its settled w
 });
 
 clockTest("follow-up counter recognizes DeepSeek's live user-only wrapper after the first route", async t => {
-  for (const mode of ["route-first", "recognized-send", "other-chat", "late-eligibility"]) {
+  for (const mode of ["route-first", "recognized-send", "other-chat", "late-eligibility", "late-after-leaving"]) {
     const editor = new FakeElement({ tag: "textarea" });
     const elements = [editor], counts = [], claims = [];
     const feedbackKey = "context-generator-summary-feedback-v1";
-    const state = { attempt: "deepseek-current", since: Date.now(), ready: mode !== "late-eligibility" };
+    const state = { attempt: "deepseek-current", ready: !mode.startsWith("late-") };
     let onFeedbackChange;
     const hooks = loadPlatformContent(elements, "chat.deepseek.com", {
       storageGet: async key => ({ [key]: state }),
@@ -10854,7 +10816,7 @@ clockTest("follow-up counter recognizes DeepSeek's live user-only wrapper after 
       send(); t.mock.timers.tick(600);
       if (mode !== "other-chat") {
         assert.equal(counts.at(-1), n, mode);
-        assert.equal(claims.length, n === 10 && mode !== "late-eligibility" ? 1 : 0, mode);
+        assert.equal(claims.length, n === 10 && !mode.startsWith("late-") ? 1 : 0, mode);
       }
     }
     if (mode === "other-chat") assert.deepEqual(counts, []);
@@ -10866,6 +10828,10 @@ clockTest("follow-up counter recognizes DeepSeek's live user-only wrapper after 
       assert.equal(claims[0].tenth, true);
     }
     hooks.navigate("/a/chat/s/unrelated");
+    if (mode === "late-after-leaving") {
+      onFeedbackChange({ [feedbackKey]: { newValue: { ...state, ready: true } } }, "local");
+      assert.equal(claims.length, 0, "late approval must not ask in a different chat");
+    }
     send(); t.mock.timers.tick(600);
     assert.equal(counts.at(-1), mode === "other-chat" ? undefined : 10);
     hooks.dispatchReload();
@@ -10920,14 +10886,13 @@ clockTest("DeepSeek first transfer does not consume feedback on initial route al
       hooks.setVisibility("hidden");
       t.mock.timers.tick(10);
       hooks.setVisibility("visible");
-      assert.equal(claims.length, 1, "actual later departure and return still qualifies");
-      assert.equal(claims[0].tenth, false);
+      hooks.maybeShowFeedback(editor);
+      assert.equal(claims.length, 0, "return cannot qualify");
     }
     if (mode === "genuine-route") {
       hooks.navigate("/a/chat/s/different");
       hooks.maybeShowFeedback(editor);
-      assert.equal(claims.length, 1, "another saved chat still qualifies");
-      assert.equal(claims[0].tenth, false);
+      assert.equal(claims.length, 0, "another saved chat cannot qualify");
     }
     hooks.dispatchReload();
   }

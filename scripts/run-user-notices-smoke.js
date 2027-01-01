@@ -45,9 +45,10 @@ async function run() {
   let child, page, worker;
   try {
     const extension = await createSmokeExtension(temp, origin);
-    // Inspect the closed root only in this disposable profile.
+    // Observe a synthetic transferred chat and inspect its UI only in this disposable profile.
     const file = path.join(extension, "platform-content.js");
     await fs.writeFile(file, (await fs.readFile(file, "utf8"))
+      .replace('  function feedbackChanged(', '  window.__capSmokeWatchFollowUps = watchFollowUps;\n  function feedbackChanged(')
       .replace('globalThis.chrome?.i18n?.getUILanguage?.()', '(location.hash === "#ru" ? "ru-RU" : "es")')
       .replace('host.attachShadow({ mode: "closed" })', 'host.attachShadow({ mode: "open" })'));
     const profile = path.join(temp, "profile");
@@ -137,16 +138,32 @@ async function run() {
     const reply = await page.evaluate('chrome.runtime.sendMessage({type:"CHECK_USER_NOTICES"})', context);
     assert.equal(reply.shown, false);
     assert.equal(await page.evaluate('document.getElementById("context-generator-error-overlay")?.style.display === "flex"'), false);
-    // Seed the acknowledged first success just before a fresh visit.
-    const attempt = "33333333-3333-4333-8333-333333333333";
-    for (const action of ["dismiss", "expire", "rate"]) {
+    const starsSelector = "#context-generator-feedback-stars button";
+    async function earnFeedback(transfer) {
       await worker.evaluate(`chrome.storage.local.set({"context-generator-summary-feedback-v1":{
-        attempt:"${attempt}",since:Date.now(),ready:true,scope:TELEMETRY_DELIVERY_SCOPE}})`);
-      previousContext = context;
+        attempt:${JSON.stringify(transfer)},ready:true,scope:TELEMETRY_DELIVERY_SCOPE}})`);
+      const oldContext = context;
       await page.call("Page.reload");
-      context = await waitFor(() => { const id = page.getExtensionContextId(); return id !== previousContext && id; }, "feedback visit");
+      context = await waitFor(() => { const id = page.getExtensionContextId(); return id !== oldContext && id; }, "new feedback context");
+      await waitFor(() => page.evaluate('typeof window.__capSmokeWatchFollowUps === "function"', context), "follow-up observer");
+      await page.evaluate(`window.__capSmokeWatchFollowUps(${JSON.stringify(transfer)})`, context);
+      const addTurns = n => page.evaluate(`for (let i=0;i<${n};i++) {
+        const turn=document.createElement("div"); turn.className="ds-message d29f3d7d";
+        turn.textContent="Synthetic user message"; document.body.appendChild(turn);
+      }`);
+      await addTurns(10); // The pasted summary plus nine follow-ups.
+      await waitFor(() => page.evaluate('window.__contextGeneratorFollowUpStatus?.().observed === 9', context), "nine follow-ups");
+      assert.equal(await page.evaluate(`document.querySelectorAll("${starsSelector}").length`), 0, "no stars after a return or nine follow-ups");
+      await addTurns(1);
+      await waitFor(() => page.evaluate(`document.querySelectorAll("${starsSelector}").length === 5`), "stars after ten follow-ups");
+    }
+    const attempt = "33333333-3333-4333-8333-333333333333";
+    for (const [action, transfer] of [
+      ["dismiss", "11111111-3333-4333-8333-333333333333"],
+      ["expire", "22222222-3333-4333-8333-333333333333"], ["rate", attempt]
+    ]) {
+      await earnFeedback(transfer);
       const stars = "#context-generator-error-text button";
-      await waitFor(() => page.evaluate(`document.querySelectorAll("${stars}").length === 5`), "five feedback stars");
       assert.deepEqual(await page.evaluate(appearance), baseline);
       assert.equal(await page.evaluate('document.getElementById("context-generator-error-text").firstChild.textContent'), "How helpful was your summary?");
       if (action === "rate") {
@@ -183,13 +200,8 @@ async function run() {
     for (const action of ["skip", "submit"]) {
       const before = ratings.length;
       const transfer = action === "skip" ? "44444444-4444-4444-8444-444444444444" : "55555555-5555-4555-8555-555555555555";
-      await worker.evaluate(`chrome.storage.local.set({"context-generator-summary-feedback-v1":{
-        attempt:"${transfer}",since:Date.now(),ready:true,scope:TELEMETRY_DELIVERY_SCOPE}})`);
-      previousContext = context;
       if (action === "submit") await page.evaluate('location.hash = "ru"');
-      await page.call("Page.reload");
-      context = await waitFor(() => { const id = page.getExtensionContextId(); return id !== previousContext && id; }, "new reasons context");
-      await waitFor(() => page.evaluate('document.querySelectorAll("#context-generator-feedback-stars button").length === 5'), "fresh prompt");
+      await earnFeedback(transfer);
       await dispatchTrustedFixtureInput(page, { selector: "#context-generator-feedback-stars button:nth-child(2)" });
       await waitFor(() => ratings.length === before + 1, "stars saved before reasons");
       assert.deepEqual(ratings[before], { attempt_id: transfer, install_id: installId, rating: 2 });
