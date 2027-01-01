@@ -13950,7 +13950,10 @@
     const mount = isClaude ? claudeInlineMount : currentPlatform.id === "chatgpt" ? chatGptInlineMount : providerInlineMount;
     // A fallback picker has no inline owner to invalidate on ordinary updates.
     if (!toolbar && !mount) return false;
-    if (!toolbar && !isClaude && mount.pathname === window.location.pathname &&
+    // An open picker belongs to the chat where it opened, even if a transient
+    // toolbar gap left mount.pathname on the previous chat (or remount updated it).
+    const ownerPathname = destinationSheetPathname ?? mount?.pathname;
+    if (!toolbar && !isClaude && ownerPathname === window.location.pathname &&
         (currentPlatform.id === "chatgpt" ? ownsVisibleChatGptSlot : ownsVisibleProviderSlot)(mount, input, mount.bubble)) return false;
     // Other inline pickers retain editor ownership. Claude's active picker
     // reaches this path only after its chat changes or explicit dismissal.
@@ -13962,7 +13965,7 @@
       mount.slot !== toolbar.slot || mount.anchor !== toolbar.anchor || mount.modelBranch !== toolbar.modelBranch ||
       mount.surface !== toolbar.surface || mount.row !== toolbar.row || mount.dock !== toolbar.dock || mount.editorContainer !== toolbar.editorContainer ||
       (isClaude && (mount.host !== toolbar.host || mount.editorBranch !== toolbar.editorBranch || mount.actions !== toolbar.actions)) ||
-      mount.pathname !== window.location.pathname;
+      ownerPathname !== window.location.pathname;
     if (changed) {
       hideDestinationSheet({ restoreFocus: false });
       return true;
