@@ -72,7 +72,7 @@ function loadBaseline(ref) {
     // Older refs lack those files; avoid archiving the full extension and its
     // large media.
     const shared = execFileSync("git", ["ls-tree", "--name-only", ref, "--",
-      "extension/transfer-diagnostics.js", "extension/summary-request-limits.js"],
+      "backend/summary-routing.js", "extension/transfer-diagnostics.js", "extension/summary-request-limits.js"],
       { cwd: root, encoding: "utf8" }).trim().split(/\r?\n/).filter(Boolean);
     const optional = execFileSync("git", ["ls-tree", "--name-only", ref, "--", "config", "lib"],
       { cwd: root, encoding: "utf8" }).trim().split(/\r?\n/).filter(Boolean);
