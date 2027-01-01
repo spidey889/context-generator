@@ -65,6 +65,18 @@ function getBrowserChecks(extended = false, pasteRecovery = false) {
   ]);
 }
 
+// Front-load real timer waits so they overlap the CPU-heavy transfer fixtures.
+// Unlisted cases stay in the other group, including optional recovery checks.
+function selectBrowserChecks(checks, group) {
+  if (group === undefined) return checks;
+  const long = ["handoff-copy", "user-notices", "deepseek-many-files",
+    "dom-telemetry", "handoff-palette", "large-transfer"];
+  if (group === "long") return checks.filter(item => long.includes(item.id))
+    .sort((a, b) => long.indexOf(a.id) - long.indexOf(b.id));
+  if (group === "regular") return checks.filter(item => !long.includes(item.id));
+  throw new Error("Unknown browser check group: " + group);
+}
+
 function childEnvironment(check, directory, inherited = process.env) {
   // Each old workflow step had a fresh scenario environment. Never leak another
   // fixture's flags, assertion timeout override or live-telemetry opt-in into CI.
@@ -220,7 +232,8 @@ async function main() {
   let results;
   let resourceSummary;
   try {
-    results = await runChecks(getBrowserChecks(process.env.CI_EXTENDED_BROWSER_CHECKS === "true", process.env.CI_PASTE_RECOVERY === "true"),
+    const checks = getBrowserChecks(process.env.CI_EXTENDED_BROWSER_CHECKS === "true", process.env.CI_PASTE_RECOVERY === "true");
+    results = await runChecks(selectBrowserChecks(checks, process.env.CI_BROWSER_GROUP),
       async (item, index) => {
         peakActive = Math.max(peakActive, ++active);
         try { return await runCheck(item, index, { signal: controller.signal }); }
@@ -252,4 +265,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });
-module.exports = { BROWSER_SLOTS, getBrowserChecks, childEnvironment, runCheck, runChecks };
+module.exports = { BROWSER_SLOTS, getBrowserChecks, selectBrowserChecks, childEnvironment, runCheck, runChecks };

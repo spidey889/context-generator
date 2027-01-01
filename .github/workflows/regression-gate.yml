@@ -25,13 +25,16 @@ permissions:
   contents: read
 
 jobs:
-  regression-gate:
-    name: Offline checks
+  scope:
+    name: Select offline checks
+    outputs:
+      mode: ${{ steps.scope.outputs.mode }}
+      paste_recovery: ${{ steps.scope.outputs.paste_recovery }}
     if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     concurrency:
-      group: offline-${{ github.ref }}
+      group: offline-scope-${{ github.ref }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v6
@@ -49,63 +52,80 @@ jobs:
         run: |
           git diff --check "$CI_BASE_SHA" "$GITHUB_SHA"
           node --test test/ci-scope.test.js test/license.test.js
+
+  full:
+    needs: scope
+    if: needs.scope.outputs.mode != 'light'
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [code, long, regular]
+    name: Regression (${{ matrix.group }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    concurrency:
+      group: offline-${{ matrix.group }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
       - name: Install locked test dependencies
-        if: steps.scope.outputs.mode != 'light'
         run: npm ci --no-audit --no-fund
-      - name: Code and SQL checks alongside Brave installation
-        if: steps.scope.outputs.mode != 'light'
-        shell: bash
+      - name: Code checks
+        if: matrix.group == 'code'
+        run: npm test
+      - name: Long capture regressions
+        if: matrix.group == 'code'
+        run: npm run test:slow
+      - name: SQL and telemetry contracts
+        if: matrix.group == 'code'
+        run: timeout --kill-after=5s 300s node scripts/check-verified-telemetry-db.js
+      - name: Install Brave
+        if: matrix.group != 'code'
+        timeout-minutes: 2
         run: |
-          mkdir -p .test-artifacts/ci-setup
-          # Independent setup only: preserve test order and wait for both exits.
-          (
-            set -e
-            echo "Running deterministic tests"
-            npm test
-            echo "Running long capture regressions"
-            npm run test:slow
-            echo "Replaying SQL and verifying telemetry contracts"
-            timeout --kill-after=5s 300s node scripts/check-verified-telemetry-db.js
-          ) > .test-artifacts/ci-setup/code.log 2>&1 &
-          checks_pid=$!
-
-          install_status=0
-          timeout --kill-after=5s 120s bash -e -o pipefail -c '
-            sudo curl --connect-timeout 10 --max-time 30 --retry 2 --retry-max-time 60 -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
-            sudo curl --connect-timeout 10 --max-time 30 --retry 2 --retry-max-time 60 -fsSLo /etc/apt/sources.list.d/brave-browser-release.sources https://brave-browser-apt-release.s3.brave.com/brave-browser.sources
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends brave-browser xvfb
-          ' > .test-artifacts/ci-setup/brave-install.log 2>&1 || install_status=$?
-
-          checks_status=0
-          wait "$checks_pid" || checks_status=$?
-          echo "::group::Code and SQL checks"
-          cat .test-artifacts/ci-setup/code.log
-          echo "::endgroup::"
-          echo "::group::Brave installation"
-          cat .test-artifacts/ci-setup/brave-install.log
-          echo "::endgroup::"
-          if (( checks_status != 0 || install_status != 0 )); then
-            echo "::error::Code/SQL exit: $checks_status; Brave installation exit: $install_status"
-            exit 1
-          fi
+          sudo curl --connect-timeout 10 --max-time 30 --retry 2 --retry-max-time 60 -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
+          sudo curl --connect-timeout 10 --max-time 30 --retry 2 --retry-max-time 60 -fsSLo /etc/apt/sources.list.d/brave-browser-release.sources https://brave-browser-apt-release.s3.brave.com/brave-browser.sources
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends brave-browser xvfb
       - name: Brave fixtures on isolated displays
-        if: steps.scope.outputs.mode != 'light'
+        if: matrix.group != 'code'
         env:
+          CI_BROWSER_GROUP: ${{ matrix.group }}
           CI_EXTENDED_BROWSER_CHECKS: ${{ inputs.extended_browser_checks }}
-          CI_PASTE_RECOVERY: ${{ steps.scope.outputs.paste_recovery }}
+          CI_PASTE_RECOVERY: ${{ needs.scope.outputs.paste_recovery }}
         run: node scripts/run-ci-browser-checks.js
       - name: Browser failure screenshots and logs
-        if: failure() && !cancelled()
+        if: failure() && !cancelled() && matrix.group != 'code'
         uses: actions/upload-artifact@v4
         with:
-          name: browser-smoke-failure
-          path: |
-            .test-artifacts/browser-smoke/
-            .test-artifacts/ci-setup/
+          name: browser-smoke-failure-${{ matrix.group }}
+          path: .test-artifacts/browser-smoke/
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 7
+
+  # Keep the single required check. Only a verified light change may skip full CI.
+  regression-gate:
+    name: Offline checks
+    needs: [scope, full]
+    if: always() && github.event_name != 'schedule'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require every selected check
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          MODE: ${{ needs.scope.outputs.mode }}
+          FULL: ${{ needs.full.result }}
+        run: |
+          test "$SCOPE" = success
+          case "$MODE:$FULL" in
+            light:skipped|full:success) exit 0 ;;
+            *) echo "::error::Unexpected check result $MODE:$FULL"; exit 1 ;;
+          esac
 
   production-evaluation:
     name: Live production summary check

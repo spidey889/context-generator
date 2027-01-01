@@ -3,8 +3,23 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
-const { BROWSER_SLOTS, getBrowserChecks, childEnvironment, runCheck, runChecks } = require("../scripts/run-ci-browser-checks");
+const { BROWSER_SLOTS, getBrowserChecks, selectBrowserChecks, childEnvironment, runCheck, runChecks } = require("../scripts/run-ci-browser-checks");
 const { startFixtureServer, serveEmptyUserFeedback } = require("../scripts/run-extension-smoke");
+
+test("parallel Brave groups run every selected fixture exactly once with unchanged options", () => {
+  for (const options of [[false, false], [false, true], [true, true]]) {
+    const all = getBrowserChecks(...options);
+    const long = selectBrowserChecks(all, "long");
+    const regular = selectBrowserChecks(all, "regular");
+    assert.equal(long.length, 6);
+    assert.ok(long.every(item => !item.exclusive));
+    assert.deepEqual(regular.filter(item => item.exclusive), all.filter(item => item.exclusive));
+    const byId = (a, b) => a.id.localeCompare(b.id);
+    assert.deepEqual([...long, ...regular].sort(byId), [...all].sort(byId));
+    assert.equal(selectBrowserChecks(all), all);
+  }
+  assert.throws(() => selectBrowserChecks([], "typo"), /Unknown/);
+});
 
 test("regular CI includes the installed emergency-control flow", () => {
   assert.equal(getBrowserChecks(false).find(check => check.id === "remote-controls")?.script,

@@ -4,6 +4,10 @@ Use this guide to trace one transfer in the current source. Start with the sympt
 
 ## Find the failing step
 
+### CI timing and coverage
+
+For full offline runs, GitHub runs code/SQL, the six long Brave fixtures, and the remaining Brave fixtures on three parallel runners. Each Brave runner allows three isolated displays. Native input and the short rendered sweep run alone on their runner. `scripts/run-ci-browser-checks.js` without `CI_BROWSER_GROUP` still runs the entire selected set. The required **Offline checks** job accepts only successful scope selection plus either successful full checks or an intentional lightweight skip. Compare browser wall times by taking the slower group, not their sum.
+
 | Symptom | First question | Code to inspect |
 | --- | --- | --- |
 | Orb missing, toolbar still works | [Is the composer supported and enabled?](#composer-and-controls) | [platform-content.js](extension/platform-content.js) · `findPlatformInput` |

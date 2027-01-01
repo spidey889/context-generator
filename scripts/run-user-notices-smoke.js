@@ -105,7 +105,8 @@ async function run() {
       await fs.writeFile(path.join(output, "user-notice.png"), Buffer.from(shot.data, "base64"));
     }
     console.log("PASS actual fallback Copy confirmation and targeted notice share glass styles, position and transition; literal message, Dismiss only.");
-    await waitFor(() => page.evaluate('document.getElementById("context-generator-error-overlay")?.style.display === "none"', context), "ten-second automatic expiry");
+    // Expiry persists until the next action. No need to query Brave every 120ms.
+    await waitFor(() => page.evaluate('document.getElementById("context-generator-error-overlay")?.style.display === "none"', context), "ten-second automatic expiry", undefined, 500);
     assert.deepEqual(dismissals, [], "Automatic expiry must not log a click.");
     await page.evaluate(`Object.defineProperty(navigator, "clipboard", {configurable:true,value:{writeText:async()=>{}}});
       window.__capSmokeShowRecovery("Synthetic complete carry after a notice", false, true);

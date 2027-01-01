@@ -89,7 +89,7 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
         const chunks = []; for await (const chunk of req) chunks.push(chunk);
         if (req.method === "POST") {
           req.body = JSON.parse(Buffer.concat(chunks)); requests.push(req.body);
-          if (req.body.large.phase === "part") upstreamPartIndices.set(req.body.conversation, req.body.large.index);
+          if (lateTimeoutSmoke && req.body.large.phase === "part") upstreamPartIndices.set(req.body.conversation, req.body.large.index);
         }
         // Reproduce a connection ending before the backend calls any model.
         if (failTransport) { res.destroy(); return; }
@@ -188,15 +188,22 @@ async function scenario(failPart, failTransport = false, interruptedPhase = null
             get('text').textContent.length > 80000) throw new Error('Expected shortened ChatGPT recovery');
         get('full').click();
         if (get('text').textContent !== get('modal').contextGeneratorCopyText) throw new Error('Full preview mismatch');
-        return get('modal').contextGeneratorCopyText;
+        return window.__largeRecovery = get('modal').contextGeneratorCopyText;
       })()`, context);
       assert.ok(recovery?.includes(transcript), "Copy recovery must preserve every source character, including CRLF and surrounding whitespace.");
       // Stub only this isolated world's clipboard to avoid touching the owner's
       // clipboard and verify that the actual Copy button bypasses textarea CRLF normalization.
-      const copied = await source.evaluate(`(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true,
-        value: { writeText(text) { window.__largeCopied = text; return Promise.resolve(); } } });
-        document.getElementById('context-generator-fallback-copy').click(); return window.__largeCopied; })()`, context);
-      assert.equal(copied, recovery);
+      // Compare in Brave so the same 4M/8M string crosses DevTools only once.
+      const copied = await source.evaluate(`(() => {
+        const expected = window.__largeRecovery;
+        delete window.__largeRecovery;
+        let exact = false;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true,
+          value: { writeText(text) { exact = text === expected; return Promise.resolve(); } } });
+        document.getElementById('context-generator-fallback-copy').click();
+        return exact;
+      })()`, context);
+      assert.equal(copied, true, "Copy must preserve the exact full recovery text.");
       if (destination) assert.equal(await destination.evaluate("document.getElementById('prompt-textarea').value"), "", "Never auto-paste the full fallback.");
     } else if (mixed) {
       assert.equal(finals.length, 0);
