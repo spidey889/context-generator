@@ -47,6 +47,8 @@ Backend profiles determine output allowances, not provider priority. Word target
 | Extra-large | 210,001–350,000 | 1,800 | 7,000 | 10,000 + 10,000 |
 | Larger ordinary chats | 350,001–3,000,000 | 1,800 | 10,000 | Not routed to Gemini |
 
+The table lists V1 limits. For 1,000,000 through 4,000,000 total characters, V2 allows 16,000 output tokens per generation, including parts and final consolidation, with no word target. Google Gemini Decision 2 selects the coding prompt at 90% or greater coding confidence. All other outcomes use the mixed prompt. Set SUMMARY_ROUTING_V2=false for V1.
+
 DeepSeek's 8,192 additional reasoning tokens are added to its listed cap. Limits describe the requested generation allowance, not a guarantee that a provider will produce a particular length or faithful summary.
 
 ## Configured order and switches
@@ -65,7 +67,7 @@ For generated summaries of up to 350,000 backend routing characters, routes run 
 
 `OPENROUTER_ENABLED=false` bypasses every OpenRouter model. Enabling a paused candidate requires the exact value `true`; check its availability and data policy first. The main TokenHarbor key uses the first enabled `TOKENHARBOR_MODELS` entry, currently DeepSeek. The backup uses the pinned DeepSeek model, including if the main key is absent; blank or duplicate keys are skipped. With both keys configured, only a verified original transcript above 350,000 characters is eligible for the second credential after an operational failure. There is no picker setting, random model selection, paid substitute or automatic provider model list. Ling and Apodex are retired from current routing; historical Ling/Space Bunny 2 receipts remain valid.
 
-For **350,001–3,000,000 backend routing characters admitted to the ordinary endpoint**, use only enabled OpenRouter NVIDIA once, then the TokenHarbor lane. No Qwen, Gemma, Google or Mistral route runs for these larger inputs. A distinct backup can use the remaining TokenHarbor budget after an eligible primary failure. Through 2M, if neither gateway succeeds, return the exact local carry. Above 2M, a provider-size preflight or explicit context refusal from every available capability lane before answer text can switch the client to signed parts; do not replay the same context refusal with a second key. Other failures keep the transcript in the existing manual-copy recovery. A first-route success uses just one provider request; an eligible backup is another attempt within the same backend request.
+For **350,001–3,000,000 backend routing characters admitted to the ordinary endpoint**, use only enabled OpenRouter NVIDIA once, then the TokenHarbor lane. Only the optional classification sample goes to Google. Qwen, Gemma, Google and Mistral do not generate these summaries. A distinct backup can use the remaining TokenHarbor budget after an eligible primary failure. Through 2M, if neither gateway succeeds, return the exact local carry. Above 2M, a provider-size preflight or explicit context refusal from every available capability lane before answer text can switch the client to signed parts; do not replay the same context refusal with a second key. Other failures keep the transcript in the existing manual-copy recovery. A first-route success uses just one generation request; an eligible backup is another attempt within the same backend request.
 
 `TOKENHARBOR_ENABLED=false` excludes TokenHarbor from multipart requests and from the 2–3M whole-transcript route, even if a key is configured. Ordinary requests through 2M still use the catalog switch above.
 

@@ -31,6 +31,8 @@ function setup(t, fetchImpl) {
   const env = { ...process.env }, originalFetch = global.fetch;
   process.env.TELEMETRY_SIGNING_KEY = secret;
   process.env.OPENROUTER_API_KEY = "test-primary";
+  delete process.env.GEMINI_API_KEY;
+  delete process.env.GEMINI_DECISION_API_KEY;
   delete process.env.TOKENHARBOR_API_KEY;
   delete process.env.TOKENHARBOR_BACKUP_API_KEY;
   delete process.env.TOKENHARBOR_ENABLED;
@@ -258,7 +260,8 @@ test("only a verified complete final consolidation receives one original-transfe
   await handler(request(body), res);
   assert.equal(res.statusCode, 200);
   assert.equal(calls.length, 1);
-  assert.equal(res.body.timing.promptVersion, "v1");
+  assert.equal(res.body.timing.promptVersion, "mixed_v2");
+  assert.equal(res.body.timing.classification.reason, "unavailable");
   assert.equal(res.body.timing.finishReason, "stop");
   assert.match(calls[0].messages[1].content, /Conversation part 1 of 2/);
   assert.match(calls[0].messages[1].content, /Conversation part 2 of 2/);
@@ -830,7 +833,7 @@ test("short last parts and compact final handoffs retain a remote answer allowan
   await handler(request(finalBody()), final);
   assert.equal(final.statusCode, 200);
   assert.equal(requests.length, 2);
-  assert.equal(requests[0].max_tokens, 1900, "A short tail still gets answer tokens.");
+  assert.equal(requests[0].max_tokens, 16000, "Part budgets follow the original eligible chat.");
   assert.ok(requests.every(body => body.reasoning.enabled === false));
   assert.equal(requests[1].max_tokens, 16000, "Compact part summaries must not shrink the original large chat's final answer allowance.");
 });

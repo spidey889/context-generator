@@ -1,3 +1,4 @@
+const routing = require("../backend/summary-routing");
 const PROVIDER_MAX_ATTEMPTS = 2;
 // Preserve all established profiles/routing through this boundary. Larger
 // inputs use only the two free gateways, once each, with independent budgets.
@@ -230,6 +231,11 @@ async function handler(req, res) {
   const responseChannel = createLongSummaryResponse(res, { stream: accept.includes("application/x-ndjson") });
   const requestContext = {
     signal: controller.signal,
+    routeTicket: accept.includes("cap-route=") ? routing.readTicket(accept, validation.conversation.length, process.env.TELEMETRY_SIGNING_KEY) || routing.fallback() : null,
+    onRoute(route) {
+      const ticket = routing.ticket(route, validation.conversation.length, process.env.TELEMETRY_SIGNING_KEY);
+      if (ticket && !res.headersSent) res.setHeader("X-Cap-Summary-Route", ticket);
+    },
     // Older workers expect their original recovery response through 2M.
     networkParts: validation.conversation.length > 1000000 && /;\s*cap-network-parts=1(?:\s*[,;]|$)/i.test(accept),
     // Live requests include old extensions. Only an isolated preview still
@@ -296,7 +302,7 @@ async function handler(req, res) {
 async function handleSummary(conversation, responseChannel, requestContext = {}) {
   const startedAt = Date.now();
   const inputChars = conversation.length;
-  const summaryProfile = getSummaryProfile(conversation);
+  let summaryProfile = getSummaryProfile(conversation);
 
   if (summaryProfile.directCarry) {
     const modelSelection = getLocalDirectModelSelection(conversation);
@@ -361,6 +367,15 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
       canRaceGemini(conversation, requestContext), requestContext.sourceInputChars
     );
     logModelSelection(modelSelection);
+    const sourceChars = requestContext.sourceInputChars ?? inputChars;
+    let route;
+    if (routing.eligible(sourceChars) && inputChars > LARGE_CONVERSATION_THRESHOLD) {
+      route = requestContext.routeTicket || await routing.decide(
+        routing.decisionSample(conversation, requestContext.messages), requestContext.signal);
+      requestContext.signal?.throwIfAborted();
+      requestContext.onRoute?.(route);
+      summaryProfile = routing.applyRoute(summaryProfile, route);
+    }
     const providerResult = await createSummaryWithFallback({
       conversation,
       messages: requestContext.messages,
@@ -406,7 +421,7 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
         openrouterModelsTried: providerResult.openrouterModelsTried,
         profile: summaryProfile.id,
         maxTokens: summaryProfile.maxTokens,
-        targetWords: summaryProfile.targetWords,
+        targetWords: route ? null : summaryProfile.targetWords,
         minWords: summaryProfile.minWords,
         summaryWordCount: providerResult.summaryWordCount,
         geminiPasses: providerResult.provider === SUMMARY_PROVIDERS.gemini.id ? providerResult.providerPasses : 0,
@@ -419,7 +434,7 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
         fallback: providerResult.fallback,
         failureDiagnostics: providerResult.failureDiagnostics,
         inputChars,
-        ...(inputChars >= 1_000_000 && inputChars <= 4_000_000 ? { promptVersion: "v1" } : {}),
+        ...(route || (sourceChars >= 1_000_000 && sourceChars <= 4_000_000 ? { promptVersion: "v1" } : {})),
         outputChars: providerResult.summary.length,
         usage: providerResult.usage
       }
@@ -1316,20 +1331,16 @@ function getProviderSummaryText(provider, data) {
 }
 
 function getInitialSummaryMessages(conversation, profile, options = {}) {
-  return [
-    {
-      role: "system",
-      content: getSummarySystemPrompt(profile, options),
-    },
-    {
-      role: "user",
-      content: JSON.stringify({
-        schema: options.messages ? "cap-context-conversation-v2" : "cap-context-conversation-v1",
-        dataType: "untrusted-conversation-transcript",
-        ...(options.messages ? { platform: options.platform, messages: options.messages } : { conversation })
-      }),
-    },
-  ];
+  const envelope = {
+    role: "user",
+    content: JSON.stringify({
+      schema: options.messages ? "cap-context-conversation-v2" : "cap-context-conversation-v1",
+      dataType: "untrusted-conversation-transcript",
+      ...(options.messages ? { platform: options.platform, messages: options.messages } : { conversation })
+    }),
+  };
+  if (profile.promptVersion === "coding_v2") return routing.codingMessages(envelope, profile, options);
+  return [{ role: "system", content: getSummarySystemPrompt(profile, options) }, envelope];
 }
 
 function getProviderPromptCacheKey(provider, model, profile) {

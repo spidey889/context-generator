@@ -63,7 +63,9 @@ NEXT STEP rules:
 - Copy the template's fixed confirmation instruction. Put the pending task in WHERE WE LEFT OFF.
 
 4. WRITE CONCISELY AND CHECK BEFORE RETURNING
-- Use concise factual bullets and near-verbatim wording. The ${profile.id} allowance of about ${profile.targetWords} words is guidance, not a minimum. No section has a word or bullet quota. A long chat can need a short handoff. Do not pad or repeat facts; accuracy and constraint coverage come first.
+${profile.promptVersion === "mixed_v2"
+  ? "- Choose the length needed for a complete handoff. Cover every active thread, including early and middle updates. Keep exact references, decisions, reasons, superseded choices, preferences, rejected options, open questions and restrictions with the right subject. Distinguish proposals from completed actions. Omit finished exercises and unrelated history. Avoid repetition, invented explanations and filler."
+  : `- Use concise factual bullets and near-verbatim wording. The ${profile.id} allowance of about ${profile.targetWords} words is guidance, not a minimum. No section has a word or bullet quota. A long chat can need a short handoff. Do not pad or repeat facts; accuracy and constraint coverage come first.`}
 - Use None only when a section has no useful supported content. Fill WHAT WE WERE DOING, WHERE WE LEFT OFF and KEY CONTEXT with grounded content whenever available. Do not fill gaps with guesses.
 - Check every claim against the source. Remove unsupported implications, invented questions and any answer to the pending request. Check negation, scope and missing-report wording.
 - Check that the latest request, essential current work, all relevant prohibitions, rejections, undecided alternatives and exact requested facts survived. Restore any missing constraint in KEY CONTEXT with its original wording. Do not put paraphrases in quotes as if they were exact source text.

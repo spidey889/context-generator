@@ -2398,8 +2398,9 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
   const trimmed = preserveFlat ? conversation : conversation?.trim();
   // Ordinarily retain the legacy trimming behavior. At the routing boundary,
   // do not let whitespace alone change which key policy owns the verified chat.
-  const conversationText = inputChars > SUMMARY_LARGE_CONVERSATION_THRESHOLD
-    && trimmed?.length <= SUMMARY_LARGE_CONVERSATION_THRESHOLD ? conversation : trimmed;
+  const crossesRoutingBoundary = inputChars >= 1_000_000 && trimmed?.length < 1_000_000;
+  const conversationText = crossesRoutingBoundary || (inputChars > SUMMARY_LARGE_CONVERSATION_THRESHOLD
+    && trimmed?.length <= SUMMARY_LARGE_CONVERSATION_THRESHOLD) ? conversation : trimmed;
   if (!trimmed || !conversationText || (preserveFlat && !conversationText.trim())) {
     throw Object.assign(new Error("AI conversation text could not be captured."), { diagnosticCode: "capture_dom_failed" });
   }
@@ -2458,7 +2459,7 @@ async function summarizeWithBackend(conversation, transferId = null, deadlineAt 
     const needsParts = !error?.summaryOutputStarted && (capacity || network);
     if (inputChars > 1000000 && needsParts) {
       await checkTransferSource(operation);
-      return summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation);
+      return summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation, error.routeTicket);
     }
     throw error;
   } finally {
@@ -2480,7 +2481,7 @@ function isExpandedSummaryCapacityRefusal(error) {
     && (error.code === "conversation_too_large" || error.code === "request_too_large" || error.contextLengthExceeded === true);
 }
 
-async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation) {
+async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, operation, routeTicket) {
   if (!globalThis.CapLargeTransfer || !isUuid(transferId))
     throw Object.assign(new Error("Large-chat summarization is unavailable."), { code: "summary_failed" });
   const started = nowMs(), stopKeepAlive = startSummaryServiceWorkerKeepAlive();
@@ -2521,6 +2522,12 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
     const telemetry = preparedTelemetry ? { ...preparedTelemetry, character_count: conversation.length } : null;
     checkTransferOperation(operation);
     checkTransferDeadline(deadlineAt);
+    if (conversation.length > 1_000_000 && conversation.length <= 4_000_000 && routeTicket === undefined) {
+      await checkTransferSource(operation);
+      routeTicket = await requestMultipartRoute(conversation, signal, deadlineAt);
+      checkTransferOperation(operation);
+      checkTransferDeadline(deadlineAt);
+    }
     const result = await globalThis.CapLargeTransfer.summarize({ conversation, transferId, signal,
       deadlineAt: deadlineAt || Infinity,
       onProgress(progress) {
@@ -2580,7 +2587,7 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
             const target = SUMMARY_BACKEND_URL.replace(/\/summarize$/, "/large-summary");
             const response = await fetch(requestTelemetry ? target + "?cc_try=" + attempt : target, {
               method: "POST", credentials: "omit", redirect: "error", signal: controller.signal,
-              headers: { ...localPreviewAuthHeaders(SUMMARY_BACKEND_URL.replace(/\/summarize$/, "/large-summary")), "Content-Type": "application/json", "Accept": "application/x-ndjson",
+              headers: { ...localPreviewAuthHeaders(SUMMARY_BACKEND_URL.replace(/\/summarize$/, "/large-summary")), "Content-Type": "application/json", "Accept": "application/x-ndjson" + (routeTicket ? "; cap-route=" + routeTicket : ""),
                 "X-Cap-Context-Client": SUMMARY_CLIENT_HEADER }, body
             });
             responseReceived = true;
@@ -2730,6 +2737,37 @@ async function summarizeLargeWithBackend(conversation, transferId, deadlineAt, o
   } finally { stopKeepAlive(); }
 }
 
+// Keep this opaque server decision in the current transfer only. A failure must
+// not reclassify each part or consume any of the provider retry allowance.
+async function requestMultipartRoute(conversation, signal, deadlineAt) {
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal?.addEventListener("abort", cancel, { once: true });
+  const timer = setTimeout(cancel, Math.min(2000, (deadlineAt || Infinity) - Date.now()));
+  try {
+    signal?.throwIfAborted();
+    const url = SUMMARY_BACKEND_URL.replace(/\/summarize$/, "/large-summary");
+    const sample = globalThis.CapSummaryRequestLimits.decisionSample(conversation);
+    const response = await fetch(url + "?cc_route=1", {
+      method: "POST", credentials: "omit", redirect: "error", signal: controller.signal,
+      headers: { ...localPreviewAuthHeaders(url), "Content-Type": "application/json", "X-Cap-Context-Client": SUMMARY_CLIENT_HEADER },
+      body: JSON.stringify({ totalChars: conversation.length, sample })
+    });
+    const ticket = response.ok && (await response.json()).ticket;
+    return validRouteTicket(ticket) || "mixed";
+  } catch {
+    signal?.throwIfAborted();
+    return "mixed";
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
+function validRouteTicket(value) {
+  return typeof value === "string" && /^[\w-]{1,512}\.[a-f0-9]{64}$/.test(value) ? value : null;
+}
+
 function persistSummaryReceipt(transferId, telemetry, confirmation, signal) {
   // Serialize the receipt before the final report without holding up paste.
   const receiptWrite = enqueueTelemetryWork(async () => {
@@ -2750,17 +2788,19 @@ async function fetchSummaryFromBackend(conversationText, transferId = null, dead
   const responseFailures = [];
   // Do not send the new, most expensive ordinary input again after a lost
   // stream. Existing <=2M callers retain their interrupted-body retry.
+  let routeTicket;
   const maxAttempts = conversationText.length > SUMMARY_LEGACY_MAX_CHARS ? 1 : 2;
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     requestSignal?.throwIfAborted();
     checkTransferDeadline(deadlineAt);
     try {
-      const result = await fetchSummaryFromBackendOnce(conversationText, transferId, deadlineAt, requestSignal, payload, retryDeadlineAt, attempt, responseFailures);
+      const result = await fetchSummaryFromBackendOnce(conversationText, transferId, deadlineAt, requestSignal, payload, retryDeadlineAt, attempt, responseFailures, routeTicket);
       result.timing.attempt = attempt;
       result.timing.summaryMs = Math.round(nowMs() - startedAt);
       return result;
     } catch (error) {
       if (attempt === maxAttempts || error.compressedUpload || conversationText.length > 1000000 || !error.summaryResponseInterrupted) throw error;
+      routeTicket = error.routeTicket;
       // Restart the whole response once, with the same identity and total time
       // budget. Partial output never becomes the completed summary.
     }
@@ -2791,7 +2831,7 @@ async function encodeSummaryUpload(json, conversation, payload, signal) {
   }
 }
 
-async function fetchSummaryFromBackendOnce(conversationText, transferId = null, deadlineAt = null, requestSignal = null, payload = { conversation: conversationText }, retryDeadlineAt = Infinity, attempt = 1, responseFailures = []) {
+async function fetchSummaryFromBackendOnce(conversationText, transferId = null, deadlineAt = null, requestSignal = null, payload = { conversation: conversationText }, retryDeadlineAt = Infinity, attempt = 1, responseFailures = [], routeTicket) {
   checkTransferDeadline(deadlineAt);
   const summaryStartedAt = nowMs();
   const diagnostics = { version: 1, diagnostics_revision: 3, last_operation: "summary_request" };
@@ -2863,13 +2903,16 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
         "Content-Type": compressed ? GZIP_CONTENT_TYPE : "application/json",
         // Existing backends still recognize NDJSON; newer ones can return
         // model metadata once this worker can bind its receipt to the issuer.
-        "Accept": "application/x-ndjson; cap-bound-models=1" + (canSplit ? "; cap-network-parts=1" : ""),
+        "Accept": "application/x-ndjson; cap-bound-models=1" + (canSplit ? "; cap-network-parts=1" : "") + (routeTicket ? "; cap-route=" + routeTicket : ""),
         "X-Cap-Context-Client": SUMMARY_CLIENT_HEADER
       },
       body: requestBody,
       signal: controller.signal
     });
     responseReceived = true;
+    if (conversationText.length >= 1_000_000) {
+      routeTicket = validRouteTicket(response.headers?.get("x-cap-summary-route")) || routeTicket;
+    }
     responseDebug.phase = "response_headers";
     responseDebug.headers_at = new Date().toISOString();
     responseDebug.http_status = response.status;
@@ -2957,6 +3000,7 @@ async function fetchSummaryFromBackendOnce(conversationText, transferId = null, 
       error_code: globalThis.CapTransferDiagnostics?.errorCode(failure, fallback),
       error_origin: responseReceived && (diagnostics.summary_http_status >= 400 || failure.summaryServiceFailure) ? "summary_service" : "background" });
     failure.diagnostics = globalThis.CapTransferDiagnostics?.validate(diagnostics) || null;
+    if (requestSent && conversationText.length >= 1_000_000) failure.routeTicket = routeTicket || "mixed";
     throw failure;
   } finally {
     clearTimeout(timeout);

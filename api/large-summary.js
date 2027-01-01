@@ -1,6 +1,7 @@
 const { waitUntil } = require("@vercel/functions");
 const { applyCorsHeaders, isValidPreflightRequest, isTrustedExtensionRequest, acquireRequestSlot } = require("./request-security");
-const { getHeader } = require("./request-validation");
+const { getHeader, parseBoundedJsonBody } = require("./request-validation");
+const routing = require("../backend/summary-routing");
 const protocol = require("./large-summary-protocol");
 const { createProviderFailureLog, createProviderSkipReporter } = require("./provider-failure-log");
 const { schema: providerFailureSchema } = require("../supabase/functions/_shared/provider-failure");
@@ -98,6 +99,38 @@ function createLargeProviderLog(validation) {
   return { failures, providerFailures, recordFailure, recordSkip };
 }
 
+// A multipart worker has the original transcript, but each provider request
+// sees just one fragment. Decide once before the parallel batch.
+async function decideMultipart(req, res) {
+  const secret = process.env.TELEMETRY_SIGNING_KEY;
+  if (process.env.LARGE_SUMMARY_ENABLED === "false" || !protocol.validSecret(secret))
+    return res.status(503).json({ code: "summary_unavailable" });
+  if (!/^application\/json(?:\s*;|$)/i.test(getHeader(req, "content-type")))
+    return res.status(415).json({ code: "unsupported_content_type" });
+  const parsed = parseBoundedJsonBody(req, 121000, "Route sample");
+  const { totalChars, sample } = parsed.body || {};
+  if (!parsed.ok || !Number.isInteger(totalChars) || totalChars <= 1_000_000 || totalChars > 4_000_000
+    || typeof sample !== "string" || !sample.trim() || sample.length > 20000 || Object.keys(parsed.body).length !== 2)
+    return res.status(400).json({ code: "invalid_schema" });
+  if (!consumeRateLimit(req)) return res.status(429).json({ code: "rate_limited" });
+  const release = acquireRequestSlot({ large: true });
+  if (!release) return res.status(503).json({ code: "service_busy" });
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  res.once?.("close", cancel);
+  try {
+    if (req.aborted || res.destroyed) return;
+    res.setHeader("Cache-Control", "no-store");
+    const route = routing.eligible(totalChars) ? await routing.decide(sample, controller.signal) : null;
+    if (!controller.signal.aborted) return res.status(200).json({ ticket: route ? routing.ticket(route, totalChars, secret) : "" });
+  } catch (error) {
+    if (!controller.signal.aborted) throw error;
+  } finally {
+    res.removeListener?.("close", cancel);
+    release();
+  }
+}
+
 async function handler(req, res) {
   const cors = applyCorsHeaders(req, res);
   if (req.method === "OPTIONS") {
@@ -106,6 +139,7 @@ async function handler(req, res) {
   }
   if (req.method !== "POST") { res.setHeader("Allow", "POST, OPTIONS"); return res.status(405).json({ code: "method_not_allowed", error: "Method not allowed" }); }
   if (!isTrustedExtensionRequest(req)) return res.status(403).json({ code: "client_not_allowed", error: "Request is not from a supported Cap Context client" });
+  if (req.query?.cc_route === "1") return decideMultipart(req, res);
   const validation = protocol.validateRequest(req);
   if (!validation.ok) return res.status(validation.status).json({ code: validation.code, error: validation.error });
   const providerLog = createLargeProviderLog(validation);
@@ -198,10 +232,16 @@ async function handleValidated(req, res, validation, providerLog, trace) {
   // only needs a medium floor so the tiny local-only profile cannot give zero.
   // /summarize's profiles and routing remain unchanged.
   const profileInput = !part ? "x".repeat(350001) : conversation.length < 8001 ? "x".repeat(8001) : conversation;
-  const profile = { ...getSummaryProfile(profileInput), directCarry: false };
+  let profile = { ...getSummaryProfile(profileInput), directCarry: false };
   // Multiple full part summaries can need more space than a single answer.
   // Keep the same word target and reject truncated streams even with this headroom.
   if (!part) profile.maxTokens = 16000;
+  const accept = getHeader(req, "accept");
+  const totalChars = validation.large.totalChars;
+  const enabled = routing.eligible(totalChars);
+  const ticket = enabled && routing.readTicket(accept, totalChars, secret);
+  let selection = enabled ? ticket || routing.fallback() : null;
+  if (selection) profile = routing.applyRoute(profile, selection);
   // Part length was checked against the source-specific ceiling in the
   // protocol. Keep the separate merge bound and both wire checks intact.
   if ((!part && conversation.length > 1000000) || Buffer.byteLength(conversation, "utf8") > protocol.MAX_WIRE_BYTES
@@ -216,6 +256,12 @@ async function handleValidated(req, res, validation, providerLog, trace) {
   const timer = setTimeout(() => { trace.deadline(); controller.abort(); }, REQUEST_TIMEOUT_MS);
   const channel = createLongSummaryResponse(res, { stream: getHeader(req, "accept").includes("application/x-ndjson") });
   try {
+    // Older workers cannot send a sample. Only the verified final merge has
+    // all topics. Never classify a fragment or retry a failed routing request.
+    if (enabled && !ticket && !part && !accept.includes("cap-route=") && Number(req.query?.cc_try || 1) === 1) {
+      selection = await routing.decide(routing.decisionSample(conversation), controller.signal);
+      profile = routing.applyRoute(profile, selection);
+    }
     recordUnavailable();
     const modelsTried = [], providerTimes = { openrouterMs: 0, tokenharborMs: 0 };
     let tokenHarborWaitUntil = cooldownMs === null ? null : Date.now() + cooldownMs;
@@ -350,7 +396,7 @@ async function handleValidated(req, res, validation, providerLog, trace) {
       fallback: { attempted: modelsTried.includes(BACKUP_MODEL), used: result.provider === "tokenharbor", servedBy: result.provider, model: result.model },
       totalMs: Date.now() - startedAt,
       inputChars: part ? conversation.length : validation.large.totalChars, outputChars: result.summary.length,
-      ...(!part && validation.large.totalChars >= 1_000_000 && validation.large.totalChars <= 4_000_000 ? { promptVersion: "v1" } : {}),
+      ...(!part && totalChars <= 4_000_000 ? selection || { promptVersion: "v1" } : {}),
       parts: validation.large.total, phase: validation.large.phase };
     const response = { summary: result.summary, timing };
     if (part) response.receipt = protocol.signPart({ ...validation, summary: result.summary }, secret);
