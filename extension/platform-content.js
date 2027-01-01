@@ -7085,8 +7085,24 @@
     providerInlineMount = null;
   }
 
+  // Reuse only the validated placement. Capture and Send detection need fresh controls.
+  function ownsVisibleProviderSlot(mount, input, bubble) {
+    if (!mount || mount.input !== input || !input?.isConnected || mount.bubble !== bubble ||
+        bubble.parentElement !== mount.slot) return false;
+    const { surface, row, controls, slot } = mount;
+    if (!surface.contains(input) || !surface.contains(row) || !row.contains(controls) ||
+        !controls.contains(slot) || isComposerPopupControl(slot, input) || isComposerPopupControl(input, input) ||
+        !isVisible(input) || !isVisible(row) || !isVisible(slot) || !isVisible(bubble)) return false;
+    if (currentPlatform.id === "gemini") return input.closest(".text-input-field") === surface &&
+      row.matches(".trailing-actions-wrapper") && !!input.closest("rich-textarea");
+    if (currentPlatform.id === "grok") return input.closest(".query-bar") === surface &&
+      slot.matches("[data-query-bar-mode-select]") && !!input.closest("[data-testid='chat-input']");
+    return currentPlatform.id === "deepseek" && Array.from(controls.children).some(node => node.matches("[type='file']"));
+  }
+
   function mountProviderInlineButton(bubble, input) {
     const toolbar = findProviderInlineToolbar(input);
+    if (!toolbar && ownsVisibleProviderSlot(providerInlineMount, input, bubble)) return true;
     if (!toolbar) { releaseProviderInlineMount(); return false; }
     const keys = ["input", "surface", "row", "controls", "slot", "anchor", "dock", "editorContainer"];
     if (!providerInlineMount || keys.some((key) => providerInlineMount[key] !== toolbar[key])) {
@@ -7095,7 +7111,7 @@
       if (toolbar.slot !== toolbar.controls) markers.push([toolbar.slot, "slot"]);
       if (toolbar.row !== toolbar.controls) markers.push([toolbar.row, "row"]);
       if (toolbar.dock) markers.push([toolbar.dock, "grok-dock"], [toolbar.editorContainer, "grok-space"]);
-      providerInlineMount = { ...toolbar, markers };
+      providerInlineMount = { ...toolbar, markers, bubble };
     }
     providerInlineMount.pathname = window.location.pathname;
     releaseBubbleSlot();
@@ -13933,8 +13949,9 @@
       ? findChatGptInlineToolbar(input) : findProviderInlineToolbar(input);
     const mount = isClaude ? claudeInlineMount : currentPlatform.id === "chatgpt" ? chatGptInlineMount : providerInlineMount;
     // A fallback picker has no inline owner to invalidate on ordinary updates.
-    if (!toolbar && (!mount || (currentPlatform.id === "chatgpt" &&
-        mount.pathname === window.location.pathname && ownsVisibleChatGptSlot(mount, input, mount.bubble)))) return false;
+    if (!toolbar && !mount) return false;
+    if (!toolbar && !isClaude && mount.pathname === window.location.pathname &&
+        (currentPlatform.id === "chatgpt" ? ownsVisibleChatGptSlot : ownsVisibleProviderSlot)(mount, input, mount.bubble)) return false;
     // Other inline pickers retain editor ownership. Claude's active picker
     // reaches this path only after its chat changes or explicit dismissal.
     // Resizing moves the picker, but only losing its actual owner should close it.

@@ -6,6 +6,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-01
 
+### Keep Gemini, Grok and DeepSeek orbs inline during native button changes
+
+- Brave fixtures showed the 36 px orb moving to the 42 px backup while its slot remained visible.
+- Fresh toolbar discovery depended on Gemini's trailing buttons, Grok's attachment button or DeepSeek's circle action.
+- Retain the mounted orb while its editor, toolbar identity and visible slot remain valid. Navigation still closes the old picker.
+- Repeated button toggles passed in Brave alongside narrow layouts, fallback recovery and editor replacement.
+- This does not add new toolbar layouts. Signed-out Grok used fallback on first load and signed-out DeepSeek showed no editor during verification.
+
 ### Keep the ChatGPT orb inline during chat navigation (#728, #731)
 
 - Briefly hiding the attachment button could send a 36 px inline orb to its 42 px floating backup.
