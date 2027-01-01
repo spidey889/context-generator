@@ -864,7 +864,7 @@ function serveEmptyUserNotice(request, response) {
   if (serveEmptyUserFeedback(request, response)) return true;
   if (request.method === "GET" && new URL(request.url, "http://127.0.0.1").pathname === "/extension-controls.json") {
     response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-    response.end(JSON.stringify(require("../extension/remote-controls").defaults()));
+    response.end(JSON.stringify(require("../extension-controls.json")));
     return true;
   }
   if (request.method !== "POST" || new URL(request.url, "http://127.0.0.1").pathname !== "/api/user-notices") return false;

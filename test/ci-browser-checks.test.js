@@ -49,9 +49,9 @@ test("parallel Brave groups run every selected fixture exactly once with unchang
   assert.throws(() => selectBrowserChecks([], "typo"), /Unknown/);
 });
 
-test("regular CI includes the installed emergency-control flow", () => {
-  assert.equal(getBrowserChecks(false).find(check => check.id === "remote-controls")?.script,
-    "scripts/run-remote-controls-smoke.js");
+test("regular CI includes the installed picker handoff without a controls poll", () => {
+  assert.equal(getBrowserChecks(false).find(check => check.id === "picker-handoff")?.script,
+    "scripts/run-picker-handoff-smoke.js");
 });
 
 test("regular CI selects one composer recovery case while the extended run keeps all cases", () => {
@@ -104,7 +104,7 @@ test("ordinary transfer fixtures answer notice and feedback polling without coun
   assert.equal(feedback.headers.get("cache-control"), "no-store");
   const controls = await fetch(`${fixture.origin}/extension-controls.json`);
   assert.equal(controls.status, 200);
-  assert.deepEqual(await controls.json(), require("../extension/remote-controls").defaults());
+  assert.deepEqual(await controls.json(), { version: 1, disabled: { transfers: [], inlineOrb: [], jsonCapture: [], automaticPaste: [] } });
   assert.equal(fixture.state.summaryRequests.length, 0);
   assert.equal(fixture.state.telemetryRequests.length, 0);
   const summary = await fetch(`${fixture.origin}/api/summarize`, {

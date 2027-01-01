@@ -75,7 +75,7 @@
         "https://grok.com/*",
         "https://chat.deepseek.com/*"
       ],
-      "js": ["transfer-diagnostics.js", "remote-controls.js", "user-feedback.js", "platform-content.js"],
+      "js": ["transfer-diagnostics.js", "user-feedback.js", "platform-content.js"],
       "run_at": "document_end"
     },
     {

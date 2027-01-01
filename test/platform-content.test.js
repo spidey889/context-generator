@@ -15,26 +15,6 @@ const COMPILED_PLATFORM_CONTENT_SCRIPT = compilePlatformContent(PLATFORM_CONTENT
 const virtualSweepTests = [];
 const loadedInstances = new Set();
 
-test("remote JSON stop is site-scoped, prevents picker reads and can be reversed without reinjection", async () => {
-  for (const [hostname, platform, pathname] of [["claude.ai", "claude", "/chat/test"], ["chatgpt.com", "chatgpt", "/c/test"],
-    ["gemini.google.com", "gemini", "/app/test"], ["grok.com", "grok", "/c/test"], ["chat.deepseek.com", "deepseek", "/a/chat/s/test"]]) {
-    let reads = 0;
-    const hooks = loadPlatformContent([], hostname, { pathname, remoteControls: true });
-    for (const key of ["__capCaptureClaudeJson", "__capCaptureChatGptJson", "__capCaptureNetworkJson"])
-      hooks.window[key] = async () => { reads++; return {}; };
-    hooks.applyRemoteControls({ version: 1, disabled: { jsonCapture: [platform] } });
-    assert.equal(hooks.jsonCaptureEnabled(), false);
-    hooks.startPickerJsonCapture();
-    await new Promise(setImmediate);
-    assert.equal(reads, 0, platform);
-    hooks.applyRemoteControls({ version: 1, disabled: { jsonCapture: [platform === "gemini" ? "claude" : "gemini"] } });
-    assert.equal(hooks.jsonCaptureEnabled(), true);
-    hooks.startPickerJsonCapture();
-    await new Promise(setImmediate);
-    assert.equal(reads, 1, platform);
-  }
-});
-
 clockTest("Christmas decorations expire locally and only the first successful paste gets a greeting", async t => {
   const beforeMidnight = new Date(2026, 11, 26, 23, 59, 59).getTime();
   t.mock.timers.setTime(beforeMidnight);
@@ -160,37 +140,27 @@ test("large pickers skip optional history warmup but still read the whole source
 
 // Run the tile, page and worker handlers with the clock frozen. Release only
 // prerequisites; the native create must happen while optional work is still held.
-test("picker uses saved controls without waiting for network or stale page startup", async t => {
+test("picker warms the worker locally and prepares one inactive tab with normal and reduced motion", async t => {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now: Date.now() });
-  const controls = require("../extension/remote-controls");
   const drain = () => new Promise(setImmediate);
   const gate = () => Promise.withResolvers();
-  for (const mode of ["warm allow", "warm reduced motion", "cold allow", "cold pause"]) {
-    const pageCache = gate(), workerCache = gate(), policy = gate(), placement = gate(), capture = gate();
+  for (const reducedMotion of [false, true]) {
+    const placement = gate(), capture = gate();
+    let checks = 0;
     const source = { id: 8, url: "https://chatgpt.com/c/source", index: 1, windowId: 4 };
     const sender = { id: "cap-context-test", frameId: 0, tab: source, url: source.url };
-    const allow = controls.defaults();
-    const cached = { [controls.STORAGE_KEY]: { config: allow, checkedAt: Date.now() } };
-    const warm = mode.startsWith("warm"), paused = mode === "cold pause";
-    let fetches = 0, checks = 0;
-    const client = controls.create({
-      chrome: { storage: { local: { get: () => workerCache.promise, set: async () => {} } } },
-      endpoint: () => "https://controls.invalid", fetchImpl: () => { fetches++; return policy.promise; }
-    });
-    if (warm) workerCache.resolve(cached);
-    const worker = loadBackgroundForTransferTest({ sourceTab: source, remoteClient: client,
+    const worker = loadBackgroundForTransferTest({ sourceTab: source,
       tabGetImpl: id => id === source.id ? placement.promise : undefined });
-    const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", remoteControls: true,
-      storageGet: () => pageCache.promise,
+    const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source",
       runtimeSendMessage: async message => {
-        if (message.type === "GET_REMOTE_CONTROLS" && message.prewarm === true) checks++;
-        if (["GET_REMOTE_CONTROLS", "PREPARE_DESTINATION"].includes(message.type)) return worker.request(message, sender);
+        if (message.type === "WARM_TRANSFER_WORKER") checks++;
+        if (["WARM_TRANSFER_WORKER", "PREPARE_DESTINATION"].includes(message.type)) return worker.request(message, sender);
         return { ok: true };
       }
     });
     try {
       installRecoveryDialogDom(hooks);
-      hooks.window.matchMedia = () => ({ matches: mode === "warm reduced motion" });
+      hooks.window.matchMedia = () => ({ matches: reducedMotion });
       hooks.window.__capCaptureChatGptJson = () => capture.promise;
       hooks.toggleDestinationSheet();
       await drain();
@@ -204,41 +174,22 @@ test("picker uses saved controls without waiting for network or stale page start
       assert.equal(picker.style.display, "none");
       assert.notEqual(tile.querySelector(".context-generator-tile-detail").textContent, "Opening…");
       const handoff = hooks.document.getElementById("context-generator-overlay");
-      assert.equal(handoff.style.display, "flex", "the card replaces the picker on the same click, even when settings are cold");
+      assert.equal(handoff.style.display, "flex", "the card replaces the picker on the same click, without waiting for the worker");
       assert.equal(handoff.style.opacity, "1");
       assert.equal(handoff.inert, false);
       assert.equal(handoff.style.pointerEvents, "auto");
       assert.equal(handoff.style.transformOrigin, "clamp(0%, calc(50% + 140px), 100%) clamp(0%, calc(50% + 66px), 100%)",
         "the selected tile supplies the origin even when Enter has no pointer coordinates");
-      assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Checking chat");
       await drain();
-      if (!warm) {
-        assert.equal(worker.operations.gotten.includes(source.id), false, "restore local controls before using defaults");
-        workerCache.resolve(paused ? { [controls.STORAGE_KEY]: {
-          config: { version: 1, disabled: { transfers: ["*"] } }, checkedAt: 0
-        } } : {});
-        await drain();
-        assert.equal(fetches, 1, "both clicks and warmup share the worker check");
-        assert.deepEqual(worker.operations.created, []);
-        // Keep the network pending through the create or the saved rejection.
-      }
-      assert.equal(fetches, warm ? 0 : 1);
-      assert.equal(handoff.getAttribute("aria-hidden") === "false", !paused,
-        `${mode}: ${hooks.document.getElementById("context-generator-error-text")?.textContent ?? "no visible error"}`);
-      if (paused) {
-        assert.equal(handoff.inert, true, "a dismissed handoff cannot hold keyboard input during its fade");
-        assert.equal(handoff.style.pointerEvents, "none");
-      } else {
-        assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Capturing chat");
-        assert.equal(handoff.style.opacity, "1", "admission advances immediately, without an animation frame");
-        assert.equal(handoff.className.includes("context-generator-handoff-entering"), mode !== "warm reduced motion");
-      }
-      assert.equal(worker.operations.gotten.includes(source.id), !paused, mode);
+      assert.equal(hooks.document.getElementById("context-generator-text-label").textContent, "Capturing chat");
+      assert.equal(handoff.style.opacity, "1", "admission advances immediately, without an animation frame");
+      assert.equal(handoff.className.includes("context-generator-handoff-entering"), !reducedMotion);
+      assert.equal(worker.operations.gotten.includes(source.id), true);
       assert.deepEqual(worker.operations.created, [], "an unresolved placement lookup cannot open the tab");
       placement.resolve(source);
       await drain(); // No timer tick, page cache read, capture, summary or handoff completion.
-      assert.equal(worker.operations.created.length, paused ? 0 : 1, mode);
-      if (!paused) {
+      assert.equal(worker.operations.created.length, 1);
+      {
         const { options } = worker.operations.created[0];
         assert.equal(options.active, false);
         assert.equal(options.openerTabId, source.id);
@@ -248,53 +199,7 @@ test("picker uses saved controls without waiting for network or stale page start
     } finally {
       hooks.teardownContextGeneratorInstance();
       loadedInstances.delete(hooks);
-      policy.resolve(Response.json(allow));
-      pageCache.resolve(cached);
     }
-  }
-});
-
-clockTest("a source that becomes empty after selection never claims or announces capture", async () => {
-  const { defaults } = require("../extension/remote-controls");
-  for (const pathname of ["/", "/c/source"]) for (const reduceMotion of [false, true]) {
-    const turns = [new FakeElement({ text: "A real source message was visible on selection.", attrs: { "data-message-author-role": "user" } })];
-    const settings = Promise.withResolvers();
-    const sent = [];
-    const hooks = loadPlatformContent(turns, "chatgpt.com", { pathname, remoteControls: true,
-      storageGet: () => settings.promise,
-      runtimeSendMessage: async message => {
-        sent.push(message);
-        if (message.type === "GET_REMOTE_CONTROLS") return undefined;
-        return { ok: true };
-      }
-    });
-    installRecoveryDialogDom(hooks);
-    hooks.window.matchMedia = () => ({ matches: reduceMotion });
-    hooks.toggleDestinationSheet();
-    const picker = hooks.document.getElementById("context-generator-destination-sheet");
-    assert.ok(hooks.getDetectedConversationMessageCount() > 0);
-    picker.querySelector(".context-generator-destination-tile").click();
-    assert.equal(picker.style.display, "none", "the picker closes on selection, not on the settings reply");
-    const handoff = hooks.document.getElementById("context-generator-overlay");
-    const label = hooks.document.getElementById("context-generator-text-label");
-    const announcer = hooks.document.getElementById("context-generator-handoff-announcer");
-    assert.equal(handoff.style.display, "flex", "immediate UI stays in place while settings are cold");
-    assert.equal(label.textContent, "Checking chat");
-    assert.equal(announcer?.textContent, "Checking chat.");
-    const stages = hooks.document.getElementById("context-generator-handoff-progress").querySelectorAll(".context-generator-handoff-stage");
-    assert.equal(stages.length, 3);
-    assert.ok(stages.every(stage => stage.dataset.state === "upcoming"));
-    turns.length = 0;
-    const config = pathname === "/" ? defaults() : { version: 1, disabled: { jsonCapture: ["chatgpt"] } };
-    settings.resolve({ [require("../extension/remote-controls").STORAGE_KEY]: { config } });
-    await new Promise(setImmediate);
-    assert.equal(handoff.style.display, "none", "rejected checking state must disappear without fading");
-    assert.equal(label.textContent, "Checking chat", "this rejected transfer never enters capture");
-    assert.equal(announcer.textContent, "");
-    assert.equal(hooks.document.getElementById("context-generator-error-overlay")?.getAttribute("aria-hidden"), "false");
-    assert.equal(sent.filter(message => message.type === "PREPARE_DESTINATION").length, 0);
-    assert.equal(sent.filter(message => message.type === "PASTE_CONTEXT").length, 0);
-    assert.equal(sent.filter(message => message.event?.failureReason === "no_conversation").length, 1);
   }
 });
 
@@ -326,13 +231,12 @@ test("closing picker rejects queued second selection but a genuinely reopened pi
 
 clockTest("picker preparation rejects a changed source chat during the worker lookup without penalizing hash changes", async () => {
   const base = "https://chatgpt.com/c/source?q=1";
-  for (const scenario of ["different chat", "query change", "pending chat", "away and back", "same chat", "hash only", "new pause"]) {
+  for (const scenario of ["different chat", "query change", "pending chat", "away and back", "same chat", "hash only"]) {
     const sourceTab = { id: 8, windowId: 4, index: 2, url: base };
     let lookupStarted, release, prepare, request, sourceGets = 0, sourceGetsAtCreate;
     const started = new Promise(resolve => { lookupStarted = resolve; });
     const lookup = new Promise(resolve => { release = resolve; });
-    const config = { version: 1, disabled: {} };
-    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig: config, tabGetImpl: id => {
+    const worker = loadBackgroundForTransferTest({ sourceTab, tabGetImpl: id => {
       if (id !== sourceTab.id) return;
       sourceGets++; lookupStarted(); return lookup;
     }, createTabImpl: tab => { sourceGetsAtCreate = sourceGets; return tab; } });
@@ -354,7 +258,6 @@ clockTest("picker preparation rejects a changed source chat during the worker lo
     if (scenario === "pending chat") current.pendingUrl = other;
     if (scenario === "away and back") { worker.changeTabUrl(8, other); worker.changeTabUrl(8, base); }
     if (scenario === "hash only") { current.url += "#turn-2"; worker.changeTabUrl(8, current.url); }
-    if (scenario === "new pause") config.disabled.transfers = ["*"];
     release(current);
     const result = await prepare, allowed = ["same chat", "hash only"].includes(scenario);
     assert.equal(worker.operations.created.length, allowed ? 1 : 0, scenario);
@@ -411,94 +314,6 @@ clockTest("a late picker create result must not close a destination the user rep
     assert.deepEqual(worker.operations.updated, []);
     assert.ok(worker.operations.sent.every(({message}) => message.type !== "PASTE_CONTEXT" && message.type !== "CONTEXT_GENERATOR_PING"));
   }
-});
-
-clockTest("an unanswered or malformed picker settings reply must wait for the cached pause", async () => {
-  const { STORAGE_KEY } = require("../extension/remote-controls");
-  for (const reply of [undefined, { ok: true, config: { version: -1 } }]) {
-    let releaseCache, prepares = 0;
-    const cache = new Promise(resolve => { releaseCache = resolve; });
-    const hooks = loadPlatformContent([], "chatgpt.com", { pathname: "/c/source", remoteControls: true,
-      storageGet: () => cache,
-      runtimeSendMessage: async message => {
-        if (message.type === "GET_REMOTE_CONTROLS") return reply;
-        if (message.type === "PREPARE_DESTINATION") prepares++;
-        return { ok: true };
-      }
-    });
-    installRecoveryDialogDom(hooks);
-    hooks.toggleDestinationSheet();
-    hooks.document.getElementById("context-generator-destination-sheet").querySelector(".context-generator-destination-tile").click();
-    await new Promise(setImmediate);
-    assert.equal(prepares, 0, "never treat a missing response as an allow");
-    releaseCache({ [STORAGE_KEY]: { config: { version: 1, disabled: { transfers: ["*"] } } } });
-    await new Promise(setImmediate);
-    assert.equal(prepares, 0, "never prepare a tab when startup recovers a pause");
-  }
-});
-
-clockTest("remote automatic-paste stop preserves both empty composers and drafts, then permits restored delivery", async () => {
-  for (const draft of ["", "My existing draft"] ) {
-    const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
-    editor.value = draft;
-    const hooks = loadPlatformContent([editor], "claude.ai", { pathname: "/new", remoteControls: true });
-    hooks.applyRemoteControls({ version: 1, disabled: { automaticPaste: ["claude"] } });
-    await assert.rejects(hooks.pasteIntoPlatform("Exact complete carry", "claude"), { code: "feature_disabled" });
-    assert.equal(editor.value, draft);
-    if (!draft) {
-      hooks.applyRemoteControls({ version: 1, disabled: {} });
-      await hooks.pasteIntoPlatform("Exact complete carry", "claude");
-      assert.equal(editor.value, "Exact complete carry");
-    }
-  }
-});
-
-test("late controls cache updates and older replies cannot clear a newer worker paste pause", async () => {
-  const { STORAGE_KEY, defaults } = require("../extension/remote-controls");
-  const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
-  const pause = { version: 1, disabled: { automaticPaste: ["claude"] } };
-  let onChanged;
-  const replies = [];
-  const hooks = loadPlatformContent([editor], "claude.ai", { pathname: "/new", remoteControls: true,
-    onStorageListener: listener => { onChanged = listener; },
-    runtimeSendMessage: message => message.type === "GET_REMOTE_CONTROLS"
-      ? new Promise(resolve => { replies.push(config => resolve({ ok: true, config })); }) : Promise.resolve({ ok: true })
-  });
-  const tick = () => new Promise(setImmediate);
-  await tick();
-  assert.equal(replies.length, 1);
-  replies.shift()(pause);
-  await tick();
-  const notify = config => onChanged({ [STORAGE_KEY]: { newValue: { config } } }, "local");
-  notify(defaults());
-  const requestsAfterStaleSave = replies.length;
-  await assert.rejects(hooks.pasteIntoPlatform("Exact complete carry", "claude"), { code: "feature_disabled" });
-  assert.equal(editor.value, "", "the obsolete cached allow must not lift the live pause");
-  // If the cache write is still stale, the worker may reply with a stricter state.
-  // Capture that reply and delay it until after the newer request's reply.
-  const older = replies.shift();
-  notify(pause);
-  const newer = replies.shift();
-  if (newer) newer(pause);
-  await tick();
-  if (older) older(defaults());
-  await tick();
-  await assert.rejects(hooks.pasteIntoPlatform("Exact complete carry", "claude"), { code: "feature_disabled" });
-  assert.equal(editor.value, "");
-  assert.equal(requestsAfterStaleSave, 1, "cache notification must consult the current worker decision");
-});
-
-test("restoring local controls cannot grant paste permission to a different conversation", async () => {
-  let reply;
-  const editor = new FakeElement({ tag: "textarea", attrs: { placeholder: "Message" } });
-  const hooks = loadPlatformContent([editor], "claude.ai", { remoteControls: true,
-    storageGet: () => new Promise(resolve => { reply = resolve; }) });
-  const observed = hooks.pasteIntoPlatform("Never paste into another chat", "claude").then(() => null, error => error);
-  await new Promise(setImmediate);
-  hooks.navigate("/chat/other");
-  reply({});
-  assert.equal((await observed).code, "conversation_changed");
-  assert.equal(editor.value, "");
 });
 
 for (const hostname of ["claude.ai", "chatgpt.com", "gemini.google.com", "grok.com", "chat.deepseek.com"]) {
@@ -805,7 +620,6 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
   online,
   storageSet = null,
   storageGet = null,
-  remoteControls = false,
   userFeedbackClient = null,
   onStorageListener = null,
   initialScript = COMPILED_PLATFORM_CONTENT_SCRIPT,
@@ -948,7 +762,6 @@ function loadPlatformContent(elements = [], hostname = "chatgpt.com", {
   if (storageSet || storageGet || onStorageListener) chrome.storage = { local: { get: storageGet, set: storageSet },
     ...(onStorageListener ? { onChanged: { addListener: onStorageListener, removeListener() {} } } : {}) };
   const sandbox = {
-    ...(remoteControls ? { CapRemoteControls: require("../extension/remote-controls") } : {}),
     ...(userFeedbackClient ? { CapUserFeedback: userFeedbackClient } : {}),
     TextEncoder,
     AbortController,
@@ -1261,10 +1074,9 @@ test("only the first, owned ChatGPT paste document can defer its next picker", a
   const landing = "https://chatgpt.com/";
   const sourceTab = { id: 9, url: "https://claude.ai/chat/source", windowId: 1, index: 0 };
   for (const scenario of ["owned", "manual visible", "manual hidden", "other tab", "other opener", "reload", "late reply",
-      "navigated", "reused", "older document", "paused", "missing reply", "during reply away/back", "after reply away/back", "foreground after claim", "explicit click"]) {
+      "navigated", "reused", "older document", "missing reply", "during reply away/back", "after reply away/back", "foreground after claim", "explicit click"]) {
     const owns = !scenario.startsWith("manual");
-    const remoteConfig = { version: 1, disabled: scenario === "paused" ? { automaticPaste: ["chatgpt"] } : {} };
-    const worker = loadBackgroundForTransferTest({ sourceTab, remoteConfig });
+    const worker = loadBackgroundForTransferTest({ sourceTab });
     const { tabId } = owns ? await worker.prepare("chatgpt", sourceTab, Date.now() + 60000) : { tabId: 321 };
     const visibility = scenario === "manual visible" ? "visible" : "hidden";
     const hooks = loadPlatformContent([], "chatgpt.com", { visibilityState: visibility });
@@ -1333,10 +1145,9 @@ test("only the first, owned ChatGPT paste document can defer its next picker", a
 clockTest("an incoming picker resumes on a visible attribute-only composer without the orb or focus, or falls back at expiry", async t => {
   for (const scenario of ["attribute only", "navigation", "expired", "teardown"]) {
     const editor = new FakeElement({ tag: "textarea", attrs: { id: "prompt-textarea", "data-display": "none" } });
-    const hooks = loadPlatformContent([editor], "chatgpt.com", { visibilityState: "hidden", remoteControls: true });
+    const hooks = loadPlatformContent([editor], "chatgpt.com", { visibilityState: "hidden" });
     installRecoveryDialogDom(hooks);
     const fonts = []; hooks.document.fonts = { load: async value => fonts.push(value) };
-    hooks.applyRemoteControls({ version: 1, disabled: { inlineOrb: ["chatgpt"] } });
     hooks.window.__capIncomingPickerWarmup = { landing: hooks.window.location.href, until: Date.now() + 1000 };
     hooks.scheduleDestinationSheetPreload();
     const activeWatch = () => hooks.mutationObservers.find(o => o.observed.some(({ options }) =>
@@ -4195,7 +4006,8 @@ clockTest("toolbar opens the shared picker without an orb and reuses it across r
   assert.equal(sheet.getAttribute("aria-hidden"), "true");
   open();
   assert.equal(sheet.getAttribute("aria-hidden"), "false", "toolbar can reopen during the closing animation");
-  assert.deepEqual(messages, [], "opening never starts transfer telemetry, summary or destination work");
+  assert.deepEqual(messages.map(message => message.type), ["WARM_TRANSFER_WORKER", "WARM_TRANSFER_WORKER"],
+    "only opening or reopening warms the worker; never start telemetry, summary or destination work");
 });
 
 clockTest("an open toolbar picker stays reachable when its viewport shrinks, then returns to its opening position", () => {
@@ -4902,7 +4714,7 @@ test("large local recovery offers the full transcript before destination waits a
     hooks.markCaptureDone(trace, transcript);
     const context = vm.createContext({
       MIN_BACKEND_CONVERSATION_CHARS: 10000, activeTransferTrace: trace, instanceActive: true,
-      currentPlatform: { id: "chatgpt" }, remoteFeatureDisabled: () => false,
+      currentPlatform: { id: "chatgpt" },
       ensureLiveExtensionInstance: () => true,
       startTransferTelemetry() {}, checkTransferDeadline: attempt => attempt.sourceGuard?.check(),
       isHandoffOverlayVisible: () => true,
@@ -5008,7 +4820,7 @@ test("a large local recovery cannot reopen a copy box over a newer source attemp
   let staleActions = 0;
   const context = vm.createContext({
     MIN_BACKEND_CONVERSATION_CHARS: 10000, activeTransferTrace: trace, instanceActive: true,
-    currentPlatform: { id: "chatgpt" }, remoteFeatureDisabled: () => false,
+    currentPlatform: { id: "chatgpt" },
     startTransferTelemetry() {}, checkTransferDeadline() {}, isHandoffOverlayVisible: () => true,
     stopHandoffCountdown() {},
     summarizeWithBackend: async () => {

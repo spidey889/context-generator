@@ -70,12 +70,10 @@ async function loadWorker(t, { installType = "development", alterManifest = m =>
     set: async update => { writes.push(structuredClone(update)); Object.assign(values, structuredClone(update)); }
   });
   let sequence = 0;
-  const remote = require("../extension/remote-controls");
   const ctx = vm.createContext({
     TextEncoder, TextDecoder, AbortController, URL, Date, Math, setTimeout, clearTimeout,
     crypto: { subtle: webcrypto.subtle, randomUUID: () => sequence++ === 0 ? FRESH : webcrypto.randomUUID() },
     console: { debug() {}, warn() {}, log() {}, error() {} },
-    CapRemoteControls: { ...remote, create: () => ({ refresh: async () => remote.defaults(), current: () => remote.defaults(), ready: Promise.resolve() }) },
     performance: { now: () => Date.now() },
     fetch: async (url, options) => { requests.push({ url, headers: options?.headers, body: JSON.parse(options.body) });
       return { status: 204, headers: { get: key => key === "x-summary-feedback" ? "1" : null } }; },
