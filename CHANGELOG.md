@@ -6,6 +6,11 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-01
 
+### Reuse the extracted stable Brave browser in CI (#727)
+
+- A full package index refresh delayed the post-merge browser job by over a minute even though downloading Brave took one second. Refresh only Brave's signed index for version selection.
+- Restore the matching browser on both runners and verify it can actually render a page. Keep installation as the fallback and run every selected fixture with fresh profiles.
+
 ### Run full CI in parallel while retaining one required result
 
 - Run code and database checks alongside two Brave groups. The six longest browser cases overlap the remaining fixtures. The partition test covers standard, targeted recovery and extended selections.
