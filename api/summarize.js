@@ -9,6 +9,7 @@ const { reserveFundedSummaryBudget } = require("./funded-summary-budget");
 const { getHeader } = require("./request-validation");
 const { readProviderStream } = require("./provider-stream");
 const { createProviderFailureLog, createProviderSkipReporter } = require("./provider-failure-log");
+const { createSummaryRequestTrace } = require("../backend/summary-request-log");
 const { retryAfterMs, readSafeProviderError, safeProviderError, providerRequestId, embeddedProviderError, providerParseError } = require("../lib/provider-error-diagnostics");
 const {
   SUMMARY_PROMPT_CACHE_VERSION,
@@ -166,6 +167,18 @@ const SUSPICIOUS_SUMMARY_ERROR_PATTERN = /^(?:error\b|api\s+error\b|request\s+fa
 const SUSPICIOUS_SUMMARY_REFUSAL_PATTERN = /^(?:i(?:'m|\s+am)\s+(?:sorry|unable)\b|i\s+(?:can't|cannot|won't)\b|sorry[, ]|as\s+an\s+ai\b)/i;
 
 async function handler(req, res) {
+  try {
+    return await handleRequest(req, res, Date.now());
+  } catch {
+    // Before admission there may be no validated transfer to bind evidence to.
+    // Avoid a bare platform 502 or reflecting an arbitrary exception message.
+    if (res.destroyed || res.writableEnded) return;
+    if (!res.headersSent) return res.status(500).json({ code: "summary_failed", error: "Unexpected summarization error" });
+    res.end?.();
+  }
+}
+
+async function handleRequest(req, res, startedAt) {
   const cors = applyCorsHeaders(req, res);
 
   if (req.method === "OPTIONS") {
@@ -207,101 +220,122 @@ async function handler(req, res) {
     });
   }
 
-  require("../backend/traffic").observeSummary(req, "summary");
-  const releaseSlot = acquireRequestSlot();
-  if (!releaseSlot) {
-    res.setHeader("Retry-After", "5");
-    return res.status(503).json({
-      code: "service_busy",
-      error: "Summary service is busy. Please try again shortly."
+  let releaseSlot, controller, onClose, responseChannel, failureLog, trace;
+  try {
+    failureLog = createProviderFailureLog({ attemptId: validation.telemetry?.attempt_id, telemetry: validation.telemetry });
+    trace = createSummaryRequestTrace(failureLog, validation, validation.compressed ? req.body.length : validation.requestBytes, startedAt);
+    require("../backend/traffic").observeSummary(req, "summary");
+    releaseSlot = acquireRequestSlot();
+    if (!releaseSlot) {
+      res.setHeader("Retry-After", "5");
+      const payload = { code: "service_busy", error: "Summary service is busy. Please try again shortly." };
+      const result = res.status(503).json(payload);
+      trace.result(503, payload);
+      return result;
+    }
+    controller = new AbortController();
+    // IncomingMessage.close also fires on a normally completed request BODY.
+    // Only an unfinished response closing means the caller abandoned the result.
+    onClose = () => { if (!res.writableEnded) controller.abort(); };
+    res.once?.("close", onClose);
+    if (res.destroyed || req.aborted) controller.abort();
+    const accept = getHeader(req, "accept");
+    const acceptsBoundModels = accept.split(",").some(range => {
+      const [media, ...params] = range.split(";").map(value => value.trim().toLowerCase());
+      return ["application/x-ndjson", "application/json"].includes(media) && params.includes("cap-bound-models=1");
     });
-  }
-
-  const controller = new AbortController();
-  // IncomingMessage.close also fires on a normally completed request BODY.
-  // Only an unfinished response closing means the caller abandoned the result.
-  const onClose = () => { if (!res.writableEnded) controller.abort(); };
-  res.once?.("close", onClose);
-  if (res.destroyed || req.aborted) controller.abort();
-  const accept = getHeader(req, "accept");
-  const acceptsBoundModels = accept.split(",").some(range => {
-    const [media, ...params] = range.split(";").map(value => value.trim().toLowerCase());
-    return ["application/x-ndjson", "application/json"].includes(media) && params.includes("cap-bound-models=1");
-  });
-  const responseChannel = createLongSummaryResponse(res, { stream: accept.includes("application/x-ndjson") });
-  const requestContext = {
-    signal: controller.signal,
-    routeTicket: accept.includes("cap-route=") ? routing.readTicket(accept, validation.conversation.length, process.env.TELEMETRY_SIGNING_KEY) || routing.fallback() : null,
-    onRoute(route) {
-      const ticket = routing.ticket(route, validation.conversation.length, process.env.TELEMETRY_SIGNING_KEY);
-      if (ticket && !res.headersSent) res.setHeader("X-Cap-Summary-Route", ticket);
-    },
-    // Older workers expect their original recovery response through 2M.
-    networkParts: validation.conversation.length > 1000000 && /;\s*cap-network-parts=1(?:\s*[,;]|$)/i.test(accept),
-    // Live requests include old extensions. Only an isolated preview still
-    // needs its explicit pilot setting AND an endpoint-bound worker.
-    geminiRaceEnabled: process.env.VERCEL_ENV !== "preview"
-      || (process.env.GEMINI_PARALLEL_PREVIEW_ENABLED === "true" && acceptsBoundModels),
-    reserveFunded: units => reserveFundedSummaryBudget(req, units, { signal: controller.signal }),
-    onDelta: responseChannel.delta,
-    onStart: responseChannel.reset
-  };
-  const failureLog = createProviderFailureLog({ attemptId: validation.telemetry?.attempt_id, telemetry: validation.telemetry });
-  requestContext.onProviderFailure = observation => failureLog.record(observation);
-  const sendWithFailureLog = responseChannel.send;
-  responseChannel.send = async (status, payload) => {
-    await failureLog.flush();
-    return sendWithFailureLog(status, payload);
-  };
-  const send = responseChannel.send;
-  responseChannel.send = async (status, payload) => {
-    if (controller.signal.aborted) return;
-    if (status === 200 && payload.summary) {
-      const model = payload.timing.model;
-      const legacyHydrogen = model === GEMINI_RACE_MODEL && !acceptsBoundModels;
-      if (validation.telemetry) {
-        const { createSummaryProof } = await import("../supabase/functions/_shared/summary-proof.mjs");
-        const secret = process.env.TELEMETRY_SIGNING_KEY;
-        const proof = await createSummaryProof(validation.telemetry, secret);
-        if (proof) {
-          const confirmedAt = new Date().toISOString();
-          const proofV3 = await createSummaryProof({ ...validation.telemetry, summary_confirmed_at: confirmedAt, model }, secret);
-          // Edge verifies the same model-bound receipt even when an older
-          // worker only queues the proof/time alias, without the model field.
-          payload = { ...payload, summaryProof: proof, summaryProofV2: proofV3,
-            ...(!legacyHydrogen ? { summaryProofV3: proofV3 } : {}), summaryConfirmedAt: confirmedAt, summaryModel: model };
+    responseChannel = createLongSummaryResponse(res, { stream: accept.includes("application/x-ndjson") });
+    const requestContext = {
+      signal: controller.signal,
+      routeTicket: accept.includes("cap-route=") ? routing.readTicket(accept, validation.conversation.length, process.env.TELEMETRY_SIGNING_KEY) || routing.fallback() : null,
+      onRoute(route) {
+        const ticket = routing.ticket(route, validation.conversation.length, process.env.TELEMETRY_SIGNING_KEY);
+        if (ticket && !res.headersSent) res.setHeader("X-Cap-Summary-Route", ticket);
+      },
+      // Older workers expect their original recovery response through 2M.
+      networkParts: validation.conversation.length > 1000000 && /;\s*cap-network-parts=1(?:\s*[,;]|$)/i.test(accept),
+      // Live requests include old extensions. Only an isolated preview still
+      // needs its explicit pilot setting AND an endpoint-bound worker.
+      geminiRaceEnabled: process.env.VERCEL_ENV !== "preview"
+        || (process.env.GEMINI_PARALLEL_PREVIEW_ENABLED === "true" && acceptsBoundModels),
+      reserveFunded: units => reserveFundedSummaryBudget(req, units, { signal: controller.signal }),
+      onDelta: responseChannel.delta,
+      onStart: responseChannel.reset,
+      onProviderDispatch: () => trace.dispatch(),
+      onStage: stage => trace.stage(stage),
+      onSummaryFailure: (error, code) => trace.caught(error, code)
+    };
+    requestContext.onProviderFailure = observation => failureLog.record(observation);
+    const sendWithFailureLog = responseChannel.send;
+    responseChannel.send = async (status, payload) => {
+      await failureLog.flush();
+      return sendWithFailureLog(status, payload);
+    };
+    const send = responseChannel.send;
+    responseChannel.send = async (status, payload) => {
+      if (controller.signal.aborted) return;
+      trace.stage("response");
+      if (status === 200 && payload.summary) {
+        const model = payload.timing.model;
+        const legacyHydrogen = model === GEMINI_RACE_MODEL && !acceptsBoundModels;
+        if (validation.telemetry) {
+          const { createSummaryProof } = await import("../supabase/functions/_shared/summary-proof.mjs");
+          const secret = process.env.TELEMETRY_SIGNING_KEY;
+          const proof = await createSummaryProof(validation.telemetry, secret);
+          if (proof) {
+            const confirmedAt = new Date().toISOString();
+            const proofV3 = await createSummaryProof({ ...validation.telemetry, summary_confirmed_at: confirmedAt, model }, secret);
+            // Edge verifies the same model-bound receipt even when an older
+            // worker only queues the proof/time alias, without the model field.
+            payload = { ...payload, summaryProof: proof, summaryProofV2: proofV3,
+              ...(!legacyHydrogen ? { summaryProofV3: proofV3 } : {}), summaryConfirmedAt: confirmedAt, summaryModel: model };
+          }
+        }
+        if (legacyHydrogen) {
+          // Store workers with a fixed model catalog reject the entire terminal
+          // report for an unknown timing.model. Keep the real winner in the
+          // proof without attaching a model to their queued report. Such an
+          // older production outbox remains readable after they update.
+          const { model: _newModel, ...legacyTiming } = payload.timing;
+          payload = { ...payload, timing: legacyTiming };
         }
       }
-      if (legacyHydrogen) {
-        // Store workers with a fixed model catalog reject the entire terminal
-        // report for an unknown timing.model. Keep the real winner in the
-        // proof without attaching a model to their queued report. Such an
-        // older production outbox remains readable after they update.
-        const { model: _newModel, ...legacyTiming } = payload.timing;
-        payload = { ...payload, timing: legacyTiming };
+      if (!controller.signal.aborted) {
+        const result = await send(status, payload);
+        trace.result(status, payload);
+        return result;
       }
-    }
-    if (!controller.signal.aborted) return send(status, payload);
-  };
-  try {
+    };
     controller.signal.throwIfAborted();
     return await handleSummary(validation.messages ? validation.conversation.trim() : validation.conversation, responseChannel, {
       ...requestContext, messages: validation.messages, platform: validation.platform,
       sourceInputChars: validation.conversation.length, compressedUpload: validation.compressed === true
     });
   } catch (error) {
-    if (!controller.signal.aborted) throw error;
+    if (!controller?.signal.aborted && !res.destroyed && !res.writableEnded) {
+      trace?.caught(error, "unexpected_exception");
+      const payload = { code: "summary_failed", error: "Unexpected summarization error" };
+      if (responseChannel) return await responseChannel.send(500, payload);
+      const result = res.status(500).json(payload);
+      trace?.result(500, payload);
+      return result;
+    }
   } finally {
-    await failureLog.flush();
-    res.removeListener?.("close", onClose);
-    responseChannel.close();
-    releaseSlot();
+    try {
+      await failureLog?.flush();
+      trace?.finish(controller?.signal.aborted || req.aborted || (res.destroyed && !res.writableEnded));
+    } finally {
+      if (onClose) res.removeListener?.("close", onClose);
+      responseChannel?.close();
+      releaseSlot?.();
+    }
   }
 }
 
 async function handleSummary(conversation, responseChannel, requestContext = {}) {
   const startedAt = Date.now();
   const inputChars = conversation.length;
+  requestContext.onStage?.("profile");
   let summaryProfile = getSummaryProfile(conversation);
 
   if (summaryProfile.directCarry) {
@@ -370,12 +404,14 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
     const sourceChars = requestContext.sourceInputChars ?? inputChars;
     let route;
     if (routing.eligible(sourceChars) && inputChars > LARGE_CONVERSATION_THRESHOLD) {
+      requestContext.onStage?.("classification");
       route = requestContext.routeTicket || await routing.decide(
         routing.decisionSample(conversation, requestContext.messages), requestContext.signal);
       requestContext.signal?.throwIfAborted();
       requestContext.onRoute?.(route);
       summaryProfile = routing.applyRoute(summaryProfile, route, sourceChars);
     }
+    requestContext.onStage?.("generation");
     const providerResult = await createSummaryWithFallback({
       conversation,
       messages: requestContext.messages,
@@ -441,6 +477,7 @@ async function handleSummary(conversation, responseChannel, requestContext = {})
     });
   } catch (error) {
     if (requestContext.signal?.aborted) throw error;
+    requestContext.onSummaryFailure?.(error, error?.summaryResponseCode || (error?.provider || error?.summaryFailureDetail ? "summary_failed" : "unexpected_exception"));
     console.error("[Context Generator] Summary request failed:", {
       provider: error?.provider || null,
       message: error?.publicMessage || "Unexpected summarization error",
@@ -1215,6 +1252,7 @@ function requestProviderSummary(provider, apiKey, messages, profile, model, opti
     model,
     onDelta: options.onDelta,
     onStart: options.onStart,
+    onProviderDispatch: options.onProviderDispatch,
     onProviderFailure: options.onProviderFailure,
     inputChars: options.inputChars,
     routeIndex: options.routeIndex,
@@ -1636,6 +1674,7 @@ async function fetchWithRetry(url, options, requestBudgetMs, context = {}) {
       context.onStart?.();
       dispatched = true;
       logKey("started");
+      try { context.onProviderDispatch?.(); } catch { console.warn("cap_context_provider_failure_log", { reason: "callback_failed" }); }
       const response = await fetch(url, { ...options, signal });
       observed.headers_ms = Math.max(0, Date.now() - attemptStartedAt);
       observed.http_status = response.status;
