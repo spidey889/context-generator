@@ -6,6 +6,15 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-02
 
+### Record ordinary summary request failures in transfer diagnostics (#713)
+
+- A client-side 502 with no provider attempts did not explain what the ordinary Vercel summary handler observed. Multipart had separate server checkpoints already.
+- Reproduced a pre-provider exception escaping the handler and an actual mocked provider failure with no ordinary request checkpoint.
+- Record private admission, first actual provider dispatch and observed terminal snapshots, with fixed codes/stages/error classes and bounded input size/timing. A missing terminal remains unknown; a terminated function cannot report its own termination.
+- Reuse the relay and existing provider failure sink; cap at three observations per admitted opted-in request and 16 IDs per transfer. Protect the server-only section across transfer updates. No raw error strings or conversation data.
+- Handler exceptions produce JSON when still possible. Signed result, provider budgets, local fallback, multipart and consent behavior stay unchanged.
+- Requires the additive summary request checkpoint migration and matching Edge handler before the backend emits this new kind. Synthetic request handler and database replay tests verify the path; no production access or release.
+
 ### Preserve a deferred checkpoint when its active report expires (#484)
 
 - A 26-minute capture that stopped reporting left the latest checkpoint only in the session snapshot.

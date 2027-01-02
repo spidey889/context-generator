@@ -4,6 +4,7 @@ import { handleUserFeedback } from "./user-feedback.mjs";
 import { verifySummaryReceipt } from "../_shared/summary-proof.mjs";
 import "../_shared/provider-failure.js";
 import "../_shared/multipart-checkpoint.js";
+import "../_shared/summary-request-checkpoint.js";
 import "../_shared/request-location.js";
 
 const MAX_BODY_BYTES = 24576;
@@ -42,9 +43,11 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
       ? globalThis.CapProviderFailure.validate(input.event) : null;
     const checkpoint = input?.kind === "multipart_checkpoint" && Object.keys(input).every(k => ["kind","event","context"].includes(k))
       ? globalThis.CapMultipartCheckpoint.validate(input.event) : null;
-    const serverEvent = providerEvent || checkpoint;
+    const summaryCheckpoint = input?.kind === "summary_request_checkpoint" && Object.keys(input).every(k => ["kind","event","context"].includes(k))
+      ? globalThis.CapSummaryRequestCheckpoint.validate(input.event) : null;
+    const serverEvent = providerEvent || checkpoint || summaryCheckpoint;
     const providerContext = serverEvent && input.context !== undefined ? validateTelemetryPayload(input.context) : null;
-    if (checkpoint && !providerContext) return failure(400, "invalid_payload");
+    if ((checkpoint || summaryCheckpoint) && !providerContext) return failure(400, "invalid_payload");
     if (serverEvent && (input.context !== undefined && (!providerContext || providerContext.status !== "started"
       || (providerEvent && providerContext.attempt_id !== providerEvent.attempt_id) || providerContext.summary_proof !== undefined
       || providerContext.summary_confirmed_at !== undefined))) return failure(400, "invalid_payload");
@@ -109,7 +112,7 @@ export function createTelemetryHandler({ createClient, getEnv, log = console.war
       }) : count !== undefined ? supabase.rpc("record_follow_up_count", {
         p_attempt_id: payload.attempt_id, p_install_id: payload.install_id,
         p_destination_platform: payload.destination_platform, p_count: count
-      }) : supabase.rpc(checkpoint ? "record_multipart_checkpoint" : providerEvent ? "record_provider_failure" : "record_transfer_event", serverEvent ? {
+      }) : supabase.rpc(summaryCheckpoint ? "record_summary_request_checkpoint" : checkpoint ? "record_multipart_checkpoint" : providerEvent ? "record_provider_failure" : "record_transfer_event", serverEvent ? {
         p_event: serverEvent,
         ...(providerContext ? { p_context: providerContext } : {})
       } : {

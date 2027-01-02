@@ -470,6 +470,8 @@ async function main() {
         // Exercise Windows input here, after the replay loop normalizes SQL to LF.
         const windowsSql = sql.replace(/\n/g, "\r\n");
         checks += await require("./check-manual-copy-cancellation-db.js").checkOlderStageRecovery(db, windowsSql);
+      } else if (name.endsWith("_summary_request_checkpoints.sql")) {
+        checks += await require("./check-summary-request-db.js").checkSummaryRequest(db,sql);
       } else if (name.endsWith("_multipart_server_checkpoints.sql")) {
         checks += await require("./check-multipart-server-db").checkMultipartServer(db,sql);
       } else if (name.endsWith("_request_location_diagnostics.sql")) {

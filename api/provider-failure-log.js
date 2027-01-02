@@ -1,6 +1,7 @@
 const { randomUUID } = require("node:crypto");
 const { validate } = require("../supabase/functions/_shared/provider-failure");
 const { validate: validateCheckpoint } = require("../supabase/functions/_shared/multipart-checkpoint");
+const { validate: validateSummaryCheckpoint } = require("../supabase/functions/_shared/summary-request-checkpoint");
 
 // Start writes immediately, overlap them with fallback work, then await them
 // before ending the response. Detached promises can be lost in serverless runs.
@@ -55,6 +56,10 @@ function createProviderFailureLog({ attemptId, telemetry, fetchImpl = (...args) 
     checkpoint(event) {
       if (!telemetry || !configured || !validateCheckpoint(event)) return;
       if (checkpointWrites.length < 5) checkpointWrites.push(deliver("multipart_checkpoint",event));
+    },
+    summaryCheckpoint(event) {
+      if (!telemetry || !configured || !validateSummaryCheckpoint(event)) return;
+      if (checkpointWrites.length < 3) checkpointWrites.push(deliver("summary_request_checkpoint", event));
     },
     async flushCheckpoints() { await Promise.allSettled(checkpointWrites); },
     record(observation) {

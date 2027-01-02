@@ -68,17 +68,22 @@ function loadBaseline(ref) {
     fs.rmSync(target, { recursive: true, force: true });
   };
   try {
-    // Newer backend validators and limits import shared extension helpers.
-    // Older refs lack those files; avoid archiving the full extension and its
-    // large media.
+    // Archive the pinned ref's backend code as a unit so new shared helpers
+    // do not require a changing file whitelist. Keep only the extension's
+    // shared validators/limits, not its large media.
     const shared = execFileSync("git", ["ls-tree", "--name-only", ref, "--",
-      "backend/summary-routing.js", "extension/transfer-diagnostics.js", "extension/summary-request-limits.js"],
+      "extension/transfer-diagnostics.js", "extension/summary-request-limits.js"],
       { cwd: root, encoding: "utf8" }).trim().split(/\r?\n/).filter(Boolean);
-    const optional = execFileSync("git", ["ls-tree", "--name-only", ref, "--", "config", "lib"],
+    const optional = execFileSync("git", ["ls-tree", "--name-only", ref, "--", "backend", "config", "lib"],
       { cwd: root, encoding: "utf8" }).trim().split(/\r?\n/).filter(Boolean);
     const sources = ["api", "supabase/functions/_shared", ...optional, ...shared];
     fs.writeFileSync(archive, execFileSync("git", ["archive", "--format=tar", ref, ...sources], { cwd: root }));
     execFileSync("tar", ["-xf", archive, "-C", directory]);
+    // The temporary archive is outside the checkout's Node resolution tree.
+    // Reuse installed npm dependencies without copying or fetching packages.
+    const dependencies = path.join(root, "node_modules");
+    if (fs.existsSync(dependencies))
+      fs.symlinkSync(dependencies, path.join(directory, "node_modules"), process.platform === "win32" ? "junction" : "dir");
     const backend = require(path.join(directory, "api", "summarize.js")).__test;
     return { backend, cleanup };
   } catch (error) {
