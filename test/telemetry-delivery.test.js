@@ -237,6 +237,108 @@ test("worker restart recovers the latest deferred progress without inventing a r
   assert.deepEqual(sent.map(report => [report.status, report.last_stage]), [["started", "paste_started"]]);
 });
 
+async function startDeferredCapture(background, deadlineAt) {
+  const transfer = event(1, { attemptedAt: new Date(background.clock.now).toISOString() });
+  await background.ack({ ...transfer, lastStage: "intent_started", characterCount: 0 });
+  const reply = await new Promise(resolve => background.listeners.message({
+    type: "EXTEND_DOM_CAPTURE_DEADLINE", transferId: id(1), deadlineAt
+  }, { id: "fixture-extension", frameId: 0, tab: { id: 42, url: "https://claude.ai/chat/source" } }, resolve));
+  assert.equal(reply.ok, true);
+  await background.persisted();
+  await background.ack({ ...transfer, lastStage: "capture_started", characterCount: 300000,
+    diagnostics: { version: 1, capture_chars: 300000, last_operation: "capture_dom" } });
+  await background.settled();
+  assert.equal(background.shared.local[OUTBOX][0].payload.last_stage, "intent_started");
+  assert.equal(background.shared.session[ACTIVE][id(1)].outboxPending, true);
+}
+
+for (const release of ["timer", "restart", "another transfer"]) clockTest(`deferred capture retains its newest unfinished checkpoint after operation expiry (${release})`, async t => {
+  const sent = [];
+  const fetch = async (_, options) => { sent.push(JSON.parse(options.body)); return success(); };
+  const background = worker(fetch, profile(), () => Date.now());
+  await background.settled();
+  const deadlineAt = Date.now() + 26 * 60000;
+  await startDeferredCapture(background, deadlineAt);
+  assert.equal(sent.length, 0);
+
+  // The 3-minute release timer checks at minutes 3, 6, ... 27. The
+  // operation ends at minute 26; no cleanup path may discard its checkpoint.
+  let recovered = background;
+  for (let n = 0; n < 9; n++) {
+    t.mock.timers.tick(3 * 60000);
+    await background.settled();
+    if (n < 8) assert.equal(sent.length, 0, "live transfer must stay deferred");
+    if (n === 7 && release !== "timer") {
+      if (release === "another transfer") {
+        // A continuing unrelated capture uses persist, rather than restore.
+        await background.ack(event(2, { attemptedAt: new Date(Date.now()).toISOString(), lastStage: "intent_started" }));
+        t.mock.timers.tick(2 * 60000 + 1000);
+        await background.ack(event(2, { attemptedAt: new Date(Date.now() - (2 * 60000 + 1000)).toISOString(), lastStage: "capture_started" }));
+      } else {
+        // Lose the worker and its timers after the operation deadline.
+        background.evaluate(`for (const timer of deferredReports.values()) clearTimeout(timer)`);
+        t.mock.timers.tick(2 * 60000 + 1000);
+        recovered = worker(fetch, background.shared, () => Date.now());
+      }
+      await recovered.settled();
+      break;
+    }
+  }
+  assert.deepEqual(sent.map(report => [report.status, report.last_stage, report.character_count]),
+    [["started", "capture_started", 300000]]);
+  assert.equal(sent[0].diagnostics.capture_chars, 300000);
+  assert.equal(sent[0].failure_reason, null);
+  assert.equal(sent[0].completed_at, undefined);
+  assert.equal(recovered.shared.session[ACTIVE][id(1)], undefined, "expired progress is no longer an active transfer");
+  assert.equal(recovered.evaluate(`activeTransferSourceTabs.has("${id(1)}")`), false);
+  if (release !== "another transfer") {
+    // A later tab close cannot manufacture a terminal outcome for expired work.
+    await recovered.listeners.removed(42);
+    await recovered.settled();
+    assert.equal(sent.length, 1);
+    assert.deepEqual(recovered.shared.local[OUTBOX], []);
+  } else {
+    assert.ok(recovered.shared.session[ACTIVE][id(2)], "the other capture stays deferred");
+  }
+});
+
+test("deferred snapshots still expire beyond the bounded recovery window", async () => {
+  const sent = [];
+  const fetch = async (_, options) => { sent.push(JSON.parse(options.body)); return success(); };
+  const background = worker(fetch);
+  await background.settled();
+  const deadlineAt = NOW + 26 * 60000;
+  await startDeferredCapture(background, deadlineAt);
+  const restarted = worker(fetch, background.shared, deadlineAt + 6 * 60000 + 1);
+  await restarted.settled();
+  assert.deepEqual(sent.map(report => report.last_stage), ["intent_started"], "only the older durable intent remains");
+  assert.equal(restarted.shared.local[DIAGNOSTICS].counts.expired_progress, 1);
+  assert.deepEqual(restarted.shared.session[ACTIVE], {});
+});
+
+clockTest("a rejected expired-progress queue write retains the checkpoint for ordinary retry", async t => {
+  const sent = [];
+  const background = worker(async (_, options) => { sent.push(JSON.parse(options.body)); return success(); }, profile(), () => Date.now());
+  await background.settled();
+  await startDeferredCapture(background, Date.now() + 26 * 60000);
+  background.evaluate(`globalThis.originalLocalWrite = chrome.storage.local.set;
+    chrome.storage.local.set = async values => {
+      if (values["${OUTBOX}"]?.some(entry => entry.payload.last_stage === "capture_started")) throw new Error("outbox unavailable");
+      return originalLocalWrite(values);
+    }`);
+  for (let n = 0; n < 9; n++) {
+    t.mock.timers.tick(3 * 60000);
+    await background.settled();
+  }
+  assert.ok(background.shared.session[ACTIVE][id(1)]?.outboxPending, "failed append must not erase the newest checkpoint");
+  background.evaluate("chrome.storage.local.set = originalLocalWrite");
+  background.listeners.alarm({ name: "retry-transfer-telemetry" });
+  await background.settled();
+  assert.deepEqual(sent.map(report => report.last_stage).at(-1), "capture_started");
+  assert.equal(sent.at(-1).status, "started");
+  assert.deepEqual(background.shared.session[ACTIVE], {});
+});
+
 test("Firefox: declined diagnostics discard old queues and do not record new attempts", async () => {
   const consent = { granted: false };
   const shared = profile({ [OUTBOX]: [{ payload: payload(), deliveryId: id(44) }] });

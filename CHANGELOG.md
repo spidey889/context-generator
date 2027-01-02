@@ -6,6 +6,14 @@ Use [LOGIC.md](LOGIC.md) for current behavior and tests. This file explains why 
 
 ## 2027-01-02
 
+### Preserve a deferred checkpoint when its active report expires (#484)
+
+- A 26-minute capture that stopped reporting left the latest checkpoint only in the session snapshot.
+- The three-minute release timer fired at minute 27, after that snapshot expired, and the worker sent only the old intent. A worker restart had the same result.
+- Mark intentionally deferred pending progress and give its metadata one bounded six-minute recovery window into the existing outbox. The active transfer deadline does not change.
+- Recovery preserves the unfinished stage, verified receipt if any, and original identity; a later tab close cannot create a false terminal result for expired work.
+- Both expiry-cleanup paths, restart, temporary outbox-write failure and final expiry pass synthetic worker tests. No extra reporting while capture is active, no change to retry/retention limits, and no production data access.
+
 ### Report failures before paste accurately (#365, #349)
 
 - An acknowledged route change before the first editor scan distinguishes a known unwritten stop from an uncertain paste. The existing single fresh-tab recovery uses that proof; no new reload or replay permissions.

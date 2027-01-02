@@ -820,7 +820,7 @@ async function queueActiveTransferTelemetry(payload, attemptId, receipt = false,
   // Intermediate snapshots need only survive worker restart until paste finishes.
   if (deferredReports.has(attemptId) && payload.last_stage !== "intent_started" && !receipt && !pendingPaste) {
     try {
-      await persistActiveTransferTelemetry(attemptId, true);
+      await persistActiveTransferTelemetry(attemptId, true, false, true);
       return true;
     } catch { /* Fall back to the durable outbox if session storage fails. */ }
   }
@@ -945,8 +945,7 @@ function mergeTransferTelemetryEvents(previous, next) {
   };
 }
 
-function makeTelemetryPayload(event, installId) {
-  const confirmation = summaryProofs.get(event.attemptId);
+function makeTelemetryPayload(event, installId, confirmation = summaryProofs.get(event.attemptId)) {
   return {
     attempt_id: event.attemptId,
     install_id: installId,
@@ -970,6 +969,7 @@ async function restoreActiveTransferTelemetry() {
   const stored = await activeStorage.get(TELEMETRY_ACTIVE_STORAGE_KEY);
   const entries = stored?.[TELEMETRY_ACTIVE_STORAGE_KEY] || {};
   const retained = {}, current = {};
+  let releasedProgress = false;
   activeTransferTelemetry.clear();
   activeTransferSourceTabs.clear();
   summaryProofs.clear();
@@ -980,12 +980,13 @@ async function restoreActiveTransferTelemetry() {
     const attemptId = event.attemptId;
     if (key !== (previewTelemetryScope(scope) ? `${scope}:${attemptId}` : attemptId)) continue;
     if (!Number.isFinite(entry.expiresAt) || entry.expiresAt <= Date.now()) {
-      if (telemetryEntryIsCurrent(entry)) await recordActiveTelemetryDrop(event, entry, true);
+      if (telemetryEntryIsCurrent(entry) && await recoverExpiredActiveTelemetry(event, entry)) releasedProgress = true;
       continue;
     }
     const confirmation = sanitizeSummaryConfirmation(entry);
     retained[key] = { event, tabId: Number.isInteger(entry.tabId) ? entry.tabId : null, expiresAt: entry.expiresAt,
-      ...(entry.outboxPending === true ? { outboxPending: true, ...(entry.pendingPasteReport === true ? { pendingPasteReport: true } : {}) } : {}),
+      ...(entry.outboxPending === true ? { outboxPending: true, ...(entry.pendingPasteReport === true ? { pendingPasteReport: true } : {}),
+        ...(entry.deferredProgress === true && event.status === "started" ? { deferredProgress: true } : {}) } : {}),
       ...(entry.deliveryScope !== undefined ? { deliveryScope: scope } : {}), ...(confirmation || {}) };
     if (!telemetryEntryIsCurrent(entry)) continue;
     current[attemptId] = retained[key];
@@ -1006,7 +1007,26 @@ async function restoreActiveTransferTelemetry() {
   if (JSON.stringify(entries) !== JSON.stringify(retained)) {
     await activeStorage.set({ [TELEMETRY_ACTIVE_STORAGE_KEY]: retained });
   }
+  if (releasedProgress) initializeTelemetryDelivery();
   return current;
+}
+
+async function recoverExpiredActiveTelemetry(event, entry) {
+  // Deferred progress can expire between the operation's deadline and its
+  // next three-minute release tick (or a worker restart). Allow one bounded
+  // recovery window, but never restore an expired attempt as active.
+  if (entry.deferredProgress === true && entry.outboxPending === true && event.status === "started"
+      && Number.isFinite(entry.expiresAt) && Date.now() < entry.expiresAt + TELEMETRY_ACTIVE_MAX_AGE_MS
+      && !(transferOperations.get(event.attemptId)?.expiresAt > Date.now()) && await hasTelemetryConsent()) {
+    const installId = await getOrCreateTelemetryInstallId();
+    const queued = await appendTelemetryOutbox(makeTelemetryPayload(event, installId, sanitizeSummaryConfirmation(entry) || null));
+    // If the append fails, leave the session snapshot for existing retry.
+    // An identity conflict, unlike a storage rejection, was already diagnosed.
+    releaseTransferReport(event.attemptId);
+    return queued;
+  }
+  await recordActiveTelemetryDrop(event, entry, true);
+  return false;
 }
 
 async function recordActiveTelemetryDrop(event, entry, expired = false) {
@@ -1020,17 +1040,18 @@ async function recordActiveTelemetryDrop(event, entry, expired = false) {
   }
 }
 
-async function persistActiveTransferTelemetry(attemptId, outboxPending = null, pendingPaste = false) {
+async function persistActiveTransferTelemetry(attemptId, outboxPending = null, pendingPaste = false, deferredProgress = false) {
   const activeStorage = chrome.storage.session || chrome.storage.local;
   const stored = await activeStorage.get(TELEMETRY_ACTIVE_STORAGE_KEY);
   const entries = stored?.[TELEMETRY_ACTIVE_STORAGE_KEY] || {};
   const currentEvent = activeTransferTelemetry.get(attemptId);
   const currentSourceTabId = activeTransferSourceTabs.get(attemptId);
   const currentConfirmation = summaryProofs.get(attemptId);
+  let releasedProgress = false;
   for (const [key, entry] of Object.entries(entries)) {
     if (entry?.expiresAt > Date.now()) continue;
     const event = sanitizeTransferTelemetryEvent(entry?.event, false);
-    if (event && telemetryEntryIsCurrent(entry)) await recordActiveTelemetryDrop(event, entry, true);
+    if (event && telemetryEntryIsCurrent(entry) && await recoverExpiredActiveTelemetry(event, entry)) releasedProgress = true;
     delete entries[key];
     forgetActiveTelemetryEntry(entry);
   }
@@ -1040,7 +1061,8 @@ async function persistActiveTransferTelemetry(attemptId, outboxPending = null, p
     tabId: currentSourceTabId ?? null,
     expiresAt: Math.max(Date.now() + TELEMETRY_ACTIVE_MAX_AGE_MS, transferOperations.get(attemptId)?.expiresAt || 0),
     ...((outboxPending ?? entries[key]?.outboxPending) === true ? { outboxPending: true,
-      ...(pendingPaste || entries[key]?.pendingPasteReport ? { pendingPasteReport: true } : {}) } : {}),
+      ...(pendingPaste || entries[key]?.pendingPasteReport ? { pendingPasteReport: true } : {}),
+      ...((deferredProgress || entries[key]?.deferredProgress === true) && currentEvent.status === "started" ? { deferredProgress: true } : {}) } : {}),
     ...(TELEMETRY_DELIVERY_SCOPE ? { deliveryScope: TELEMETRY_DELIVERY_SCOPE } : {}),
     ...(currentConfirmation || {})
   };
@@ -1062,6 +1084,7 @@ async function persistActiveTransferTelemetry(attemptId, outboxPending = null, p
     forgetActiveTelemetryEntry(removed);
   }
   await activeStorage.set({ [TELEMETRY_ACTIVE_STORAGE_KEY]: entries });
+  if (releasedProgress) initializeTelemetryDelivery();
 }
 
 function forgetActiveTelemetryEntry(entry) {
